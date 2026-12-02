@@ -160,10 +160,10 @@ public sealed class RecordingRoundTripTests : IDisposable
             rig.Feed(frames: 75); // five seconds -> 2 s + 2 s + 1 s
         }
 
-        string?[] names = [.. Directory.GetFiles(_directory).Select(Path.GetFileName).Order()];
+        string[] names = [.. Directory.GetFiles(_directory).Select(file => Path.GetFileName(file)).Order()];
         Assert.Equal(["long-001.mp4", "long-002.mp4", "long-003.mp4"], names);
 
-        int[] frames = [.. names.Select(name => Mp4File.Read(Path.Combine(_directory, name!)).VideoFrames)];
+        int[] frames = [.. names.Select(name => Mp4File.Read(Path.Combine(_directory, name)).VideoFrames)];
         Assert.Equal(75, frames.Sum());
         Assert.InRange(frames[0], 29, 32);
         Assert.InRange(frames[1], 29, 32);

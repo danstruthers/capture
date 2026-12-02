@@ -245,7 +245,7 @@ internal static unsafe class Direct3D
     {
         duplication = IntPtr.Zero;
         Guid iid = IID_IDXGIOutput1;
-        int hr = Marshal.QueryInterface(output, ref iid, out IntPtr output1);
+        int hr = Marshal.QueryInterface(output, in iid, out IntPtr output1);
         if (hr < 0)
         {
             return hr;
@@ -269,7 +269,7 @@ internal static unsafe class Direct3D
     {
         colorSpace = 0;
         Guid iid = IID_IDXGIOutput6;
-        int hr = Marshal.QueryInterface(output, ref iid, out IntPtr output6);
+        int hr = Marshal.QueryInterface(output, in iid, out IntPtr output6);
         if (hr < 0)
         {
             return hr;
@@ -294,7 +294,7 @@ internal static unsafe class Direct3D
     {
         duplication = IntPtr.Zero;
         Guid iid = IID_IDXGIOutput5;
-        int hr = Marshal.QueryInterface(output, ref iid, out IntPtr output5);
+        int hr = Marshal.QueryInterface(output, in iid, out IntPtr output5);
         if (hr < 0)
         {
             return hr;
@@ -392,7 +392,7 @@ internal static unsafe class Direct3D
     public static int QueryTexture2D(IntPtr resource, out IntPtr texture)
     {
         Guid iid = IID_ID3D11Texture2D;
-        return Marshal.QueryInterface(resource, ref iid, out texture);
+        return Marshal.QueryInterface(resource, in iid, out texture);
     }
 
     // ID3D11Texture2D::GetDesc

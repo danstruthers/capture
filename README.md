@@ -28,7 +28,7 @@ Media Foundation does the conversion, encoding, resampling and MP4 writing, thro
 ## Requirements
 
 - Windows 10 or later, with an interactive desktop session
-- .NET 8 SDK
+- .NET 10 SDK
 - A current Chromium-based browser or Firefox for the viewer
 
 ## Quick start
@@ -394,7 +394,7 @@ tests/EndToEnd.ps1      end-to-end smoke test
 ## Third-party components
 
 - [MediaFoundation](https://www.nuget.org/packages/MediaFoundation) 3.1.0 (MediaFoundation.NET,
-  LGPL 2.1). It is a .NET Framework build used through .NET 8's COM interop.
+  LGPL 2.1). It is a .NET Framework build used through .NET's COM interop.
 - [SIPSorcery](https://github.com/sipsorcery-org/sipsorcery) (WebRTC). Its licence is BSD 3-Clause
   with an additional use restriction; read its `LICENSE.md` before distributing.
 - System.Drawing.Common (GDI+ JPEG encoding).

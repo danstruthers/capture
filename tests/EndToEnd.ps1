@@ -32,8 +32,15 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$captureExe = Join-Path $root "src\Capture\bin\$Configuration\net8.0-windows\capture.exe"
-$viewerExe = Join-Path $root "src\Capture.Viewer\bin\$Configuration\net8.0\Capture.Viewer.exe"
+
+# The build puts each program in a folder named after its target framework, so read that from the project.
+function Get-OutputFolder([string]$project) {
+    $framework = ([xml](Get-Content (Join-Path $root $project))).Project.PropertyGroup.TargetFramework | Where-Object { $_ } | Select-Object -First 1
+    Join-Path $root (Join-Path (Split-Path -Parent $project) "bin\$Configuration\$framework")
+}
+
+$captureExe = Join-Path (Get-OutputFolder 'src\Capture\Capture.csproj') 'capture.exe'
+$viewerExe = Join-Path (Get-OutputFolder 'src\Capture.Viewer\Capture.Viewer.csproj') 'Capture.Viewer.exe'
 $edgeExe = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") |
     Where-Object { Test-Path $_ } | Select-Object -First 1
 
