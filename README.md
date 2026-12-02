@@ -220,13 +220,15 @@ upsampled to 48 kHz and encoded as AAC-LC.
 
 - Files are saved in the TEMP folder unless `--output-dir` (`"outputDir"` in `capture.json`)
   says otherwise. The folder may use environment variables (`%USERPROFILE%\Videos\Capture`) and
-  is created if needed. The capture client logs it at startup, and the viewer shows each file's
-  full path while recording. Windows can empty TEMP on its own (Storage Sense, Disk Cleanup), so
-  choose another folder for recordings you want to keep.
+  is created when recording starts; if it cannot be, the start is refused with the reason. The
+  capture client logs the folder at startup, and the viewer shows the names of the files being
+  written. Windows can empty TEMP on its own (Storage Sense, Disk Cleanup), so choose another
+  folder for recordings you want to keep.
 - One file per stream, each with the audio: `capture-<date>-<time>-screen1.mp4`,
   `...-screen2.mp4`; with a single stream (the desktop layout, or `--screens 1`) just
-  `capture-<date>-<time>.mp4`. With `-o name.mp4` the files are named after `name`; a relative
-  `-o` is in the output folder, a full path is used as it is.
+  `capture-<date>-<time>.mp4`. With `-o name.mp4` the files are named after `name` (`.mp4`
+  is added if it is missing); a relative `-o` is in the output folder, a full path is used as
+  it is.
 - The camera has a file of its own too: `...-camera.mp4`.
 - Every start makes new files (`name-2-screen1.mp4`, ...), and so does a layout change, or
   switching the camera on, off or to another one, while recording.
@@ -271,10 +273,10 @@ The parts of the state:
 
 | Part | Fields |
 |---|---|
-| `recording` | `state` (`stopped`, `recording`, `paused`), `files` (the file names being written), `seconds` (recorded, pauses left out), `bytes` |
+| `recording` | `state` (`stopped`, `recording`, `paused`), `files` (the file names being written), `seconds` (recorded, pauses left out), `bytes`, `problem` (why the last recording stopped by itself: a write error or too little space; null once a new one starts) |
 | `streaming` | `state` (`stopped`, `streaming`, `paused`), `viewers` (clients being sent media), `clients` (clients connected) |
 | `video` | `mode` (`h264` or `jpeg`), `frameRate` (the screens'), `jpegQuality` |
-| each of `sources` | `id` (`screen1`, `screen2`, …, `desktop` or `camera`), `number` (the screen number, 0 for the desktop, 100 for the camera), `kind` (`screen`, `desktop` or `camera`), `name`, `screens`, `primary`, position and size on the desktop (`left`, `top`, `width`, `height`; for the camera 0, 0 and its picture size), the encoded size (`videoWidth`, `videoHeight`), `frameRate`, `bitrateKbps`, `capturing` (whether anything uses it), `viewers` (clients receiving it), `capture` (the capture method, for the camera its mode: `camera, NV12 1920x1080 at 30 fps`), `encoder` and `hardware` |
+| each of `sources` | `id` (`screen1`, `screen2`, …, `desktop` or `camera`), `number` (the screen number, 0 for the desktop, 100 for the camera), `kind` (`screen`, `desktop` or `camera`), `name`, `screens`, `primary`, position and size on the desktop (`left`, `top`, `width`, `height`; for the camera 0, 0 and its picture size), the encoded size (`videoWidth`, `videoHeight`), `frameRate`, `bitrateKbps`, `capturing` (whether anything uses it), `viewers` (clients receiving it), `capture` (the capture method, for the camera its mode: `camera, NV12 1920x1080 at 30 fps`), `encoder`, `hardware`, and `problem` (why its pictures are missing, frozen or wrong: the PC is locked, a screen in HDR mode whose picture cannot be converted, a camera that stopped; null when they are fine) |
 | `camera` | `selected` (the id of the camera being captured, or null), `frameRate`, `mode` (how it runs, for display), `problem` (why it is not delivering pictures, or why the last one asked for could not be used), `devices` (each camera's `id`, `name` and whether it is `selected`) |
 | `audio` | `enabled`, `selected` (the ids being recorded), `source` (`microphone`, `desktop`, `both` or `none` when the selection is just default devices, otherwise `devices`), `description`, `sampleRate`, `devices` |
 

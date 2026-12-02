@@ -161,7 +161,8 @@ internal static class Program
             Log.Info("Stopping...");
             session.Dispose();
             Log.Info("Stopped.");
-            return session.Failure is null ? 0 : 1;
+            // A recording that stopped by itself, and was not started again, is a failed run too.
+            return session.Failure is null && session.RecordingProblem is null ? 0 : 1;
         }
         finally
         {

@@ -13,7 +13,8 @@ internal enum RecordingState
     Paused,
 }
 
-internal readonly record struct RecordingStatus(RecordingState State, IReadOnlyList<string> Files, long Duration, long Bytes);
+/// <param name="Problem">Why the last recording stopped by itself (a write error, too little space); null until then, and again once a new one starts.</param>
+internal readonly record struct RecordingStatus(RecordingState State, IReadOnlyList<string> Files, long Duration, long Bytes, string? Problem);
 
 /// <summary>A video stream to record: its identity, the configuration of its H.264, and how to ask it for a key frame.</summary>
 internal sealed record RecordingSource(string Id, Func<H264EncoderConfig> VideoConfig, Action RequestKeyFrame);
@@ -58,6 +59,7 @@ internal sealed class Mp4Recorder : IDisposable
     private readonly Func<string, bool> _exists;
     private readonly List<Task> _finalizing = [];
     private readonly Func<string, long?> _freeSpace;
+    private readonly Action<string> _createFolder;
     private readonly List<Closing> _closing = [];
     private readonly Timer _timer;
     private long _nextFreeSpaceCheck;
@@ -68,13 +70,15 @@ internal sealed class Mp4Recorder : IDisposable
     private PauseTail? _pauseTail;
     private int _recordingCount;
     private long _recordingBytes;
+    private string? _problem;
     private bool _disposed;
 
-    /// <param name="directory">The folder recordings go to; it is created when the first file is.</param>
+    /// <param name="directory">The folder recordings go to; it is created when a recording starts.</param>
     /// <param name="outputPath">File to record to (relative to <paramref name="directory"/> unless it is a full path), or null for capture-&lt;date&gt;-&lt;time&gt;.mp4.</param>
     /// <param name="createFile">Creates each file: <see cref="Mp4FileWriter.Create"/>, unless a test puts a stand-in here.</param>
     /// <param name="exists">Whether a file of that name exists already: <see cref="File.Exists"/>, unless a test says otherwise.</param>
     /// <param name="freeSpace">The free space where the files go, or null if unknown: <see cref="NativeMethods.FreeSpace"/>, unless a test says otherwise.</param>
+    /// <param name="createFolder">Creates the folder the files go to, or throws: <see cref="Directory.CreateDirectory(string)"/>, unless a test says otherwise.</param>
     public Mp4Recorder(
         string directory,
         string? outputPath,
@@ -83,7 +87,8 @@ internal sealed class Mp4Recorder : IDisposable
         bool hasAudio,
         RecordingFileFactory? createFile = null,
         Func<string, bool>? exists = null,
-        Func<string, long?>? freeSpace = null)
+        Func<string, long?>? freeSpace = null,
+        Action<string>? createFolder = null)
     {
         _names = new RecordingNames(directory, outputPath, segmentLength is not null, overwrite);
         _segmentLength = segmentLength?.Ticks;
@@ -91,6 +96,7 @@ internal sealed class Mp4Recorder : IDisposable
         _createFile = createFile ?? Mp4FileWriter.Create;
         _exists = exists ?? File.Exists;
         _freeSpace = freeSpace ?? NativeMethods.FreeSpace;
+        _createFolder = createFolder ?? (folder => Directory.CreateDirectory(folder));
         _timer = new Timer(_ => OnTimer(), null, TimerInterval, TimerInterval);
     }
 
@@ -151,12 +157,12 @@ internal sealed class Mp4Recorder : IDisposable
         {
             if (_state == RecordingState.Stopped)
             {
-                return new RecordingStatus(RecordingState.Stopped, [], 0, _recordingBytes);
+                return new RecordingStatus(RecordingState.Stopped, [], 0, _recordingBytes, _problem);
             }
 
             string[] files = [.. _tracks.Select(track => track.Segment?.File.Path ?? _names.ForFile(track.StreamPath, Math.Max(1, track.FileCount)))];
             long duration = _tracks.Count == 0 ? 0 : _tracks.Max(track => track.Segment?.File.Duration ?? 0);
-            return new RecordingStatus(_state, files, duration, _recordingBytes);
+            return new RecordingStatus(_state, files, duration, _recordingBytes, _problem);
         }
     }
 
@@ -188,7 +194,14 @@ internal sealed class Mp4Recorder : IDisposable
     /// </summary>
     public void Start()
     {
-        string? lowOnSpace = State == RecordingState.Stopped ? LowOnSpace() : null; // asked outside the lock: it can be slow on a network share
+        // Asked outside the lock: either can be slow on a network share.
+        string? lowOnSpace = null;
+        if (State == RecordingState.Stopped)
+        {
+            CreateFolder();
+            lowOnSpace = LowOnSpace();
+        }
+
         IReadOnlyList<RecordingSource> sources;
         lock (_lock)
         {
@@ -208,6 +221,7 @@ internal sealed class Mp4Recorder : IDisposable
 
                     _tracks = CreateTracksLocked(NextRecordingPathLocked());
                     _recordingBytes = 0;
+                    _problem = null;
                     _state = RecordingState.Recording;
                     _nextFreeSpaceCheck = Stopwatch.GetTimestamp() + SecondsToTimestamp(FreeSpaceCheckInterval);
                     break;
@@ -597,6 +611,19 @@ internal sealed class Mp4Recorder : IDisposable
         CheckFreeSpace();
     }
 
+    /// <summary>Makes sure the folder exists, so that a recording that cannot be written there is refused with the reason, not stopped at its first frame.</summary>
+    private void CreateFolder()
+    {
+        try
+        {
+            _createFolder(Folder);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            throw new RefusedException($"Recordings cannot be saved in {Folder}: {ex.Message} Choose another --output-dir.", ex);
+        }
+    }
+
     /// <summary>Null when there is room enough (or nobody can tell); otherwise how little there is.</summary>
     private string? LowOnSpace()
     {
@@ -630,6 +657,7 @@ internal sealed class Mp4Recorder : IDisposable
             }
 
             Log.Error($"Recording stopped: {problem} It stops below {FreeSpaceReserve / 1_048_576} MB, so that the files can still be finalized.");
+            _problem = $"{problem} Recording stops below {FreeSpaceReserve / 1_048_576} MB.";
             _state = RecordingState.Stopped;
             _pauseTail = null;
             FinishFilesLocked(waitForAudio: false);
@@ -677,6 +705,7 @@ internal sealed class Mp4Recorder : IDisposable
     private void FailLocked(Exception exception)
     {
         Log.Error($"Recording stopped: {exception.Message}");
+        _problem = exception.Message;
         _state = RecordingState.Stopped;
         _pauseTail = null;
         FinishFilesLocked(waitForAudio: false);

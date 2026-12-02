@@ -16,6 +16,7 @@
   /* Text on the stage, which is black in both themes. */
   --stage-text: #e7eaee;
   --stage-text-muted: #98a2b0;
+  --stage-warn: #f0b429;
 
   --radius: 8px;
   --gap: 16px;
@@ -372,6 +373,21 @@ main {
   pointer-events: none;
 }
 
+/* Why a stream's picture is missing, frozen or wrong: over the bottom of the picture, which stays visible. */
+.tile-problem {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  left: 8px;
+  margin: 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--stage-warn);
+  border-radius: 4px;
+  background: rgb(0 0 0 / 0.75);
+  color: var(--stage-text);
+  pointer-events: none;
+}
+
 /* A screen in a window of its own: the screen and nothing else. */
 
 body.popout .bar,
@@ -472,6 +488,11 @@ body.popout .placeholder {
 }
 
 .note[data-kind="error"] {
+  color: var(--bad);
+}
+
+.detail[data-kind="error"],
+.screens .screen-detail.problem {
   color: var(--bad);
 }
 

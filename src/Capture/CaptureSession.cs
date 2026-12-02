@@ -160,6 +160,9 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
     public Exception? Failure { get; private set; }
 
+    /// <summary>Why the last recording stopped by itself, if it did; null once a new one starts.</summary>
+    public string? RecordingProblem => _recorder.GetStatus().Problem;
+
     public void Start()
     {
         if (_server is not null)
@@ -211,7 +214,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                 recording.State,
                 [.. recording.Files.Select(file => Path.GetFileName(file))],
                 Math.Round(recording.Duration / (double)MediaClock.TicksPerSecond, 1),
-                recording.Bytes),
+                recording.Bytes,
+                recording.Problem),
             Streaming: new StreamingInfo(_server?.State ?? StreamingState.Stopped, _server?.ViewerCount ?? 0, _server?.ClientCount ?? 0),
             Video: new VideoInfo(_server?.Mode ?? _options.VideoMode, _frameRate, _options.JpegQuality),
             Sources: [.. _pipelines.Select(DescribeSource)],
@@ -560,7 +564,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             _server?.ViewersOf(pipeline.Id) ?? 0,
             pipeline.CaptureMethod,
             pipeline.EncoderName,
-            pipeline.EncoderIsHardware);
+            pipeline.EncoderIsHardware,
+            pipeline.Problem);
     }
 
     private void SetAudioSelection(IReadOnlyList<string> entries)
@@ -834,6 +839,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             try
             {
                 DropFailedCamera();
+                CheckRecording();
                 UpdateDemand();
                 BroadcastState();
             }
@@ -842,6 +848,18 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                 Log.Warn($"Bringing capture in line with its use failed: {ex.Message}");
                 Log.Debug(ex.ToString());
             }
+        }
+    }
+
+    /// <summary>
+    /// A recording that stopped by itself is shown to viewers, who can start another. When nobody
+    /// can (no server, or no remote control), the run has failed: it ends, and exits non-zero.
+    /// </summary>
+    private void CheckRecording()
+    {
+        if (RecordingProblem is { } problem && (_server is null || !_options.RemoteControl))
+        {
+            Fail(new InvalidOperationException($"Recording stopped: {problem}"), "Nobody can start recording again, so the capture ends.");
         }
     }
 
@@ -880,9 +898,15 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
     private void OnVideoFaulted(Exception exception)
     {
+        Fail(exception, $"Video capture failed: {exception.Message}");
+    }
+
+    /// <summary>Ends the capture, once: it cannot do what it was started for.</summary>
+    private void Fail(Exception exception, string message)
+    {
         if (Interlocked.Exchange(ref _faulted, 1) == 0)
         {
-            Log.Error($"Video capture failed: {exception.Message}");
+            Log.Error(message);
             Log.Debug(exception.ToString());
             Failure = exception;
             Faulted?.Invoke(exception);

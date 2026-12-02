@@ -199,7 +199,15 @@ internal sealed class ScreenCapturer : IFrameSource
     {
     }
 
-    public static string DescribeError(int errorCode) => new Win32Exception(errorCode).Message;
+    /// <summary>A screen in HDR mode whose picture cannot be converted to SDR, while desktop duplication is what captures it.</summary>
+    public string? Problem =>
+        _outputs.Select(output => output.HdrProblem is { } problem ? $"screen {output.Display.Number} is in HDR mode, but its picture cannot be converted to SDR ({problem}), so it looks paler than on screen" : null)
+            .FirstOrDefault(problem => problem is not null);
+
+    /// <summary>Why a GDI copy of the screen failed, for people.</summary>
+    public static string DescribeError(int errorCode) => errorCode == NativeMethods.ERROR_ACCESS_DENIED
+        ? "the PC is locked or showing a secure prompt"
+        : new Win32Exception(errorCode).Message;
 
     public void Dispose()
     {
@@ -326,6 +334,7 @@ internal sealed class ScreenCapturer : IFrameSource
     private static void ReportHdr(Output output)
     {
         DesktopDuplication duplication = output.Duplication!;
+        output.HdrProblem = duplication.HdrProblem;
         bool hdr = duplication.ConvertsHdr || duplication.HdrProblem is not null;
         if (hdr == output.Hdr)
         {
@@ -353,6 +362,7 @@ internal sealed class ScreenCapturer : IFrameSource
         Log.Info($"Desktop duplication of screen {output.Display.Number} was interrupted; capturing it with GDI until it is back.");
         output.Duplication?.Dispose();
         output.Duplication = null;
+        output.HdrProblem = null; // GDI copies show the screen as Windows draws it for SDR
         output.NextAttempt = now + RetryInterval;
     }
 
@@ -411,6 +421,9 @@ internal sealed class ScreenCapturer : IFrameSource
 
         /// <summary>Whether the screen was in HDR mode when last duplicated, to report changes.</summary>
         public bool Hdr { get; set; }
+
+        /// <summary>Why the screen's HDR picture cannot be converted, while it is duplicated. Read from other threads.</summary>
+        public volatile string? HdrProblem;
 
         public long NextAttempt { get; set; }
 

@@ -156,6 +156,13 @@ public sealed class VideoPipelineTests
         Assert.True(
             SpinWait.SpinUntil(() => source.Captures >= capturesBefore + 10 && pipeline.GetStats().FramesEncoded >= encodedBefore + 10, Patience),
             "the video stopped while the source could not be captured");
+        Assert.Equal("unavailable", pipeline.Problem);
+
+        source.Available = true;
+        Assert.True(SpinWait.SpinUntil(() => pipeline.Problem is null, Patience), "the problem stayed after capture worked again");
+
+        source.Problem = "it is in HDR mode";
+        Assert.Equal("it is in HDR mode", pipeline.Problem);
     }
 
     [Fact]

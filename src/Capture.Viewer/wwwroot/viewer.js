@@ -262,6 +262,11 @@ function sourceName(id) {
   return sourceById(id)?.name ?? id;
 }
 
+/** The capture client's problems are phrased to follow "because": as a sentence of their own they start with a capital. */
+function sentence(text) {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Tiles: one per stream shown in this window
 // ---------------------------------------------------------------------------------------------
@@ -280,6 +285,7 @@ class Tile {
     this.video = this.element.querySelector('video');
     this.canvas = this.element.querySelector('canvas');
     this.wait = this.element.querySelector('.tile-wait');
+    this.problem = this.element.querySelector('.tile-problem');
     this.track = null;
     this.receiving = false;
     this.waitingSince = performance.now();
@@ -305,6 +311,15 @@ class Tile {
     this.source = source;
     this.name.textContent = source.primary ? `${source.name} (primary)` : source.name;
     this.view.style.setProperty('--aspect', `${source.videoWidth} / ${source.videoHeight}`);
+    this.setProblem(source.problem ? sentence(source.problem) : '');
+  }
+
+  /** Why the picture is missing, frozen or wrong, over the picture; '' for none. */
+  setProblem(text) {
+    if (this.problem.textContent !== text) {
+      this.problem.textContent = text;
+      this.problem.hidden = text === '';
+    }
   }
 
   setMode(jpeg) {
@@ -470,7 +485,7 @@ function renderScreenList() {
 
   const sources = session?.state?.sources ?? [];
   // Everything the list shows, so that it is rebuilt exactly when it would look different.
-  const key = JSON.stringify([session !== null, sources.map((s) => [s.id, s.name, s.width, s.height, s.primary, s.screens]), [...deselected], [...popouts.keys()]]);
+  const key = JSON.stringify([session !== null, sources.map((s) => [s.id, s.name, s.width, s.height, s.primary, s.screens, s.problem]), [...deselected], [...popouts.keys()]]);
   if (key === screenListKey) {
     return;
   }
@@ -533,6 +548,12 @@ function renderScreenList() {
     detail.textContent = parts.join(' · ');
 
     item.append(label, button, detail);
+    if (source.problem) {
+      const problem = document.createElement('span');
+      problem.className = 'screen-detail problem';
+      problem.textContent = sentence(source.problem);
+      item.append(problem);
+    }
     return item;
   }));
 }
@@ -897,6 +918,15 @@ function applyState(s, state) {
   if (previous && previous.recording.state !== state.recording.state) {
     log(`Recording is ${state.recording.state}${state.recording.files.length ? ` (${state.recording.files.join(', ')})` : ''}`);
   }
+  if (state.recording.problem && state.recording.problem !== previous?.recording.problem) {
+    log(`Recording stopped: ${state.recording.problem}`, 'error');
+  }
+  for (const source of state.sources) {
+    const before = previous?.sources.find((candidate) => candidate.id === source.id);
+    if ((source.problem ?? null) !== (before?.problem ?? null)) {
+      log(source.problem ? `${source.name}: ${source.problem}` : `${source.name} is fine again`, source.problem ? 'error' : 'good');
+    }
+  }
   if (previous && previous.video.frameRate !== state.video.frameRate) {
     log(`Frame rate is ${state.video.frameRate} fps`);
   }
@@ -943,7 +973,7 @@ function showControlNote(text, kind = 'info') {
 
 function describeRecording(recording) {
   if (recording.state === 'stopped') {
-    return 'Not recording';
+    return recording.problem ? `Stopped: ${recording.problem}` : 'Not recording';
   }
   const files = recording.files.length === 0 ? 'starting…'
     : recording.files.length === 1 ? recording.files[0]
@@ -970,6 +1000,7 @@ function showControls(state) {
     row.state.dataset.state = current;
     row.state.textContent = state ? current : EMPTY;
     row.detail.textContent = !state ? ' ' : target === 'recording' ? describeRecording(state.recording) : describeStreaming(state);
+    row.detail.dataset.kind = target === 'recording' && state?.recording.state === 'stopped' && state.recording.problem ? 'error' : 'info';
     row.start.disabled = !enabled || current !== 'stopped';
     row.pause.disabled = !enabled || current === 'stopped';
     row.pause.textContent = current === 'paused' ? 'Resume' : 'Pause';
@@ -1024,7 +1055,7 @@ function describeCamera(state, s) {
     return [s.cameraPending.value === 'none' ? 'Switching the camera off…' : `Opening ${cameraName(state, s.cameraPending.value)}…`, 'info'];
   }
   if (camera.problem) {
-    return [camera.problem.charAt(0).toUpperCase() + camera.problem.slice(1), 'error'];
+    return [sentence(camera.problem), 'error'];
   }
   if (source) {
     const encoded = `H.264 ${source.videoWidth} × ${source.videoHeight} at ${source.frameRate} fps, ${source.hardware ? 'hardware' : 'software'} encoder`;

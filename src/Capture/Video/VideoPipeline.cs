@@ -94,6 +94,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
     // one that failed while running), so that a change does not search for hardware encoders again.
     private EncoderPreference _encoderPreference;
     private PendingFrame? _jpegPending;
+    private volatile string? _captureProblem;
     private volatile int _frameRate;
     private volatile bool _wantH264;
     private volatile bool _wantJpeg;
@@ -186,6 +187,13 @@ internal sealed unsafe class VideoPipeline : IDisposable
     public string EncoderName => _encoder.Name;
 
     public bool EncoderIsHardware => _encoder.IsHardware;
+
+    /// <summary>
+    /// Why the stream's pictures are not what they should be: the last capture failed (the lock
+    /// screen, a camera that stopped), or the source has a lasting problem. Null when all is well.
+    /// A failed capture is forgotten while nothing is captured.
+    /// </summary>
+    public string? Problem => _captureProblem ?? _capturer.Problem;
 
     public void Start()
     {
@@ -364,6 +372,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
                     // Nobody is recording or watching: leave the source alone until someone is. The
                     // wait is bounded because SetDemand can reset the event just after Dispose set it.
                     _demand.Wait(IdleCheckInterval);
+                    _captureProblem = null; // nothing is known about pictures nobody takes
                     next = _clock.Now;
                     continue;
                 }
@@ -396,6 +405,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 long started = Stopwatch.GetTimestamp();
                 bool captured = _capturer.Capture(out string? problem);
                 bool hasPicture = _capturer.HasPicture;
+                _captureProblem = captured ? null : problem ?? "it cannot be captured right now";
                 if (captured != !unavailable)
                 {
                     unavailable = !captured;

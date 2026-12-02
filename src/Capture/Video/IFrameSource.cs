@@ -32,6 +32,13 @@ internal interface IFrameSource : IDisposable
     bool HasPicture { get; }
 
     /// <summary>
+    /// A problem that lasts even while pictures are captured (a screen in HDR mode whose picture
+    /// cannot be converted), or why there are none (a camera that cannot be opened); null if none.
+    /// Read from any thread.
+    /// </summary>
+    string? Problem { get; }
+
+    /// <summary>
     /// Puts the newest picture in <see cref="Pixels"/>. Returns false when there is none to be had
     /// right now (the lock screen, a camera that was unplugged), with <paramref name="problem"/> saying
     /// why; the previous picture then stays in place.

@@ -46,6 +46,9 @@ internal sealed unsafe class FakeFrameSource : IFrameSource
         set => _hasPicture = value;
     }
 
+    /// <summary>A lasting problem, as a screen in HDR mode has.</summary>
+    public string? Problem { get; set; }
+
     /// <summary>When false, <see cref="Capture"/> fails with "unavailable", as on the lock screen.</summary>
     public bool Available
     {

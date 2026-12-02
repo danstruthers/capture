@@ -74,6 +74,16 @@ public sealed class OptionsTests : IDisposable
     }
 
     [Fact]
+    public void A_recording_name_always_ends_in_mp4()
+    {
+        Assert.Equal("take.mp4", Load("-o", "take").Output);
+        Assert.Equal("take.MP4", Load("-o", "take.MP4").Output);
+        Assert.Equal("take.final.mp4", Load("-o", "take.final").Output);
+        Assert.Contains("--output-dir", Assert.Throws<ArgumentException>(() => Load("-o", @"videos\")).Message);
+        Assert.Contains("file name", Assert.Throws<ArgumentException>(() => Load("-o", " ")).Message);
+    }
+
+    [Fact]
     public void An_output_folder_that_cannot_be_one_is_refused()
     {
         string file = Config("{}");

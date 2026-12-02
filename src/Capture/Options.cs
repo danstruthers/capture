@@ -93,7 +93,7 @@ internal sealed class Options
             Value("--output-dir", "<folder>", "Where recordings are saved (default: the TEMP folder). Environment variables work: %USERPROFILE%\\Videos",
                 (o, name, value) => o.OutputDirectory = ParseFolder(name, value)),
             Value("-o|--output", "<file>", "File name (default: capture-<date>-<time>.mp4), in the output folder unless it is a full path. With several streams, one file each: name-screen1.mp4, ...",
-                (o, name, value) => o.Output = ExpandVariables(name, value)),
+                (o, name, value) => o.Output = ParseOutputName(name, value)),
             Value("--segment", "<seconds>", "Start a new file every N seconds (name-001.mp4, ...)",
                 (o, name, value) => o.SegmentSeconds = ParseDouble(name, value, 1, 86_400)),
             Switch("--overwrite", "Replace the output file if it exists", (o, on) => o.Overwrite = on),
@@ -532,6 +532,18 @@ internal sealed class Options
     /// Expands %NAME% environment variables, so that a configuration file can say "%USERPROFILE%\\Videos".
     /// A variable that is not set is an error rather than a folder literally called %NAME%.
     /// </summary>
+    /// <summary>A recording's file name: ".mp4" is added unless it is there, since that is what the file is.</summary>
+    private static string ParseOutputName(string name, string text)
+    {
+        string path = ExpandVariables(name, text).Trim();
+        if (path.Length == 0 || Path.EndsInDirectorySeparator(path))
+        {
+            throw new ArgumentException($"{name} needs a file name. For the folder, use --output-dir.");
+        }
+
+        return Path.GetExtension(path).Equals(".mp4", StringComparison.OrdinalIgnoreCase) ? path : path + ".mp4";
+    }
+
     private static string ExpandVariables(string name, string text)
     {
         string expanded = Environment.ExpandEnvironmentVariables(text);

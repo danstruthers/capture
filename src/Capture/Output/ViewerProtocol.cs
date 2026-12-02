@@ -104,7 +104,8 @@ internal sealed record StateMessage(
 
 /// <param name="Files">The file names (without folder) being written.</param>
 /// <param name="Seconds">Recorded so far, pauses left out.</param>
-internal sealed record RecordingInfo(RecordingState State, IReadOnlyList<string> Files, double Seconds, long Bytes);
+/// <param name="Problem">Why the last recording stopped by itself (a write error, a full disk); null once a new one starts.</param>
+internal sealed record RecordingInfo(RecordingState State, IReadOnlyList<string> Files, double Seconds, long Bytes, string? Problem);
 
 /// <param name="Viewers">Clients being sent media right now.</param>
 /// <param name="Clients">Clients connected.</param>
@@ -131,6 +132,7 @@ internal enum SourceKind
 /// <param name="Viewers">Clients receiving it.</param>
 /// <param name="Capture">How it is read: "DXGI desktop duplication", "GDI", or "camera, NV12 1920x1080 at 30 fps".</param>
 /// <param name="Hardware">Whether the encoder is a hardware one.</param>
+/// <param name="Problem">Why its pictures are missing, frozen or wrong ("the PC is locked or showing a secure prompt"); null when they are fine.</param>
 internal sealed record SourceInfo(
     string Id,
     int Number,
@@ -150,7 +152,8 @@ internal sealed record SourceInfo(
     int Viewers,
     string Capture,
     string Encoder,
-    bool Hardware);
+    bool Hardware,
+    string? Problem);
 
 /// <param name="Source">"microphone", "desktop", "both" or "none" when the selection is just Windows' default devices; otherwise "devices".</param>
 /// <param name="Selected">The entries being recorded: device ids, "default-input", "default-output".</param>

@@ -19,6 +19,9 @@ internal sealed class FakeRecordingFiles
     /// <summary>Names that exist already, as if left by an earlier run.</summary>
     public HashSet<string> Existing { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Makes creating the folder throw, as for a folder on a drive that is not there.</summary>
+    public bool FolderFails { get; set; }
+
     /// <summary>Makes creating the file of this number (counting from 1, over all streams) throw.</summary>
     public int? FailCreating { get; set; }
 
@@ -45,11 +48,19 @@ internal sealed class FakeRecordingFiles
     }
 
     public Mp4Recorder NewRecorder(string? output = "take.mp4", TimeSpan? segmentLength = null, bool hasAudio = true, TimeSpan? audioGrace = null) =>
-        new(Folder, output, segmentLength, overwrite: false, hasAudio, Create, Existing.Contains, _ => FreeSpace)
+        new(Folder, output, segmentLength, overwrite: false, hasAudio, Create, Existing.Contains, _ => FreeSpace, CreateFolder)
         {
             AudioGrace = audioGrace ?? TimeSpan.FromSeconds(10), // longer than any test takes, unless it is about this
             FreeSpaceCheckInterval = TimeSpan.FromMilliseconds(100),
         };
+
+    private void CreateFolder(string folder)
+    {
+        if (FolderFails)
+        {
+            throw new DirectoryNotFoundException($"Could not find a part of the path '{folder}'.");
+        }
+    }
 
     private IRecordingFile Create(string path, H264EncoderConfig video, byte[] sequenceHeader, bool withAudio)
     {

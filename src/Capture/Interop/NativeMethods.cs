@@ -19,6 +19,7 @@ internal static class NativeMethods
     public const uint BI_RGB = 0;
     public const uint DIB_RGB_COLORS = 0;
     public const int RGN_OR = 2;
+    public const int ERROR_ACCESS_DENIED = 5;
 
     private static readonly IntPtr DpiAwarenessContextPerMonitorAwareV2 = new(-4);
 

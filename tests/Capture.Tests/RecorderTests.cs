@@ -115,11 +115,13 @@ public sealed class RecorderTests
 
         Assert.Equal(RecordingState.Stopped, recorder.State);
         Assert.Equal(1, changes);
+        Assert.Equal("There is not enough space on the disk.", recorder.GetStatus().Problem);
 
         // Later frames go nowhere, and a new start makes a new recording.
         screen.Frame(Ms(400), key: true);
         Assert.Single(files.Created);
         recorder.Start();
+        Assert.Null(recorder.GetStatus().Problem);
         screen.Frame(Ms(500), key: true);
         recorder.Dispose();
 
@@ -330,6 +332,20 @@ public sealed class RecorderTests
     }
 
     [Fact]
+    public void Recording_does_not_start_where_its_folder_cannot_be_made()
+    {
+        var files = new FakeRecordingFiles { FolderFails = true };
+        using Mp4Recorder recorder = files.NewRecorder();
+        Attach(recorder, "screen1");
+
+        RefusedException refusal = Assert.Throws<RefusedException>(recorder.Start);
+        Assert.Contains(FakeRecordingFiles.Folder, refusal.Message);
+        Assert.Contains("--output-dir", refusal.Message);
+        Assert.Equal(RecordingState.Stopped, recorder.State);
+        Assert.Null(recorder.GetStatus().Problem); // refused, not failed: the one who asked is told
+    }
+
+    [Fact]
     public void Recording_does_not_start_without_room_for_it()
     {
         var files = new FakeRecordingFiles { FreeSpace = 100L * 1024 * 1024 };
@@ -361,6 +377,7 @@ public sealed class RecorderTests
         Assert.True(SpinWait.SpinUntil(() => recorder.State == RecordingState.Stopped, TimeSpan.FromSeconds(10)), "recording went on");
         Assert.True(SpinWait.SpinUntil(() => files.Single().TimesFinished == 1, TimeSpan.FromSeconds(10)), "the file was not finished");
         Assert.Equal(1, Volatile.Read(ref changes));
+        Assert.StartsWith("Only 400 MB is free", recorder.GetStatus().Problem);
     }
 
     [Fact]
