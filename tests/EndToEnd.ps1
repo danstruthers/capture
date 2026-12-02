@@ -13,12 +13,14 @@
     Every check is made on numbers and states the pages report (frames shown, codec, recording
     state, ...). The test never looks at the picture itself.
 
-    Needs a built solution (dotnet build), an interactive desktop session and Microsoft Edge.
+    Needs a built solution (dotnet build), an interactive desktop session, Microsoft Edge and
+    PowerShell 7.
     Exits with the number of failed checks.
 
 .EXAMPLE
     dotnet build; ./tests/EndToEnd.ps1
 #>
+#Requires -Version 7
 [CmdletBinding()]
 param(
     [string]$Configuration = 'Debug',

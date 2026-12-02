@@ -139,8 +139,8 @@ JavaScript modules, no build step or dependencies). The page talks to the captur
 `viewer.js` is the page; `protocol.js` has the messages, `zoom.js`, `pcm-player.js` and
 `format.js` the parts that stand on their own.
 
-- **Screens**: one tile per stream, arranged the way the screens are arranged on the desktop, with
-  the camera's after them. Each tile shows its size, frame rate and bit rate.
+- **Screens**: one tile per stream, side by side in a grid in the order the screens run from left
+  to right on the desktop, the camera's last. Each tile shows its size, frame rate and bit rate.
 - **Watch**: tick the screens to show in this window. Screens nobody watches are not sent, and if
   nothing else needs them (no recording) they are not captured at all.
 - **Zoom**: scroll the mouse wheel over a screen to zoom in around the pointer, drag to move
@@ -247,10 +247,12 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   effect while running, and switching HDR on or off is picked up by itself.
 - **Encoder choice** (`--encoder auto|hardware|software`). Each stream has its own encoder. Each
   hardware H.264 encoder MFT is tried in merit order and has to pass a short self-test (produce a
-  key frame from synthetic frames) before it is used. If none passes, or one fails later while
-  running, the software encoder takes over. Consumer GPUs limit how many hardware encoding sessions
-  run at once; with the default `--encoder auto`, streams beyond that limit fall back to the
-  software encoder.
+  key frame from synthetic frames) before it is used. With the default `--encoder auto`, the
+  software encoder takes over if none passes, or if one fails later while running; consumer GPUs
+  limit how many hardware encoding sessions run at once, so streams beyond that limit get the
+  software encoder too. With `--encoder hardware` there is no fallback: starting fails without a
+  working hardware encoder, and one that fails while running stops its stream (a screen's ends
+  the capture).
 - **Frame rate changes** replace each encoder with one configured for the new rate; the streams
   continue from their first key frame. A recording in progress continues in a new file if the new
   encoder's parameters differ.
@@ -295,8 +297,8 @@ upsampled to 48 kHz and encoded as AAC-LC.
   encoders' bit rates and the audio; a still screen takes far less), and warns when the folder
   has less room than that.
 - One file per stream, each with the audio: `capture-<date>-<time>-screen1.mp4`,
-  `...-screen2.mp4`; with a single stream (the desktop layout, or `--screens 1`) just
-  `capture-<date>-<time>.mp4`. With `-o name.mp4` the files are named after `name` (`.mp4`
+  `...-screen2.mp4`; with a single stream (one screen, or the desktop layout, and no camera)
+  just `capture-<date>-<time>.mp4`. With `-o name.mp4` the files are named after `name` (`.mp4`
   is added if it is missing); a relative `-o` is in the output folder, a full path is used as
   it is.
 - The camera has a file of its own too: `...-camera.mp4`.
@@ -394,6 +396,10 @@ little-endian timestamp in 100 ns units, then the payload.
 | `1` | A JPEG picture of the stream with that number (100: the camera). |
 | `2` | 20 ms of 16-bit little-endian PCM, 8 kHz mono (stream number 0). |
 
+The stream number is a handle: look it up in the state's `sources[].number` rather than reading
+meaning into it. A client ignores binary messages of a type it does not know, as it ignores
+unknown fields and message types in JSON.
+
 ## Security
 
 - The server listens on `127.0.0.1` unless `--bind` says otherwise. The WebRTC media sockets
@@ -412,6 +418,9 @@ little-endian timestamp in 100 ns units, then the payload.
 dotnet test                 # unit and Media Foundation round-trip tests
 ./tests/EndToEnd.ps1        # capture client + viewer in headless Edge, driven through every control
 ```
+
+The end-to-end test needs a build (`dotnet build`), an interactive desktop session, Microsoft Edge
+and PowerShell 7 (`pwsh`).
 
 The round-trip tests encode synthetic frames, record them and decode the MP4 files again to check
 the picture (colours, orientation), frame counts, durations, audio, one file per stream, and new
@@ -468,6 +477,35 @@ tests/Capture.Tests/    unit and round-trip tests
 tests/EndToEnd.ps1      end-to-end smoke test
 .github/                the build workflow and Dependabot settings
 ```
+
+## Changing the code
+
+Some changes touch several files, and nothing checks that they agree.
+
+Adding an option:
+
+1. `Options.cs`: an entry in the option table (name, help text, parser) and its property; a check
+   in `Validate` if it depends on other options.
+2. `capture.json`: a commented-out line showing the default.
+3. README: the Configuration example, and Useful variations if it is a common need.
+4. `OptionsTests`: the command line, the `capture.json` key, and what is refused.
+5. If viewers can change it while running: the protocol list below as well.
+
+Adding a field to the protocol:
+
+1. `ViewerProtocol.cs`: the record and its doc comment. JSON names are the property names in
+   camelCase.
+2. `CaptureSession`: `GetState` fills the state; a `configure` setting is checked in `Check` before
+   `Configure` applies anything.
+3. `protocol.js`: the header comment, and a helper if the page sends it; `viewer.js` reads it.
+4. README: the protocol tables.
+5. `ViewerProtocolTests`: the list of names in the state test, and what is refused.
+6. `EndToEnd.ps1`, if the page does something with it.
+
+A request that cannot be carried out throws `RefusedException`, whose message is written for the
+person who asked and goes back to the viewer as the error. The remarks at the top of
+`CaptureSession` say which threads do what; the session's update thread is the only one that acts
+on changes.
 
 ## Notes and limits
 

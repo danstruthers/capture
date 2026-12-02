@@ -23,7 +23,7 @@ internal sealed class Options
     private const int HelpIndent = 25;
 
     private const string Introduction = """
-        capture - records the desktop to MP4 and streams it to viewers.
+        capture - records the screens, and a camera, to MP4 and streams them to viewers.
 
         Video is H.264. Audio is mixed from the chosen devices as 16-bit PCM at 8 kHz mono (AAC in
         the MP4 files, G.711 over WebRTC). Viewers connect over a WebSocket, watch over WebRTC (or

@@ -31,8 +31,11 @@ internal sealed class ListenFailedException(string message, Exception inner) : E
 /// <param name="RemoteControl">Whether viewers may control the capture, or only watch.</param>
 internal sealed record StreamSettings(IPAddress BindAddress, int Port, IReadOnlyList<string> AllowedOrigins, string? StunServer, H264Profile Profile, bool RemoteControl);
 
-/// <summary>A video stream offered to viewers: a screen, or the whole desktop.</summary>
-/// <param name="Number">Identifies the stream in binary messages: the screen number, or 0 for the desktop.</param>
+/// <summary>A video stream offered to viewers: a screen, the whole desktop, or the camera.</summary>
+/// <param name="Number">
+/// Identifies the stream in binary messages (0-255): the screen number, 0 for the desktop, 100 for
+/// the camera. Viewers treat it as a handle, looked up in the state's sources.
+/// </param>
 internal sealed record StreamSource(string Id, int Number, Action RequestKeyFrame);
 
 /// <summary>

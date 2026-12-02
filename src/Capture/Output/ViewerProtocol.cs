@@ -83,11 +83,12 @@ internal static class ViewerProtocol
         message.TryGetProperty("session", out JsonElement value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int session) ? session : null;
 
     /// <summary>A binary media message: the header, then <paramref name="payload"/>.</summary>
-    /// <param name="number">The stream number (screen number, 0 for the desktop); 0 for audio.</param>
+    /// <param name="number">The stream's <see cref="StreamSource.Number"/> (0-255); 0 for audio.</param>
     public static byte[] MediaMessage(byte type, int number, long timestamp, ReadOnlySpan<byte> payload)
     {
         byte[] message = new byte[MediaHeaderLength + payload.Length];
         message[0] = type;
+        ArgumentOutOfRangeException.ThrowIfGreaterThan((uint)number, 255u, nameof(number));
         message[1] = (byte)number;
         BinaryPrimitives.WriteInt64LittleEndian(message.AsSpan(2), timestamp);
         payload.CopyTo(message.AsSpan(MediaHeaderLength));
