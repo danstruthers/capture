@@ -140,6 +140,25 @@ public sealed class AudioDeviceSupervisorTests : IDisposable
     }
 
     [Fact]
+    public void A_device_that_fails_as_soon_as_it_opens_waits_before_each_new_try()
+    {
+        _endpoints.Add("flaky", AudioDeviceKind.Input).StopsWhenOpened = true;
+        AudioDeviceSupervisor devices = Devices("flaky");
+        devices.SetActive(true);
+        Settle();
+        Assert.Equal(1, _endpoints.TimesOpened("flaky"));
+
+        // The check finds it stopped. It had not been recording for long, so it is not opened
+        // again straight away, nor at the next check.
+        devices.CheckDevices();
+        Settle();
+        devices.CheckDevices();
+        Settle();
+        Assert.Equal(1, _endpoints.TimesOpened("flaky"));
+        Assert.Equal([AudioEntryState.Unavailable], States(devices));
+    }
+
+    [Fact]
     public void A_device_that_stops_is_shown_as_unavailable_and_opened_again_when_it_is_back()
     {
         _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true);

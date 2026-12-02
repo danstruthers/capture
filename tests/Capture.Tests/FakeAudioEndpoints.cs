@@ -12,6 +12,9 @@ internal sealed class FakeAudioDevice(string id, AudioDeviceKind kind)
 
     public bool FailsToOpen { get; set; }
 
+    /// <summary>Opens, then fails at once, like a device whose driver errors on the first read.</summary>
+    public bool StopsWhenOpened { get; set; }
+
     /// <summary>Opening waits until <see cref="FakeAudioEndpoints.OpenAll"/>, like a device that is slow to wake up.</summary>
     public bool HeldBack { get; set; }
 
@@ -152,6 +155,11 @@ internal sealed class FakeAudioEndpoints : IAudioEndpoints
             }
 
             var source = new FakeAudioSource(device, fake.Level, clock);
+            if (fake.StopsWhenOpened)
+            {
+                source.Failure = new InvalidOperationException("The recording device stopped delivering data.");
+            }
+
             _sources.Add(source);
             return source;
         }

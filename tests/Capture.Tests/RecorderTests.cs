@@ -314,6 +314,51 @@ public sealed class RecorderTests
     }
 
     [Fact]
+    public void Recording_does_not_start_without_room_for_it()
+    {
+        var files = new FakeRecordingFiles { FreeSpace = 100L * 1024 * 1024 };
+        using Mp4Recorder recorder = files.NewRecorder();
+        Attach(recorder, "screen1");
+
+        RefusedException refusal = Assert.Throws<RefusedException>(recorder.Start);
+        Assert.Contains("Only 100 MB is free", refusal.Message);
+        Assert.Equal(RecordingState.Stopped, recorder.State);
+
+        files.FreeSpace = null; // cannot be found out: no reason to refuse
+        recorder.Start();
+        Assert.Equal(RecordingState.Recording, recorder.State);
+    }
+
+    [Fact]
+    public void Recording_stops_while_the_files_can_still_be_finalized_when_space_runs_low()
+    {
+        var files = new FakeRecordingFiles { FreeSpace = 10L * 1024 * 1024 * 1024 };
+        using Mp4Recorder recorder = files.NewRecorder();
+        Stream screen = Attach(recorder, "screen1")[0];
+        recorder.Start();
+        screen.Frames(from: 0, count: 3);
+        int changes = 0;
+        recorder.StateChanged += () => Interlocked.Increment(ref changes);
+
+        files.FreeSpace = 400L * 1024 * 1024;
+
+        Assert.True(SpinWait.SpinUntil(() => recorder.State == RecordingState.Stopped, TimeSpan.FromSeconds(10)), "recording went on");
+        Assert.True(SpinWait.SpinUntil(() => files.Single().TimesFinished == 1, TimeSpan.FromSeconds(10)), "the file was not finished");
+        Assert.Equal(1, Volatile.Read(ref changes));
+    }
+
+    [Fact]
+    public void The_free_space_of_a_folder_that_does_not_exist_yet_is_that_of_the_nearest_one_above_it()
+    {
+        string missing = Path.Combine(Path.GetTempPath(), $"capture-{Guid.NewGuid():N}", "deeper");
+
+        long? free = Capture.Interop.NativeMethods.FreeSpace(missing);
+
+        Assert.NotNull(free);
+        Assert.True(free > 0);
+    }
+
+    [Fact]
     public void Stopping_a_paused_recording_finishes_its_files()
     {
         var files = new FakeRecordingFiles();

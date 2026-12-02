@@ -53,6 +53,9 @@ internal sealed class AudioDeviceSupervisor : IDisposable
     private static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromMinutes(1);
 
+    /// <summary>How long a device has to record before it counts as working again (see MarkProvenLocked).</summary>
+    private static readonly TimeSpan ProvenAfter = TimeSpan.FromSeconds(10);
+
     /// <summary>How long a newly selected device may take to open before the selection is refused.</summary>
     private static readonly TimeSpan OpenTimeout = TimeSpan.FromSeconds(15);
 
@@ -63,8 +66,9 @@ internal sealed class AudioDeviceSupervisor : IDisposable
     private readonly object _lock = new();
 
     private readonly Dictionary<string, IAudioSource> _open = new(AudioDevices.IdComparer);      // device ID -> its source
+    private readonly Dictionary<string, DateTime> _openedAt = new(AudioDevices.IdComparer);     // device ID -> when it opened
     private readonly HashSet<string> _opening = new(AudioDevices.IdComparer);                   // device IDs being opened
-    private readonly Dictionary<string, string> _openFailures = new(AudioDevices.IdComparer);    // device ID -> why it did not open
+    private readonly Dictionary<string, string> _openFailures = new(AudioDevices.IdComparer);    // device ID -> why it is not open
     private readonly Dictionary<string, Retry> _retries = new(AudioDevices.IdComparer);          // device ID -> when to try it again
     private readonly Dictionary<string, string> _reported = new(AudioDevices.IdComparer);        // device ID or entry -> the problem last logged
     private readonly List<Task> _pending = [];                                                  // devices opening and closing
@@ -190,10 +194,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
                     unused.Add(existing); // stopped by itself; replaced
                 }
 
-                _open[id] = source;
-                _openFailures.Remove(id);
-                _retries.Remove(id);
-                Log.Debug($"Recording {source.Name} ({source.Format}).");
+                MarkOpenedLocked(id, source);
             }
 
             unused.ForEach(CloseLater);
@@ -319,6 +320,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
             _active = false;
             open = [.. _open.Values];
             _open.Clear();
+            _openedAt.Clear();
             Publish();
         }
 
@@ -476,15 +478,33 @@ internal sealed class AudioDeviceSupervisor : IDisposable
 
         foreach ((string id, IAudioSource source) in _open.ToArray())
         {
+            bool proven = _openedAt.TryGetValue(id, out DateTime openedAt) && now - openedAt >= ProvenAfter;
             if (!wanted.ContainsKey(id) || source.Failure is not null)
             {
                 _open.Remove(id);
+                _openedAt.Remove(id);
                 if (source.Failure is { } failure)
                 {
                     ReportProblem(id, $"{source.Name} stopped: {failure.Message.TrimEnd('.')}.");
+
+                    // One that had been recording for a while is opened again at once; one that
+                    // failed soon after opening waits, longer each time, as if it had not opened.
+                    if (proven)
+                    {
+                        _retries.Remove(id);
+                    }
+                    else
+                    {
+                        _openFailures[id] = failure.Message;
+                        RetryLaterLocked(id);
+                    }
                 }
 
                 CloseLater(source);
+            }
+            else if (proven && (_retries.ContainsKey(id) || _reported.Count > 0))
+            {
+                MarkProvenLocked(id, source);
             }
         }
 
@@ -568,23 +588,8 @@ internal sealed class AudioDeviceSupervisor : IDisposable
 
             if (source is not null && wanted && !_open.ContainsKey(device.Id))
             {
-                _open[device.Id] = source;
-                _openFailures.Remove(device.Id);
-                _retries.Remove(device.Id);
+                MarkOpenedLocked(device.Id, source);
                 Publish();
-                Log.Debug($"Recording {device.Name} ({source.Format}).");
-
-                // Problems logged for the device, or for an entry that stands for it, are over.
-                bool recovered = _reported.Remove(device.Id);
-                foreach ((string entry, Resolution resolution) in _resolved)
-                {
-                    recovered |= AudioDevices.IdComparer.Equals(resolution.Device?.Id, device.Id) && _reported.Remove(entry);
-                }
-
-                if (recovered)
-                {
-                    Log.Info($"{device.Name} is being recorded again.");
-                }
             }
             else if (source is not null)
             {
@@ -601,13 +606,50 @@ internal sealed class AudioDeviceSupervisor : IDisposable
             else if (error is not null && wanted)
             {
                 _openFailures[device.Id] = error.Message;
-                TimeSpan delay = _retries.TryGetValue(device.Id, out Retry previous)
-                    ? TimeSpan.FromTicks(Math.Min(previous.Delay.Ticks * 2, MaxRetryDelay.Ticks))
-                    : CheckInterval;
-                _retries[device.Id] = new Retry(DateTime.UtcNow + delay, delay);
+                RetryLaterLocked(device.Id);
                 ReportProblem(device.Id, $"{device.Name} cannot be recorded: {error.Message.TrimEnd('.')}. It is tried again from time to time.");
             }
         }
+    }
+
+    /// <summary>A device is open and recording. Called holding _lock.</summary>
+    private void MarkOpenedLocked(string id, IAudioSource source)
+    {
+        _open[id] = source;
+        _openedAt[id] = DateTime.UtcNow;
+        _openFailures.Remove(id);
+        Log.Debug($"Recording {source.Name} ({source.Format}).");
+    }
+
+    /// <summary>
+    /// A device has recorded for <see cref="ProvenAfter"/>: whatever went wrong with it before is
+    /// over. Only now are its retries forgotten and its recovery logged, so that a device that
+    /// opens and fails straight away does not count as recovered every time. Called holding _lock.
+    /// </summary>
+    private void MarkProvenLocked(string id, IAudioSource source)
+    {
+        _retries.Remove(id);
+
+        // Problems logged for the device, or for an entry that stands for it, are over.
+        bool recovered = _reported.Remove(id);
+        foreach ((string entry, Resolution resolution) in _resolved)
+        {
+            recovered |= AudioDevices.IdComparer.Equals(resolution.Device?.Id, id) && _reported.Remove(entry);
+        }
+
+        if (recovered)
+        {
+            Log.Info($"{source.Name} is being recorded again.");
+        }
+    }
+
+    /// <summary>Waits before the device is opened again: a check interval at first, then twice as long each time. Called holding _lock.</summary>
+    private void RetryLaterLocked(string id)
+    {
+        TimeSpan delay = _retries.TryGetValue(id, out Retry previous)
+            ? TimeSpan.FromTicks(Math.Min(previous.Delay.Ticks * 2, MaxRetryDelay.Ticks))
+            : CheckInterval;
+        _retries[id] = new Retry(DateTime.UtcNow + delay, delay);
     }
 
     /// <summary>Logs a problem once rather than at every check. Called holding _lock.</summary>

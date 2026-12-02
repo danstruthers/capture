@@ -138,8 +138,10 @@ internal sealed unsafe class H264Encoder : IDisposable
         }
         catch
         {
+            // An encoder that could not be built never took ownership of the activation object:
+            // the caller still has it, and shuts it down or tries another encoder.
             _disposed = true;
-            ReleaseTransform();
+            ReleaseTransform(releaseActivate: false);
             throw;
         }
     }
@@ -196,6 +198,7 @@ internal sealed unsafe class H264Encoder : IDisposable
         // about a second to answer a drain in that state; a stream nobody watched would pay that on every shutdown.
         drain &= Interlocked.Read(ref _framesSubmitted) > 0;
 
+        bool leaveTransform = false;
         try
         {
             if (_isAsync)
@@ -217,7 +220,13 @@ internal sealed unsafe class H264Encoder : IDisposable
 
                 // Shutting the transform down is what makes the blocking GetEvent call return.
                 (_transform as IMFShutdown)?.Shutdown();
-                _eventThread?.Join(TimeSpan.FromSeconds(2));
+                if (_eventThread is { } thread && !thread.Join(TimeSpan.FromSeconds(2)))
+                {
+                    // Releasing the transform under a thread that is still calling it could crash
+                    // the process; leaving it is a leak that ends with the process.
+                    Log.Warn($"{Name}: the encoder's event thread did not stop; leaving the encoder behind.");
+                    leaveTransform = true;
+                }
             }
             else
             {
@@ -250,7 +259,10 @@ internal sealed unsafe class H264Encoder : IDisposable
         finally
         {
             _disposed = true;
-            ReleaseTransform();
+            if (!leaveTransform)
+            {
+                ReleaseTransform(releaseActivate: _ownsActivate);
+            }
         }
     }
 
@@ -761,14 +773,15 @@ internal sealed unsafe class H264Encoder : IDisposable
         }
     }
 
-    private void ReleaseTransform()
+    /// <param name="releaseActivate">Whether to release the activation object too: when this encoder owns it and was built.</param>
+    private void ReleaseTransform(bool releaseActivate)
     {
         Mf.Release(_outputBuffer);
         Mf.Release(_transform);
 
         // For an activated (hardware) MFT this also lets the activation object create a fresh instance later.
         _activate?.ShutdownObject();
-        if (_ownsActivate)
+        if (releaseActivate)
         {
             Mf.Release(_activate);
         }

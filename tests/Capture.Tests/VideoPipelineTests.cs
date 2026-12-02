@@ -58,6 +58,74 @@ public sealed class VideoPipelineTests
     }
 
     [Fact]
+    public void When_no_hardware_encoder_takes_a_new_frame_rate_the_software_encoder_does()
+    {
+        int created = 0;
+        using var frames = new BlockingCollection<EncodedVideoFrame>();
+        using VideoPipeline pipeline = StartPipeline(
+            new FakeFrameSource(),
+            frames,
+            EncoderPreference.Auto,
+            (config, _) => Interlocked.Increment(ref created) == 1
+                ? new H264Encoder(new AsyncTransformSimulator(), activate: null, "simulated hardware encoder", isHardware: true, config)
+                : throw new InvalidOperationException("No encoder session left"));
+        Assert.True(frames.TryTake(out _, Patience), "no video");
+
+        pipeline.SetFrameRate(5);
+        Assert.True(SpinWait.SpinUntil(() => pipeline.Config.Fps == 5, Patience), "the encoder was not replaced");
+        Assert.Equal(H264Encoders.SoftwareEncoderName, pipeline.EncoderName);
+        AssertVideoGoesOnAt(frames, fps: 5);
+    }
+
+    [Fact]
+    public void When_the_only_allowed_hardware_encoder_refuses_a_new_frame_rate_the_old_rate_stays()
+    {
+        int created = 0;
+        using var frames = new BlockingCollection<EncodedVideoFrame>();
+        using VideoPipeline pipeline = StartPipeline(
+            new FakeFrameSource(),
+            frames,
+            EncoderPreference.Hardware,
+            (config, _) => Interlocked.Increment(ref created) == 2
+                ? throw new InvalidOperationException("Not at that frame rate")
+                : new H264Encoder(new AsyncTransformSimulator(), activate: null, "simulated hardware encoder", isHardware: true, config));
+        Assert.True(frames.TryTake(out _, Patience), "no video");
+
+        pipeline.SetFrameRate(5);
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref created) == 3, Patience), "no encoder was made after the refusal");
+        Assert.Equal(15, pipeline.FrameRate);
+        Assert.Equal(15, pipeline.Config.Fps);
+        Assert.True(pipeline.EncoderIsHardware);
+        AssertVideoGoesOnAt(frames, fps: 15);
+    }
+
+    [Fact]
+    public void A_JPEG_picture_that_fails_is_skipped_and_the_stream_goes_on()
+    {
+        var source = new FakeFrameSource();
+        using var frames = new BlockingCollection<EncodedVideoFrame>();
+        using var pictures = new BlockingCollection<JpegFrame>();
+        using VideoPipeline pipeline = NewPipeline(source, frames, EncoderPreference.Software);
+        int delivered = 0;
+        pipeline.JpegEncoded += picture =>
+        {
+            if (Interlocked.Increment(ref delivered) <= 2)
+            {
+                throw new IOException("The viewer went away");
+            }
+
+            pictures.Add(picture);
+        };
+        Exception? fault = null;
+        pipeline.Faulted += ex => fault = ex;
+        pipeline.Start();
+        pipeline.SetDemand(h264: false, jpeg: true);
+
+        Assert.True(pictures.TryTake(out _, Patience), "no JPEG picture after the failures");
+        Assert.Null(fault);
+    }
+
+    [Fact]
     public void Nothing_is_sent_until_the_source_has_a_picture_and_then_it_begins_with_a_key_frame()
     {
         var source = new FakeFrameSource { HasPicture = false };
@@ -150,6 +218,22 @@ public sealed class VideoPipelineTests
             new MediaClock(),
             (_, _) => throw new InvalidOperationException("No hardware encoder")));
         Assert.True(refused.IsDisposed);
+    }
+
+    /// <summary>Waits for a key frame at the given rate (frames the previous encoder still held may come first).</summary>
+    private static void AssertVideoGoesOnAt(BlockingCollection<EncodedVideoFrame> frames, int fps)
+    {
+        long duration = MediaClock.TicksPerSecond / fps;
+        for (int taken = 0; taken < 200; taken++)
+        {
+            Assert.True(frames.TryTake(out EncodedVideoFrame? frame, Patience), $"no video at {fps} fps");
+            if (frame!.Duration == duration && frame.IsKeyFrame)
+            {
+                return;
+            }
+        }
+
+        Assert.Fail($"no key frame at {fps} fps among the first 200 frames");
     }
 
     private static VideoPipeline StartPipeline(

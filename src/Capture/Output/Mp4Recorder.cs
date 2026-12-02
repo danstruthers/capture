@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Capture.Audio;
+using Capture.Interop;
 using Capture.Video;
 
 namespace Capture.Output;
@@ -47,6 +48,8 @@ internal sealed class Mp4Recorder : IDisposable
     // Audio within half a frame of where a file's audio ends counts as following straight on.
     private const long AudioTolerance = PcmFormat.FrameDuration / 2;
 
+    private static readonly TimeSpan TimerInterval = TimeSpan.FromMilliseconds(250);
+
     private readonly object _lock = new();
     private readonly RecordingNames _names;
     private readonly long? _segmentLength;
@@ -54,8 +57,10 @@ internal sealed class Mp4Recorder : IDisposable
     private readonly RecordingFileFactory _createFile;
     private readonly Func<string, bool> _exists;
     private readonly List<Task> _finalizing = [];
+    private readonly Func<string, long?> _freeSpace;
     private readonly List<Closing> _closing = [];
-    private readonly Timer _overdueCheck;
+    private readonly Timer _timer;
+    private long _nextFreeSpaceCheck;
 
     private IReadOnlyList<RecordingSource> _sources = [];
     private List<Track> _tracks = [];
@@ -69,6 +74,7 @@ internal sealed class Mp4Recorder : IDisposable
     /// <param name="outputPath">File to record to (relative to <paramref name="directory"/> unless it is a full path), or null for capture-&lt;date&gt;-&lt;time&gt;.mp4.</param>
     /// <param name="createFile">Creates each file: <see cref="Mp4FileWriter.Create"/>, unless a test puts a stand-in here.</param>
     /// <param name="exists">Whether a file of that name exists already: <see cref="File.Exists"/>, unless a test says otherwise.</param>
+    /// <param name="freeSpace">The free space where the files go, or null if unknown: <see cref="NativeMethods.FreeSpace"/>, unless a test says otherwise.</param>
     public Mp4Recorder(
         string directory,
         string? outputPath,
@@ -76,14 +82,16 @@ internal sealed class Mp4Recorder : IDisposable
         bool overwrite,
         bool hasAudio,
         RecordingFileFactory? createFile = null,
-        Func<string, bool>? exists = null)
+        Func<string, bool>? exists = null,
+        Func<string, long?>? freeSpace = null)
     {
         _names = new RecordingNames(directory, outputPath, segmentLength is not null, overwrite);
         _segmentLength = segmentLength?.Ticks;
         _hasAudio = hasAudio;
         _createFile = createFile ?? Mp4FileWriter.Create;
         _exists = exists ?? File.Exists;
-        _overdueCheck = new Timer(_ => GiveUpOnLateAudio(), null, TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(250));
+        _freeSpace = freeSpace ?? NativeMethods.FreeSpace;
+        _timer = new Timer(_ => OnTimer(), null, TimerInterval, TimerInterval);
     }
 
     /// <summary>The folder the recording files are written to.</summary>
@@ -94,6 +102,16 @@ internal sealed class Mp4Recorder : IDisposable
     /// before it, before going on without it (the audio stopped coming: the mixer failed).
     /// </summary>
     internal TimeSpan AudioGrace { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// The free space recording leaves alone: it will not start with less, and stops when there is
+    /// less, while finalizing the files (which writes their index) still has room. An MP4 file that
+    /// runs out of space before it is finalized cannot be played at all.
+    /// </summary>
+    internal long FreeSpaceReserve { get; init; } = 500L * 1024 * 1024;
+
+    /// <summary>How often the free space is looked at while recording.</summary>
+    internal TimeSpan FreeSpaceCheckInterval { get; init; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Raised after the recording state or its files change, including when a write error stops the recording.</summary>
     public event Action? StateChanged;
@@ -164,9 +182,13 @@ internal sealed class Mp4Recorder : IDisposable
         }
     }
 
-    /// <summary>Starts a new recording (new files), or resumes a paused one. Throws <see cref="RefusedException"/> if the files may not be created.</summary>
+    /// <summary>
+    /// Starts a new recording (new files), or resumes a paused one. Throws <see cref="RefusedException"/>
+    /// if the files may not be created, or there is too little space for them.
+    /// </summary>
     public void Start()
     {
+        string? lowOnSpace = State == RecordingState.Stopped ? LowOnSpace() : null; // asked outside the lock: it can be slow on a network share
         IReadOnlyList<RecordingSource> sources;
         lock (_lock)
         {
@@ -179,9 +201,15 @@ internal sealed class Mp4Recorder : IDisposable
                     ResumeLocked();
                     break;
                 default:
+                    if (lowOnSpace is not null)
+                    {
+                        throw new RefusedException($"{lowOnSpace} Recording needs at least {FreeSpaceReserve / 1_048_576} MB. Free some space or choose another --output-dir.");
+                    }
+
                     _tracks = CreateTracksLocked(NextRecordingPathLocked());
                     _recordingBytes = 0;
                     _state = RecordingState.Recording;
+                    _nextFreeSpaceCheck = Stopwatch.GetTimestamp() + SecondsToTimestamp(FreeSpaceCheckInterval);
                     break;
             }
 
@@ -364,7 +392,7 @@ internal sealed class Mp4Recorder : IDisposable
     /// <summary>Finalizes the open files and waits for every file still being finalized.</summary>
     public void Dispose()
     {
-        _overdueCheck.Dispose();
+        _timer.Dispose();
         Task[] pending;
         lock (_lock)
         {
@@ -555,7 +583,57 @@ internal sealed class Mp4Recorder : IDisposable
         }
     }
 
-    private long DeadlineLocked() => Stopwatch.GetTimestamp() + (long)(AudioGrace.TotalSeconds * Stopwatch.Frequency);
+    private static long SecondsToTimestamp(TimeSpan span) => (long)(span.TotalSeconds * Stopwatch.Frequency);
+
+    private long DeadlineLocked() => Stopwatch.GetTimestamp() + SecondsToTimestamp(AudioGrace);
+
+    private void OnTimer()
+    {
+        GiveUpOnLateAudio();
+        CheckFreeSpace();
+    }
+
+    /// <summary>Null when there is room enough (or nobody can tell); otherwise how little there is.</summary>
+    private string? LowOnSpace()
+    {
+        long? free = _freeSpace(Folder);
+        return free < FreeSpaceReserve ? $"Only {free / 1_048_576} MB is free in {Folder}." : null;
+    }
+
+    /// <summary>Every few seconds while recording: stops in time to finalize the files when space runs low.</summary>
+    private void CheckFreeSpace()
+    {
+        lock (_lock)
+        {
+            if (_disposed || _state == RecordingState.Stopped || Stopwatch.GetTimestamp() < _nextFreeSpaceCheck)
+            {
+                return;
+            }
+
+            _nextFreeSpaceCheck = Stopwatch.GetTimestamp() + SecondsToTimestamp(FreeSpaceCheckInterval);
+        }
+
+        if (LowOnSpace() is not { } problem)
+        {
+            return;
+        }
+
+        lock (_lock)
+        {
+            if (_disposed || _state == RecordingState.Stopped)
+            {
+                return;
+            }
+
+            Log.Error($"Recording stopped: {problem} It stops below {FreeSpaceReserve / 1_048_576} MB, so that the files can still be finalized.");
+            _state = RecordingState.Stopped;
+            _pauseTail = null;
+            FinishFilesLocked(waitForAudio: false);
+            _tracks = [];
+        }
+
+        StateChanged?.Invoke();
+    }
 
     /// <summary>Goes on without audio that is overdue: its files are finished, and a pause stops waiting for it.</summary>
     private void GiveUpOnLateAudio()

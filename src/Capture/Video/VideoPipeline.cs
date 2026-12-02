@@ -65,6 +65,11 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private const int MaxEncodeWidth = 4096;
     private const int MaxEncodeHeight = 2304;
 
+    private static readonly TimeSpan IdleCheckInterval = TimeSpan.FromMilliseconds(250);
+
+    // Long enough for an encoder being replaced (a hardware encoder's self-test takes up to three seconds).
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
+
     private readonly VideoSettings _settings;
     private readonly MediaClock _clock;
     private readonly Func<H264EncoderConfig, EncoderPreference, H264Encoder> _createEncoder;
@@ -264,10 +269,17 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
         if (_started)
         {
-            _captureThread.Join();
+            bool stopped = _captureThread.Join(StopTimeout);
             _h264Queue.CompleteAdding();
-            _h264Thread.Join();
-            _jpegThread.Join();
+            stopped &= _h264Thread.Join(StopTimeout);
+            stopped &= _jpegThread.Join(StopTimeout);
+            if (!stopped)
+            {
+                // What a stuck thread may still be using is left alone: freeing it under the thread
+                // could crash the process, and leaving it costs memory until the process ends.
+                Log.Warn($"{Name}: a capture or encoder thread did not stop; leaving its resources behind.");
+                return;
+            }
         }
 
         while (_h264Queue.TryTake(out (IMFSample Sample, long Timestamp) item))
@@ -349,8 +361,9 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 bool wantJpeg = _wantJpeg;
                 if (!wantH264 && !wantJpeg)
                 {
-                    // Nobody is recording or watching: leave the source alone until someone is.
-                    _demand.Wait();
+                    // Nobody is recording or watching: leave the source alone until someone is. The
+                    // wait is bounded because SetDemand can reset the event just after Dispose set it.
+                    _demand.Wait(IdleCheckInterval);
                     next = _clock.Now;
                     continue;
                 }
@@ -488,7 +501,25 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
         H264EncoderConfig pending = CreateConfig(fps);
         RetireEncoder(drain: true);
-        H264Encoder replacement = _createEncoder(pending, _encoderPreference);
+        H264Encoder replacement;
+        try
+        {
+            replacement = _createEncoder(pending, _encoderPreference);
+        }
+        catch (Exception ex) when (_settings.Encoder == EncoderPreference.Auto && _encoderPreference != EncoderPreference.Software)
+        {
+            Log.Warn($"{Name}: no hardware encoder for {fps} fps ({ex.Message}); switching to the software encoder.");
+            replacement = H264Encoders.CreateSoftware(pending);
+        }
+        catch (Exception ex) when (_settings.Encoder == EncoderPreference.Hardware)
+        {
+            // Only a hardware encoder is allowed: carry on at the rate it was working at.
+            Log.Warn($"{Name}: the hardware encoder cannot run at {fps} fps ({ex.Message}); staying at {_config.Fps} fps.");
+            pending = _config;
+            _frameRate = pending.Fps;
+            replacement = _createEncoder(pending, _encoderPreference);
+        }
+
         if (!replacement.IsHardware)
         {
             _encoderPreference = EncoderPreference.Software;
@@ -543,9 +574,15 @@ internal sealed unsafe class VideoPipeline : IDisposable
         }
     }
 
+    /// <summary>
+    /// Encodes the newest picture whenever there is one. A picture that cannot be encoded or
+    /// delivered is skipped, and the encoder is made afresh for the next: JPEG only serves viewers,
+    /// so its failures must not end the stream (and with it the recording).
+    /// </summary>
     private void JpegLoop()
     {
         JpegEncoder? encoder = null;
+        int failures = 0;
         try
         {
             while (!_stopping)
@@ -567,6 +604,24 @@ internal sealed unsafe class VideoPipeline : IDisposable
                     Interlocked.Increment(ref _jpegFrames);
                     Interlocked.Add(ref _jpegBytes, frame.Data.Length);
                     JpegEncoded?.Invoke(frame);
+
+                    if (failures > 0)
+                    {
+                        Log.Info($"{Name}: JPEG pictures are being made again (after {failures} failed).");
+                        failures = 0;
+                    }
+                }
+                catch (Exception ex) when (!_stopping)
+                {
+                    if (failures++ == 0)
+                    {
+                        Log.Warn($"{Name}: a JPEG picture failed ({ex.Message}); skipping it and starting the JPEG encoder afresh.");
+                        Log.Debug(ex.ToString());
+                    }
+
+                    encoder?.Dispose();
+                    encoder = null;
+                    Thread.Sleep(Math.Min(failures, 10) * 100); // so that a lasting failure does not take a whole core
                 }
                 finally
                 {
@@ -576,7 +631,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
         }
         catch (Exception ex)
         {
-            Fail(ex);
+            Fail(ex); // nothing to do while stopping; otherwise a defect outside the encoding above
         }
         finally
         {

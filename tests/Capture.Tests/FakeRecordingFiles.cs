@@ -14,6 +14,7 @@ internal sealed class FakeRecordingFiles
 
     private readonly object _lock = new();
     private readonly List<FakeRecordingFile> _created = [];
+    private long _freeSpace = -1;
 
     /// <summary>Names that exist already, as if left by an earlier run.</summary>
     public HashSet<string> Existing { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -36,10 +37,18 @@ internal sealed class FakeRecordingFiles
 
     public FakeRecordingFile Named(string name) => Created.Single(file => Path.GetFileName(file.Path) == name);
 
+    /// <summary>The free space the recorder is told about; null for "unknown".</summary>
+    public long? FreeSpace
+    {
+        get => Interlocked.Read(ref _freeSpace) is var free && free >= 0 ? free : null;
+        set => Interlocked.Exchange(ref _freeSpace, value ?? -1);
+    }
+
     public Mp4Recorder NewRecorder(string? output = "take.mp4", TimeSpan? segmentLength = null, bool hasAudio = true, TimeSpan? audioGrace = null) =>
-        new(Folder, output, segmentLength, overwrite: false, hasAudio, Create, Existing.Contains)
+        new(Folder, output, segmentLength, overwrite: false, hasAudio, Create, Existing.Contains, _ => FreeSpace)
         {
             AudioGrace = audioGrace ?? TimeSpan.FromSeconds(10), // longer than any test takes, unless it is about this
+            FreeSpaceCheckInterval = TimeSpan.FromMilliseconds(100),
         };
 
     private IRecordingFile Create(string path, H264EncoderConfig video, byte[] sequenceHeader, bool withAudio)

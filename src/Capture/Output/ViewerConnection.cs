@@ -69,7 +69,7 @@ internal sealed class ViewerConnection
     // server's demand queries) and what is sent to this viewer (the Send and Queue methods below).
     public bool ReceivesAudio => MediaFlowing && _wantsAudio;
 
-    public bool ReceivesAnything => MediaFlowing && (_wantsAudio || _server.Sources.Any(source => IsSelected(source.Id)));
+    public bool ReceivesAnything => MediaFlowing && ((_wantsAudio && _server.HasAudio) || _server.Sources.Any(source => IsSelected(source.Id)));
 
     /// <summary>Whether the viewer is being sent media at all: streaming, and in JPEG mode or with a WebRTC session up.</summary>
     private bool MediaFlowing =>
@@ -408,7 +408,9 @@ internal sealed class ViewerConnection
 
     /// <summary>
     /// Writes everything queued to the socket: the newest state, then text messages in order
-    /// (offers, ICE candidates, errors), then audio, then the newest picture of each stream.
+    /// (offers, ICE candidates, errors), then audio, then the newest picture of each stream. A send
+    /// that fails closes the connection: otherwise it would stay on the server's list, and keep
+    /// its streams and the audio devices running, with nobody receiving them.
     /// </summary>
     private void SendLoop()
     {
@@ -417,42 +419,55 @@ internal sealed class ViewerConnection
             _sendPending.Wait();
             _sendPending.Reset();
 
-            if (Interlocked.Exchange(ref _pendingState, null) is { } state && !_socket.SendText(state))
+            if (!SendQueued())
             {
+                Close("the connection was lost");
                 return;
             }
+        }
+    }
 
-            while (!_closed && _textMessages.TryDequeue(out string? text))
-            {
-                if (!_socket.SendText(text))
-                {
-                    return;
-                }
-            }
+    /// <summary>One pass over the queues; false if a send failed.</summary>
+    private bool SendQueued()
+    {
+        if (Interlocked.Exchange(ref _pendingState, null) is { } state && !_socket.SendText(state))
+        {
+            return false;
+        }
 
-            while (!_closed && _audioMessages.TryDequeue(out byte[]? audio))
+        while (!_closed && _textMessages.TryDequeue(out string? text))
+        {
+            if (!_socket.SendText(text))
             {
-                if (!_socket.SendBytes(audio))
-                {
-                    return;
-                }
-            }
-
-            foreach (int number in _pictures.Keys)
-            {
-                if (!_closed && _pictures.TryRemove(number, out byte[]? picture) && !_socket.SendBytes(picture))
-                {
-                    return;
-                }
+                return false;
             }
         }
+
+        while (!_closed && _audioMessages.TryDequeue(out byte[]? audio))
+        {
+            if (!_socket.SendBytes(audio))
+            {
+                return false;
+            }
+        }
+
+        foreach (int number in _pictures.Keys)
+        {
+            if (!_closed && _pictures.TryRemove(number, out byte[]? picture) && !_socket.SendBytes(picture))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
 
 /// <summary>The WebSocket of one viewer. WebSocketSharp makes one for each connection; it hands everything to its <see cref="ViewerConnection"/>.</summary>
 internal sealed class ViewerSocket : WebSocketBehavior
 {
-    private ViewerConnection? _connection;
+    // Set on the thread that opens the connection, read on the one that receives from it.
+    private volatile ViewerConnection? _connection;
 
     public StreamServer Server { get; set; } = null!;
 
@@ -508,6 +523,13 @@ internal sealed class ViewerSocket : WebSocketBehavior
         try
         {
             _connection = Server.Add(this);
+
+            // The socket receives (and can close) while Add runs, and a close then found no
+            // connection to end; end it here instead.
+            if (Context.WebSocket.ReadyState != WebSocketState.Open)
+            {
+                _connection.Close("client disconnected");
+            }
         }
         catch (Exception ex)
         {
