@@ -59,7 +59,7 @@ public sealed class AudioDeviceTests
         Assert.Contains("No audio device", Assert.Throws<ArgumentException>(() => AudioDevices.Find("no device is called this")).Message);
     }
 
-    [FactNeeding(Needs.AudioDevices)]
+    [FactNeeding(Needs.AudioDevices | Needs.MediaFoundation)]
     public void Every_device_can_be_recorded_at_once()
     {
         IReadOnlyList<AudioDeviceInfo> devices = AudioDevices.Enumerate();

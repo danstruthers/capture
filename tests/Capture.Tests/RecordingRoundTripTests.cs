@@ -20,7 +20,7 @@ public sealed class RecordingRoundTripTests : IDisposable
 
     public void Dispose() => Directory.Delete(_directory, recursive: true);
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void A_recording_plays_back_with_the_right_picture_sound_and_length()
     {
         string path = Path.Combine(_directory, "plain.mp4");
@@ -55,7 +55,7 @@ public sealed class RecordingRoundTripTests : IDisposable
         Assert.InRange(file.AudioRms, 4000, 7000);
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void Several_streams_are_recorded_to_one_file_each_with_the_audio_in_every_file()
     {
         string path = Path.Combine(_directory, "multi.mp4");
@@ -76,7 +76,7 @@ public sealed class RecordingRoundTripTests : IDisposable
         }
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void Changing_the_streams_while_recording_continues_in_new_files()
     {
         string path = Path.Combine(_directory, "switch.mp4");
@@ -96,7 +96,7 @@ public sealed class RecordingRoundTripTests : IDisposable
         Assert.Equal(30, Mp4File.Read(Path.Combine(_directory, "switch-2-screen2.mp4")).VideoFrames);
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void A_pause_is_cut_out_of_the_file()
     {
         string path = Path.Combine(_directory, "paused.mp4");
@@ -119,7 +119,7 @@ public sealed class RecordingRoundTripTests : IDisposable
         Assert.InRange(file.AudioRms, 4000, 7000);
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void Pausing_or_resuming_a_stopped_recording_is_refused()
     {
         using var rig = new Rig(Path.Combine(_directory, "never.mp4"));
@@ -129,7 +129,7 @@ public sealed class RecordingRoundTripTests : IDisposable
         Assert.Equal(RecordingState.Stopped, rig.Recorder.State);
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void Every_start_makes_a_new_file()
     {
         string path = Path.Combine(_directory, "take.mp4");
@@ -150,7 +150,7 @@ public sealed class RecordingRoundTripTests : IDisposable
         Assert.Equal(30, Mp4File.Read(Path.Combine(_directory, "take-2.mp4")).VideoFrames);
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void A_segment_length_splits_the_recording_into_playable_files()
     {
         string path = Path.Combine(_directory, "long.mp4");
@@ -169,7 +169,7 @@ public sealed class RecordingRoundTripTests : IDisposable
         Assert.InRange(frames[1], 29, 32);
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void An_existing_file_is_not_overwritten_unless_asked()
     {
         string path = Path.Combine(_directory, "existing.mp4");
@@ -191,7 +191,7 @@ public sealed class RecordingRoundTripTests : IDisposable
         overwriting.Stop();
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void A_refused_start_does_not_use_up_a_name()
     {
         string path = Path.Combine(_directory, "take.mp4");
@@ -207,7 +207,7 @@ public sealed class RecordingRoundTripTests : IDisposable
         recorder.Stop();
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void Recordings_without_a_name_go_to_the_output_folder()
     {
         string folder = Path.Combine(_directory, "recordings");
@@ -224,7 +224,7 @@ public sealed class RecordingRoundTripTests : IDisposable
         Assert.Equal(15, Mp4File.Read(file).VideoFrames);
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void A_relative_file_name_is_in_the_output_folder_and_a_full_path_is_not()
     {
         string folder = Path.Combine(_directory, "recordings");

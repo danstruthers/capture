@@ -395,14 +395,23 @@ with a real camera, tests check that it delivers pictures only while they are wa
 stream is encoded at its own frame rate.
 
 Some tests need things not every machine has: an interactive desktop, desktop duplication, two
-screens, audio devices, a camera. Without them those tests are reported as skipped, with the
-reason; they never pass without checking.
+screens, audio devices, a camera, Media Foundation (Windows Server and N editions can lack it).
+Without them those tests are reported as skipped, with the reason; they never pass without
+checking.
 
 The end-to-end test also chooses screens, zooms, pops a screen out into its own window and back,
 ticks and unticks audio devices, switches between the two layouts, and (with a camera) captures
 the camera at its own frame rate, records it, shows it as JPEG and switches it off. It runs the capture client
 with an empty configuration file, so a local `capture.json` does not change what it tests. When a
 check fails it shows the logs and keeps its output folder.
+
+GitHub builds every push to `main` and every pull request and runs `dotnet test`
+(`.github/workflows/build.yml`). Its runners have no screen, camera or audio device, so the tests
+that need them are skipped there; the end-to-end test runs only on a desktop. Warnings fail the
+build, as do the code style rules marked as enforced in `.editorconfig` (file-scoped namespaces,
+braces, `_camelCase` private fields). Shared project settings are in `Directory.Build.props`,
+which also has NuGet check every package, including those that come through other packages,
+against the published advisories. Dependabot proposes package updates weekly.
 
 ## Layout
 
@@ -417,6 +426,7 @@ src/Capture/            the capture client: options, the capture session that wi
 src/Capture.Viewer/     static host and the viewer page (wwwroot)
 tests/Capture.Tests/    unit and round-trip tests
 tests/EndToEnd.ps1      end-to-end smoke test
+.github/                the build workflow and Dependabot settings
 ```
 
 ## Notes and limits

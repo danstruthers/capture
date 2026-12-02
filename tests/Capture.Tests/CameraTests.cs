@@ -92,7 +92,7 @@ public sealed class CameraTests
         Assert.Equal("NV12 1920x1080 at 29.97 fps", new CameraMode(MFMediaType.NV12, 1920, 1080, 29.97).ToString());
     }
 
-    [FactNeeding(Needs.Camera)]
+    [FactNeeding(Needs.Camera | Needs.MediaFoundation)]
     public void The_camera_delivers_pictures_only_while_they_are_wanted()
     {
         using var camera = new CameraCapturer(Machine.Cameras[0], 30);
@@ -118,7 +118,7 @@ public sealed class CameraTests
         Assert.True(SpinWait.SpinUntil(() => camera.Capture(out _) && camera.HasPicture, Patience), $"no pictures from {camera.Name} the second time: {camera.Problem}");
     }
 
-    [FactNeeding(Needs.Camera)]
+    [FactNeeding(Needs.Camera | Needs.MediaFoundation)]
     public void A_camera_set_up_from_known_modes_is_not_opened_until_wanted()
     {
         using var first = new CameraCapturer(Machine.Cameras[0], 30);
@@ -130,7 +130,7 @@ public sealed class CameraTests
         Assert.Equal(0, second.FramesReceived);
     }
 
-    [FactNeeding(Needs.Camera)]
+    [FactNeeding(Needs.Camera | Needs.MediaFoundation)]
     public void The_camera_is_encoded_at_its_own_frame_rate_beginning_with_a_key_frame()
     {
         var settings = new VideoSettings(

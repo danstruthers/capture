@@ -1,0 +1,76 @@
+root = true
+
+# The style the code is already written in. The build enforces the rules listed at the end
+# (EnforceCodeStyleInBuild in Directory.Build.props); the others are what the editor suggests.
+
+[*]
+charset = utf-8
+end_of_line = crlf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{js,css,html,json}]
+indent_size = 2
+
+[*.{csproj,props,targets,xml,yml}]
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false:suggestion
+
+[*.cs]
+# Layout
+csharp_style_namespace_declarations = file_scoped:warning
+csharp_new_line_before_open_brace = all
+csharp_prefer_braces = true:warning
+dotnet_sort_system_directives_first = true
+csharp_using_directive_placement = outside_namespace:warning
+
+# var only where the type is plain from the line itself.
+csharp_style_var_for_built_in_types = false:suggestion
+csharp_style_var_when_type_is_apparent = true:suggestion
+csharp_style_var_elsewhere = false:suggestion
+
+# Members are not qualified with this.
+dotnet_style_qualification_for_field = false:suggestion
+dotnet_style_qualification_for_property = false:suggestion
+dotnet_style_qualification_for_method = false:suggestion
+dotnet_style_qualification_for_event = false:suggestion
+
+# Language keywords rather than framework type names (int, not Int32).
+dotnet_style_predefined_type_for_locals_parameters_members = true:suggestion
+dotnet_style_predefined_type_for_member_access = true:suggestion
+
+# Names: private instance fields are _camelCase, constant fields PascalCase. Static fields have no rule:
+# both s_name and Name are in use.
+dotnet_naming_symbols.private_static_fields.applicable_kinds = field
+dotnet_naming_symbols.private_static_fields.applicable_accessibilities = private
+dotnet_naming_symbols.private_static_fields.required_modifiers = static
+dotnet_naming_style.any_name.capitalization = pascal_case
+dotnet_naming_rule.private_static_fields_are_not_checked.symbols = private_static_fields
+dotnet_naming_rule.private_static_fields_are_not_checked.style = any_name
+dotnet_naming_rule.private_static_fields_are_not_checked.severity = none
+
+dotnet_naming_symbols.constants.applicable_kinds = field
+dotnet_naming_symbols.constants.required_modifiers = const
+dotnet_naming_style.pascal.capitalization = pascal_case
+dotnet_naming_rule.constants_are_pascal.symbols = constants
+dotnet_naming_rule.constants_are_pascal.style = pascal
+dotnet_naming_rule.constants_are_pascal.severity = warning
+
+dotnet_naming_symbols.private_instance_fields.applicable_kinds = field
+dotnet_naming_symbols.private_instance_fields.applicable_accessibilities = private
+dotnet_naming_style.underscore_camel.required_prefix = _
+dotnet_naming_style.underscore_camel.capitalization = camel_case
+dotnet_naming_rule.private_instance_fields_are_underscore_camel.symbols = private_instance_fields
+dotnet_naming_rule.private_instance_fields_are_underscore_camel.style = underscore_camel
+dotnet_naming_rule.private_instance_fields_are_underscore_camel.severity = warning
+
+# The build takes its severities from these lines; the ":warning" suffixes above are for the editor.
+# IDE0161 file-scoped namespace, IDE0011 braces, IDE0065 using placement, IDE1006 names.
+dotnet_diagnostic.IDE0161.severity = warning
+dotnet_diagnostic.IDE0011.severity = warning
+dotnet_diagnostic.IDE0065.severity = warning
+dotnet_diagnostic.IDE1006.severity = warning

@@ -78,7 +78,7 @@ public class H264EncoderTests
         Assert.All(frames.Where(frame => !frame.IsKeyFrame), frame => Assert.Null(frame.SequenceHeader));
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void Software_encoder_delivers_every_frame_in_order_starting_with_a_key_frame()
     {
         H264Encoder encoder = H264Encoders.CreateSoftware(TestFrames.Config);
@@ -91,7 +91,7 @@ public class H264EncoderTests
         Assert.Single(frames, frame => frame.IsKeyFrame); // 20 frames is less than one GOP
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void Software_encoder_makes_a_key_frame_on_request()
     {
         H264Encoder encoder = H264Encoders.CreateSoftware(TestFrames.Config);
@@ -108,7 +108,7 @@ public class H264EncoderTests
         Assert.NotNull(frames[12].SequenceHeader);
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void Asynchronous_encoder_is_unlocked_and_delivers_every_frame_in_order()
     {
         H264Encoder encoder = CreateSimulated(out AsyncTransformSimulator simulator);
@@ -123,7 +123,7 @@ public class H264EncoderTests
         Assert.True(simulator.WasShutDown, "disposing has to shut the transform down so its event thread ends");
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void Asynchronous_encoder_makes_a_key_frame_on_request()
     {
         H264Encoder encoder = CreateSimulated(out AsyncTransformSimulator simulator);
@@ -140,7 +140,7 @@ public class H264EncoderTests
         Assert.Equal([0, 7], Enumerable.Range(0, frames.Count).Where(i => frames[i].IsKeyFrame));
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void Self_test_passes_on_a_working_asynchronous_encoder()
     {
         using H264Encoder encoder = CreateSimulated(out _);
@@ -148,7 +148,7 @@ public class H264EncoderTests
         encoder.SelfTest();
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void Self_test_fails_when_the_encoder_never_produces_output()
     {
         using H264Encoder encoder = CreateSimulated(out _, producesOutput: false);
@@ -158,7 +158,7 @@ public class H264EncoderTests
         Assert.IsType<TimeoutException>(failure.InnerException ?? failure);
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void An_encoder_that_stops_producing_output_is_reported_as_failed()
     {
         using H264Encoder encoder = CreateSimulated(out _, producesOutput: false);

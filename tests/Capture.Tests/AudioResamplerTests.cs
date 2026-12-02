@@ -8,7 +8,7 @@ namespace Capture.Tests;
 [Collection(MediaFoundationCollection.Name)]
 public class AudioResamplerTests
 {
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void Converts_48_kHz_stereo_float_to_8_kHz_mono_16_bit()
     {
         const int inputRate = 48000;

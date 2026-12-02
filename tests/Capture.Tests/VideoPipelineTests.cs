@@ -13,7 +13,7 @@ public sealed class VideoPipelineTests
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void A_hardware_encoder_that_fails_is_replaced_by_the_software_encoder()
     {
         using var frames = new BlockingCollection<EncodedVideoFrame>();
@@ -32,7 +32,7 @@ public sealed class VideoPipelineTests
         Assert.True(first!.IsKeyFrame, "the video after the switch has to begin with a key frame");
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void A_new_frame_rate_gets_a_new_encoder_whose_video_begins_with_a_key_frame()
     {
         using var frames = new BlockingCollection<EncodedVideoFrame>();
@@ -57,7 +57,7 @@ public sealed class VideoPipelineTests
         Assert.True(frame.IsKeyFrame, "the video at the new frame rate has to begin with a key frame");
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void When_no_hardware_encoder_takes_a_new_frame_rate_the_software_encoder_does()
     {
         int created = 0;
@@ -77,7 +77,7 @@ public sealed class VideoPipelineTests
         AssertVideoGoesOnAt(frames, fps: 5);
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void When_the_only_allowed_hardware_encoder_refuses_a_new_frame_rate_the_old_rate_stays()
     {
         int created = 0;
@@ -99,7 +99,7 @@ public sealed class VideoPipelineTests
         AssertVideoGoesOnAt(frames, fps: 15);
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void A_JPEG_picture_that_fails_is_skipped_and_the_stream_goes_on()
     {
         var source = new FakeFrameSource();
@@ -125,7 +125,7 @@ public sealed class VideoPipelineTests
         Assert.Null(fault);
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void Nothing_is_sent_until_the_source_has_a_picture_and_then_it_begins_with_a_key_frame()
     {
         var source = new FakeFrameSource { HasPicture = false };
@@ -141,7 +141,7 @@ public sealed class VideoPipelineTests
         Assert.True(first!.IsKeyFrame, "the video has to begin with a key frame");
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void A_source_that_cannot_be_captured_for_a_while_repeats_its_last_picture()
     {
         var source = new FakeFrameSource();
@@ -165,7 +165,7 @@ public sealed class VideoPipelineTests
         Assert.Equal("it is in HDR mode", pipeline.Problem);
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void The_source_is_opened_and_closed_with_demand_and_left_alone_while_nobody_wants_it()
     {
         var source = new FakeFrameSource();
@@ -191,7 +191,7 @@ public sealed class VideoPipelineTests
         Assert.Equal(captures, source.Captures);
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void JPEG_viewers_get_pictures_without_any_H264_being_made()
     {
         var source = new FakeFrameSource();
@@ -207,7 +207,7 @@ public sealed class VideoPipelineTests
         Assert.Equal(0, pipeline.GetStats().FramesEncoded);
     }
 
-    [Fact]
+    [FactNeeding(Needs.MediaFoundation)]
     public void The_pipeline_disposes_its_source_even_when_it_cannot_be_built()
     {
         var used = new FakeFrameSource();

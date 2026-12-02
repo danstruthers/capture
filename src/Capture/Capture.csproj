@@ -5,10 +5,7 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <AssemblyName>capture</AssemblyName>
     <RootNamespace>Capture</RootNamespace>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
 
   <ItemGroup>

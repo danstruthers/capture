@@ -1,10 +1,12 @@
+using System.Runtime.InteropServices;
 using Capture.Audio;
 using Capture.Interop;
 using Capture.Video;
+using MediaFoundation;
 
 namespace Capture.Tests;
 
-/// <summary>What a test needs from the machine it runs on, beyond Windows and Media Foundation.</summary>
+/// <summary>What a test needs from the machine it runs on, beyond Windows.</summary>
 [Flags]
 public enum Needs
 {
@@ -25,6 +27,9 @@ public enum Needs
 
     /// <summary>A camera.</summary>
     Camera = 32,
+
+    /// <summary>Media Foundation with its H.264 encoder (not on Windows Server without the Media Foundation feature, nor on N editions without the Media Feature Pack).</summary>
+    MediaFoundation = 64,
 }
 
 /// <summary>A test that is skipped, saying why, on a machine without what it <see cref="Needs"/>.</summary>
@@ -85,6 +90,27 @@ internal static class Machine
         }
     });
 
+    private static readonly Lazy<bool> s_mediaFoundation = new(() =>
+    {
+        try
+        {
+            Mf.Startup();
+            try
+            {
+                Marshal.FinalReleaseComObject(new MSH264EncoderMFT());
+                return true;
+            }
+            finally
+            {
+                Mf.Shutdown();
+            }
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    });
+
     private static readonly Lazy<IReadOnlyList<CameraDevice>> s_cameras = new(() =>
     {
         try
@@ -108,6 +134,8 @@ internal static class Machine
     public static IReadOnlyList<DisplayInfo> Displays => s_displays.Value;
 
     public static IReadOnlyList<CameraDevice> Cameras => s_cameras.Value;
+
+    public static bool HasMediaFoundation => s_mediaFoundation.Value;
 
     /// <summary>Why this machine cannot run a test that needs <paramref name="needs"/>, or null if it can.</summary>
     public static string? Lacks(Needs needs)
@@ -135,6 +163,11 @@ internal static class Machine
         if (needs.HasFlag(Needs.AudioDevices) && !s_audioDevices.Value)
         {
             return "needs an audio device";
+        }
+
+        if (needs.HasFlag(Needs.MediaFoundation) && !HasMediaFoundation)
+        {
+            return "needs Media Foundation and its H.264 encoder";
         }
 
         if (needs.HasFlag(Needs.Camera) && Cameras.Count == 0)

@@ -2,12 +2,30 @@ using Capture.Interop;
 
 namespace Capture.Tests;
 
-/// <summary>Starts Media Foundation once for the tests that use it and keeps them from running in parallel.</summary>
+/// <summary>
+/// Starts Media Foundation once for the tests that use it and keeps them from running in parallel.
+/// On a machine without it nothing is started: the tests that need it are skipped
+/// (<see cref="Needs.MediaFoundation"/>), and the others in the collection still run.
+/// </summary>
 public sealed class MediaFoundationFixture : IDisposable
 {
-    public MediaFoundationFixture() => Mf.Startup();
+    private readonly bool _started = Machine.HasMediaFoundation;
 
-    public void Dispose() => Mf.Shutdown();
+    public MediaFoundationFixture()
+    {
+        if (_started)
+        {
+            Mf.Startup();
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_started)
+        {
+            Mf.Shutdown();
+        }
+    }
 }
 
 [CollectionDefinition(Name)]
