@@ -130,6 +130,11 @@ JavaScript modules, no build step or dependencies). The page talks to the captur
   device**, which follows Windows' default. Under each device: whether it is live (and the format
   it delivers), starting, idle (nothing is being recorded or watched), or why it cannot be
   recorded. The list is refreshed every couple of seconds, so plugging in a headset shows up.
+- **Staying connected**: when the connection drops (the capture client restarted, the network
+  went away) the page says so and connects again by itself after 1, 2, 5, then every 10 seconds,
+  until you press Disconnect. A connection that has sent nothing for 10 seconds counts as lost.
+  Pop-out windows stay open and reconnect on their own. If the video stream itself fails, the
+  page says so on the status line and over the screens, and asks for a new one the same way.
 - `?url=ws://host:8081/` presets the address and `?autoconnect` connects on load.
 - In the browser console, `captureViewer.stats` and `captureViewer.state` hold the latest numbers.
 

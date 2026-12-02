@@ -81,6 +81,19 @@ const el = {
 /** The current connection, or null. Handlers compare against it to ignore events from an old one. */
 let session = null;
 
+/**
+ * Whether the person wants to be connected, from Connect (or ?autoconnect) until Disconnect, and
+ * how a connection that dropped is being made again (see connectionLost).
+ */
+const link = {
+  wanted: false,
+  url: null,
+  reached: false,   // a connection to this address has worked: losing it is worth retrying
+  attempts: 0,      // reconnections in a row that got no state, for the backoff
+  timer: 0,         // the next attempt
+  lostReason: '',
+};
+
 /** Whether the person has asked for silence; applies to both playback paths. */
 let muted = false;
 
@@ -240,7 +253,7 @@ function updatePlaybackControls() {
   el.fullscreen.disabled = !active || tiles.size === 0;
   el.mute.textContent = muted ? 'Unmute' : 'Mute';
   el.fullscreen.textContent = document.fullscreenElement === el.stage ? 'Exit full screen' : 'Full screen';
-  el.connect.textContent = active ? 'Disconnect' : 'Connect';
+  el.connect.textContent = active || link.timer ? 'Disconnect' : 'Connect';
   for (const tile of tiles.values()) {
     tile.updateFullscreenButton();
   }
@@ -453,11 +466,15 @@ function updatePlaceholder() {
   let title = '';
   let text = '';
 
-  if (!s) {
+  if (!s && link.timer) {
+    // A pop-out has no status line: say it here.
+    title = 'Connection lost';
+    text = `${sentence(link.lostReason)}. Trying again…`;
+  } else if (!s) {
     title = 'Not connected';
     text = 'Start the capture client, then press Connect.';
   } else if (!state) {
-    title = 'Connecting…';
+    title = link.reached ? 'Reconnecting…' : 'Connecting…';
   } else if (state.streaming.state === 'stopped') {
     title = 'Streaming is stopped';
     text = state.remoteControl ? 'Press Start under Streaming to watch.' : 'It has to be started on the capture client.';
@@ -656,6 +673,7 @@ class Session {
     this.socket = null;
     this.socketOpened = false;
     this.openedAt = 0;
+    this.lastStateAt = 0; // performance.now() of the last state, to notice a connection gone silent
     this.bytesReceived = 0;
     this.signaling = Promise.resolve(); // text messages, handled strictly one after another
 
@@ -711,28 +729,44 @@ class Session {
   }
 }
 
-function connect() {
-  const url = el.url.value.trim();
+/** How long to wait before connecting again after a connection was lost, by attempts in a row. */
+const RECONNECT_SECONDS = [1, 2, 5, 10];
+
+/** The capture client sends its state at least once a second; this long without one, the connection is taken as lost. */
+const SILENCE_LIMIT_MS = 10000;
+
+/** Connects to the address in the form, or (reconnecting) to the one given. */
+function connect(url = el.url.value.trim()) {
   if (!/^wss?:\/\/\S+$/i.test(url)) {
     setStatus('error', 'The address has to start with ws:// or wss://');
     el.url.focus();
     return;
   }
 
+  clearTimeout(link.timer);
+  link.timer = 0;
+  if (link.url !== url) {
+    link.url = url;
+    link.reached = false;
+    link.attempts = 0;
+  }
+  link.wanted = true;
   disconnect();
 
   const s = new Session(url);
   try {
     s.socket = new WebSocket(role.socketAddress(url));
   } catch (error) {
+    link.wanted = false;
     setStatus('error', `That address cannot be used: ${error.message}`);
+    updatePlaybackControls();
     return;
   }
   role.rememberAddress(url); // only an address the browser accepts
 
   s.socket.binaryType = 'arraybuffer';
   session = s;
-  setStatus('connecting', 'Connecting…');
+  setStatus('connecting', link.reached ? 'Reconnecting…' : 'Connecting…');
   updatePlaceholder();
   updatePlaybackControls();
   log(`Connecting to ${url}`);
@@ -740,6 +774,7 @@ function connect() {
   s.socket.onopen = () => {
     s.socketOpened = true;
     s.openedAt = performance.now();
+    s.lastStateAt = s.openedAt;
     log('Connected to the capture client', 'good');
     refreshStatus(s);
   };
@@ -763,16 +798,60 @@ function connect() {
     if (session !== s) {
       return;
     }
-    if (!s.socketOpened) {
+    if (!s.socketOpened && !link.reached) {
+      // Never reached at this address: most likely a mistake, not worth trying again and again.
       fail(s, `Cannot reach ${url}. Check that the capture client is running and that it accepts pages from ${location.origin}.`);
     } else {
-      log('The capture client closed the connection');
-      disconnect();
-      setStatus('idle', 'Disconnected: the capture client stopped');
+      connectionLost(s, s.socketOpened ? 'the capture client closed the connection' : 'the capture client cannot be reached');
     }
   };
 
-  s.statsTimer = setInterval(() => pollStats(s), STATS_INTERVAL_MS);
+  s.statsTimer = setInterval(() => {
+    if (s.socketOpened && performance.now() - s.lastStateAt > SILENCE_LIMIT_MS) {
+      // A host that vanished (asleep, unplugged) closes nothing: notice the silence instead.
+      connectionLost(s, `nothing has come from the capture client for ${SILENCE_LIMIT_MS / 1000} s`);
+    } else {
+      pollStats(s);
+    }
+  }, STATS_INTERVAL_MS);
+}
+
+/**
+ * The connection dropped. While the person wants to be connected, connect again after a while,
+ * waiting longer after each attempt that fails. Pop-outs stay open: each one does the same.
+ */
+function connectionLost(s, reason) {
+  if (session !== s) {
+    return;
+  }
+  log(`Connection lost: ${reason}`, 'error');
+  disconnect();
+  if (!link.wanted) {
+    setStatus('idle', `Disconnected: ${reason}`);
+    return;
+  }
+
+  const seconds = RECONNECT_SECONDS[Math.min(link.attempts, RECONNECT_SECONDS.length - 1)];
+  link.attempts++;
+  link.lostReason = reason;
+  setStatus('connecting', `Connection lost: ${reason}. Trying again in ${seconds} s…`);
+  link.timer = setTimeout(() => {
+    link.timer = 0;
+    if (link.wanted && !session) {
+      connect(link.url);
+    }
+  }, seconds * 1000);
+  updatePlaceholder();
+  updatePlaybackControls();
+}
+
+/** The person ends the connection (Disconnect, or leaving the page): no reconnecting, and the pop-outs close too. */
+function stopConnecting() {
+  link.wanted = false;
+  clearTimeout(link.timer);
+  link.timer = 0;
+  disconnect();
+  closePopouts();
 }
 
 function send(message) {
@@ -851,6 +930,7 @@ function fail(s, message) {
     return;
   }
   log(message, 'error');
+  link.wanted = false;
   disconnect();
   setStatus('error', message);
 }
@@ -871,7 +951,6 @@ function disconnect() {
   closePeer(s);
   clearWebrtcFailure(s);
   closeSocketMedia(s);
-  closePopouts();
 
   el.unmute.hidden = true;
   clearStats();
@@ -912,6 +991,9 @@ function refreshStatus(s) {
 function applyState(s, state) {
   const previous = s.state;
   s.state = state;
+  s.lastStateAt = performance.now();
+  link.reached = true;
+  link.attempts = 0;
 
   const streaming = state.streaming.state;
   const mode = state.video.mode;
@@ -1938,9 +2020,9 @@ async function measurePeer(s) {
 
 el.form.addEventListener('submit', (event) => {
   event.preventDefault();
-  if (session) {
+  if (session || link.timer) {
     log('Disconnected');
-    disconnect();
+    stopConnecting();
     setStatus('idle', 'Not connected');
   } else {
     connect();
@@ -1990,10 +2072,7 @@ el.unmute.addEventListener('click', () => setMuted(false));
 el.fullscreen.addEventListener('click', () => toggleFullscreen(el.stage));
 document.addEventListener('fullscreenchange', updatePlaybackControls);
 el.clearLog.addEventListener('click', () => el.log.replaceChildren());
-window.addEventListener('pagehide', () => {
-  disconnect();
-  closePopouts();
-});
+window.addEventListener('pagehide', stopConnecting);
 
 // For the browser console and automated checks: the latest statistics poll and capture state.
 window.captureViewer = {

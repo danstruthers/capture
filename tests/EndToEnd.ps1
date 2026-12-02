@@ -199,9 +199,12 @@ try {
 
     Write-Host "Starting the capture client, the viewer host and Edge (output in $work)"
     # The duration is a safety net: capture.exe ends by itself if this script dies without stopping it.
-    $capture = Start-Process -FilePath $captureExe -WorkingDirectory $work -PassThru -WindowStyle Hidden `
-        -ArgumentList @('--config', $config, '--port', $CapturePort, '--layout', 'separate', '--no-record', '--output-dir', '.', '--stats', '0', '--duration', '600') `
-        -RedirectStandardOutput $captureLog -RedirectStandardError (Join-Path $work 'capture.err')
+    function Start-Capture([string]$log) {
+        Start-Process -FilePath $captureExe -WorkingDirectory $work -PassThru -WindowStyle Hidden `
+            -ArgumentList @('--config', $config, '--port', $CapturePort, '--layout', 'separate', '--no-record', '--output-dir', '.', '--stats', '0', '--duration', '600') `
+            -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+    }
+    $capture = Start-Capture $captureLog
     $viewer = Start-Process -FilePath $viewerExe -WorkingDirectory (Join-Path $root 'src\Capture.Viewer') -PassThru -WindowStyle Hidden `
         -ArgumentList @('--urls', "http://localhost:$ViewerPort") -RedirectStandardOutput (Join-Path $work 'viewer.log')
     $processes += $capture, $viewer
@@ -458,6 +461,30 @@ try {
 
     Assert-That 'the page shows no control error' ((Get-Js "document.getElementById('control-note').dataset.kind") -ne 'error') (Get-Js "document.getElementById('control-note').textContent")
 
+    Write-Host 'Reconnecting after the capture client restarts'
+    Invoke-Click ".tile[data-source='$first'] .tile-popout"
+    $reconnectPopout = Connect-Page 'popout3' "*popout=$first*"
+    if ($reconnectPopout) {
+        Assert-Eventually "the pop-out window plays $first" "${stats}?.sources?.['$first']?.framesDecoded > 20" 30
+    }
+    Use-Page 'main'
+    Stop-Process -Id $capture.Id -Force
+    $capture.WaitForExit(10000) | Out-Null
+    Assert-Eventually 'the page says the connection was lost and that it is trying again' "document.getElementById('status').textContent.startsWith('Connection lost') && document.getElementById('connect').textContent === 'Disconnect'" 20
+    $capture = Start-Capture (Join-Path $work 'capture-2.log')
+    $processes += $capture
+    Wait-Port $CapturePort $capture
+    Assert-Eventually 'the page reconnects by itself' "$state !== null && $state.streaming.state === 'streaming'" 30
+    $shown = if ($reconnectPopout) { $sources.Count - 1 } else { $sources.Count }
+    Assert-Eventually 'and plays again' "${stats}?.tiles?.length === $shown && $stats.tiles.every(id => $stats.sources[id]?.framesPerSecond > 5)" 40
+    if ($reconnectPopout) {
+        Use-Page 'popout3'
+        Assert-Eventually 'the pop-out window stays open and plays again' "${stats}?.sources?.['$first']?.framesPerSecond > 5" 40
+        Invoke-Click '.tile-popout' # "Close"
+        Use-Page 'main'
+        Assert-Eventually "closing the pop-out brings $first back" "$stats.tiles.includes('$first')" 10
+    }
+
     foreach ($socket in $script:pages.Values) { $socket.Dispose() }
 }
 catch {
@@ -473,7 +500,7 @@ finally {
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
     if ($script:failures -gt 0) {
-        foreach ($log in @($captureLog, (Join-Path $work 'capture.err'), (Join-Path $work 'viewer.log'))) {
+        foreach ($log in @($captureLog, "$captureLog.err", (Join-Path $work 'capture-2.log'), (Join-Path $work 'capture-2.log.err'), (Join-Path $work 'viewer.log'))) {
             if ((Test-Path $log) -and (Get-Item $log).Length -gt 0) {
                 Write-Host "--- $(Split-Path -Leaf $log) ---"
                 Get-Content $log | Select-Object -Last 40 | Write-Host
