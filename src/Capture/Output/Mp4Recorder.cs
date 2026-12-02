@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Capture.Audio;
 using Capture.Video;
@@ -28,6 +29,14 @@ internal sealed record RecordingSource(string Id, Func<H264EncoderConfig> VideoC
 /// new file is started on a key frame every N seconds and a crash costs at most the current segment.
 /// </para>
 /// <para>
+/// Audio reaches the recorder a little later than the video it belongs with (the mixer waits for
+/// the slowest device). So a file whose video has ended (a new segment or part, a change of
+/// streams, a stop) stays open for audio until the audio has caught up with its end, and a pause
+/// takes the audio captured before it; <see cref="WantsAudio"/> keeps the audio coming until then.
+/// Each frame of audio is placed by its capture time: where the mixer skipped ahead after a stall,
+/// the gap is filled with silence, so the audio never drifts away from the video.
+/// </para>
+/// <para>
 /// Threads: video arrives on each stream's encoder thread, audio on the mixer thread, and commands
 /// on the session's threads; <c>_lock</c> serializes them all. Files are finalized in the
 /// background, off the encoder threads, since that flushes the AAC encoder and writes the index.
@@ -35,6 +44,9 @@ internal sealed record RecordingSource(string Id, Func<H264EncoderConfig> VideoC
 /// </summary>
 internal sealed class Mp4Recorder : IDisposable
 {
+    // Audio within half a frame of where a file's audio ends counts as following straight on.
+    private const long AudioTolerance = PcmFormat.FrameDuration / 2;
+
     private readonly object _lock = new();
     private readonly RecordingNames _names;
     private readonly long? _segmentLength;
@@ -42,10 +54,13 @@ internal sealed class Mp4Recorder : IDisposable
     private readonly RecordingFileFactory _createFile;
     private readonly Func<string, bool> _exists;
     private readonly List<Task> _finalizing = [];
+    private readonly List<Closing> _closing = [];
+    private readonly Timer _overdueCheck;
 
     private IReadOnlyList<RecordingSource> _sources = [];
     private List<Track> _tracks = [];
     private RecordingState _state = RecordingState.Stopped;
+    private PauseTail? _pauseTail;
     private int _recordingCount;
     private long _recordingBytes;
     private bool _disposed;
@@ -68,10 +83,17 @@ internal sealed class Mp4Recorder : IDisposable
         _hasAudio = hasAudio;
         _createFile = createFile ?? Mp4FileWriter.Create;
         _exists = exists ?? File.Exists;
+        _overdueCheck = new Timer(_ => GiveUpOnLateAudio(), null, TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(250));
     }
 
     /// <summary>The folder the recording files are written to.</summary>
     public string Folder => _names.Folder;
+
+    /// <summary>
+    /// How long a file that has ended waits for its audio, and a pause for the audio captured
+    /// before it, before going on without it (the audio stopped coming: the mixer failed).
+    /// </summary>
+    internal TimeSpan AudioGrace { get; init; } = TimeSpan.FromSeconds(2);
 
     /// <summary>Raised after the recording state or its files change, including when a write error stops the recording.</summary>
     public event Action? StateChanged;
@@ -87,8 +109,23 @@ internal sealed class Mp4Recorder : IDisposable
         }
     }
 
-    /// <summary>True while frames are being written (or are about to be, waiting for a key frame).</summary>
+    /// <summary>True while video is being written (or is about to be, waiting for a key frame).</summary>
     public bool WantsMedia => State == RecordingState.Recording;
+
+    /// <summary>
+    /// True while audio is wanted: while recording, and for a moment after a file ends or a pause
+    /// begins, until the audio captured before that point has arrived.
+    /// </summary>
+    public bool WantsAudio
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _hasAudio && (_state == RecordingState.Recording || _closing.Count > 0 || _pauseTail is not null);
+            }
+        }
+    }
 
     public RecordingStatus GetStatus()
     {
@@ -116,7 +153,7 @@ internal sealed class Mp4Recorder : IDisposable
         {
             _sources = sources;
             restarted = _state != RecordingState.Stopped;
-            FinishFilesLocked();
+            FinishFilesLocked(waitForAudio: true);
             _tracks = restarted ? CreateTracksLocked(NextRecordingPathLocked()) : [];
         }
 
@@ -166,7 +203,8 @@ internal sealed class Mp4Recorder : IDisposable
             }
 
             _state = RecordingState.Stopped;
-            FinishFilesLocked();
+            _pauseTail = null; // the files take the audio that is still to come
+            FinishFilesLocked(waitForAudio: true);
             _tracks = [];
         }
 
@@ -187,13 +225,22 @@ internal sealed class Mp4Recorder : IDisposable
             }
 
             _state = RecordingState.Paused;
+            long? until = null;
             foreach (Track track in _tracks)
             {
-                if (track.Segment is { } segment && !track.ResumePending)
+                if (track.Segment is { } segment)
                 {
-                    track.PausedAt = segment.SessionTime(segment.File.Duration);
+                    if (!track.ResumePending)
+                    {
+                        track.PausedAt = segment.SessionTime(segment.File.Duration);
+                    }
+
+                    until = Math.Max(until ?? long.MinValue, track.PausedAt);
                 }
             }
+
+            // The audio captured before the pause is still on its way.
+            _pauseTail = _hasAudio && until is { } end ? new PauseTail(end, DeadlineLocked()) : null;
         }
 
         StateChanged?.Invoke();
@@ -240,7 +287,6 @@ internal sealed class Mp4Recorder : IDisposable
                         // Everything between the pause and this key frame is cut out of the file's timeline.
                         current.PausedTotal += frame.Timestamp - track.PausedAt;
                         current.ResumedAt = frame.Timestamp;
-                        current.AudioResyncPending = true;
                         track.ResumePending = false;
                     }
 
@@ -284,13 +330,19 @@ internal sealed class Mp4Recorder : IDisposable
         bool failed = false;
         lock (_lock)
         {
-            if (_state == RecordingState.Stopped || !_hasAudio)
+            if (!_hasAudio)
             {
                 return;
             }
 
             try
             {
+                WriteClosingAudioLocked(frame);
+                if (_pauseTail is { } tail && frame.Timestamp >= tail.Until)
+                {
+                    _pauseTail = null; // the audio has caught up with the pause
+                }
+
                 foreach (Track track in _tracks)
                 {
                     WriteAudioLocked(track, frame);
@@ -312,12 +364,14 @@ internal sealed class Mp4Recorder : IDisposable
     /// <summary>Finalizes the open files and waits for every file still being finalized.</summary>
     public void Dispose()
     {
+        _overdueCheck.Dispose();
         Task[] pending;
         lock (_lock)
         {
             _disposed = true;
             _state = RecordingState.Stopped;
-            FinishFilesLocked();
+            _pauseTail = null;
+            FinishFilesLocked(waitForAudio: false);
             _tracks = [];
             pending = [.. _finalizing];
             _finalizing.Clear();
@@ -380,7 +434,7 @@ internal sealed class Mp4Recorder : IDisposable
             // Detached before the next file is created: should creating it fail, FailLocked
             // finishes the track's file, and it must not finish this one a second time.
             track.Segment = null;
-            FinishLaterLocked(finished.File);
+            FinishAfterItsAudioLocked(finished, endsAt: keyFrame.Timestamp);
         }
 
         string path = _names.ForFile(track.StreamPath, ++track.FileCount);
@@ -406,36 +460,127 @@ internal sealed class Mp4Recorder : IDisposable
             return;
         }
 
+        WriteAudioLocked(segment, frame);
+    }
+
+    /// <summary>
+    /// Puts a frame of audio into a file at the place its capture time gives it. The file's audio
+    /// is one continuous run of samples, so the frame has to follow on from what is there: where
+    /// it would leave a gap (the mixer skipped ahead after a stall, or a pause was cut out of the
+    /// file), the gap is filled with silence first; audio the file already has is left out.
+    /// </summary>
+    private static void WriteAudioLocked(Segment segment, AudioFrame frame)
+    {
         long time = segment.FileTime(frame.Timestamp);
         if (time < 0)
         {
             return; // captured before this file's first video frame
         }
 
-        if (segment.AudioResyncPending)
+        long gap = time - segment.File.AudioEnd;
+        if (gap < -AudioTolerance)
         {
-            // Bridge the difference between where the audio stopped and where it resumes with
-            // silence, to keep it in step with the video.
-            if (!segment.File.PadAudioTo(time))
-            {
-                return; // from before the pause point; already covered
-            }
+            return;
+        }
 
-            segment.AudioResyncPending = false;
+        if (gap > AudioTolerance)
+        {
+            segment.File.PadAudioTo(time);
         }
 
         segment.File.WriteAudio(time, MemoryMarshal.AsBytes(frame.Samples.AsSpan()));
     }
 
-    /// <summary>Finalizes every open file in the background and detaches it from its track.</summary>
-    private void FinishFilesLocked()
+    /// <summary>Gives the files whose video has ended the audio captured before their end, and finishes those the audio has caught up with.</summary>
+    private void WriteClosingAudioLocked(AudioFrame frame)
+    {
+        for (int i = 0; i < _closing.Count; i++)
+        {
+            Closing closing = _closing[i];
+            if (frame.Timestamp < closing.EndsAt)
+            {
+                WriteAudioLocked(closing.Segment, frame);
+                continue;
+            }
+
+            _closing.RemoveAt(i--);
+            FinishLaterLocked(closing.Segment.File);
+        }
+    }
+
+    /// <summary>
+    /// Detaches every open file from its track and finishes it, once the audio captured before its
+    /// video ended has arrived (<paramref name="waitForAudio"/>), or straight away.
+    /// </summary>
+    private void FinishFilesLocked(bool waitForAudio)
     {
         foreach (Track track in _tracks)
         {
             if (track.Segment is { } segment)
             {
                 track.Segment = null;
-                FinishLaterLocked(segment.File);
+                if (waitForAudio)
+                {
+                    // When paused, that is the pause point: SessionTime does not count the pause yet.
+                    FinishAfterItsAudioLocked(segment, endsAt: segment.SessionTime(segment.File.Duration));
+                }
+                else
+                {
+                    FinishLaterLocked(segment.File);
+                }
+            }
+        }
+
+        if (!waitForAudio)
+        {
+            foreach (Closing closing in _closing)
+            {
+                FinishLaterLocked(closing.Segment.File);
+            }
+
+            _closing.Clear();
+        }
+    }
+
+    /// <summary>Finishes a file whose video ended at <paramref name="endsAt"/> (session time) once its audio has caught up.</summary>
+    private void FinishAfterItsAudioLocked(Segment segment, long endsAt)
+    {
+        if (_hasAudio)
+        {
+            _closing.Add(new Closing(segment, endsAt, DeadlineLocked()));
+        }
+        else
+        {
+            FinishLaterLocked(segment.File);
+        }
+    }
+
+    private long DeadlineLocked() => Stopwatch.GetTimestamp() + (long)(AudioGrace.TotalSeconds * Stopwatch.Frequency);
+
+    /// <summary>Goes on without audio that is overdue: its files are finished, and a pause stops waiting for it.</summary>
+    private void GiveUpOnLateAudio()
+    {
+        lock (_lock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            long now = Stopwatch.GetTimestamp();
+            for (int i = 0; i < _closing.Count; i++)
+            {
+                if (_closing[i].Deadline <= now)
+                {
+                    Log.Debug($"No more audio arrived for {_closing[i].Segment.File.Path}; finishing it without.");
+                    FinishLaterLocked(_closing[i].Segment.File);
+                    _closing.RemoveAt(i--);
+                }
+            }
+
+            if (_pauseTail is { } tail && tail.Deadline <= now)
+            {
+                _pauseTail = null;
             }
         }
     }
@@ -451,7 +596,8 @@ internal sealed class Mp4Recorder : IDisposable
     {
         Log.Error($"Recording stopped: {exception.Message}");
         _state = RecordingState.Stopped;
-        FinishFilesLocked();
+        _pauseTail = null;
+        FinishFilesLocked(waitForAudio: false);
         _tracks = [];
     }
 
@@ -490,13 +636,17 @@ internal sealed class Mp4Recorder : IDisposable
         /// <summary>Session-clock time at which writing last resumed after a pause.</summary>
         public long ResumedAt { get; set; }
 
-        /// <summary>Set after a pause: the next audio frame has to be lined up with the video again.</summary>
-        public bool AudioResyncPending { get; set; }
-
         /// <summary>Where a session-clock time falls on the file's timeline, which starts at zero at its first video frame.</summary>
         public long FileTime(long sessionTime) => sessionTime - origin - PausedTotal;
 
         /// <summary>The session-clock time of a point on the file's timeline.</summary>
         public long SessionTime(long fileTime) => fileTime + origin + PausedTotal;
     }
+
+    /// <summary>A file whose video has ended at <paramref name="EndsAt"/> (session time), waiting for the audio captured before then.</summary>
+    /// <param name="Deadline">When to finish it anyway, as a <see cref="Stopwatch"/> timestamp.</param>
+    private sealed record Closing(Segment Segment, long EndsAt, long Deadline);
+
+    /// <summary>A pause waiting for the audio captured before it (up to <paramref name="Until"/>, session time).</summary>
+    private sealed record PauseTail(long Until, long Deadline);
 }

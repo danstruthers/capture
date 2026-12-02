@@ -1,11 +1,29 @@
+using System.Diagnostics;
+
 namespace Capture;
 
-/// <summary>Minimal thread-safe console logger.</summary>
+/// <summary>
+/// The console log. Callers never wait for the console: a line is queued, and one background
+/// thread writes the queue out. That matters because writing to a console can block for as long
+/// as someone holds a selection in its window (QuickEdit mode), and lines are logged from the
+/// capture, recorder and viewer threads. If the queue fills up meanwhile, further lines are
+/// dropped and a line saying how many takes their place.
+/// </summary>
 internal static class Log
 {
+    private const int Capacity = 1000;
+
     private static readonly object Gate = new();
+    private static readonly Queue<Entry> Pending = new();
+    private static Thread? s_writer;
+    private static long s_queued;
+    private static long s_written;
+    private static int s_dropped;
 
     public static bool Verbose { get; set; }
+
+    /// <summary>Where lines go: the console, unless a test looks at them instead. Called on the writer thread only.</summary>
+    internal static Action<string, ConsoleColor?> Output { get; set; } = WriteToConsole;
 
     public static void Info(string message) => Write("info", message, null);
 
@@ -21,21 +39,117 @@ internal static class Log
         }
     }
 
-    private static void Write(string level, string message, ConsoleColor? color)
+    /// <summary>
+    /// Waits until every line logged so far has been written, or until <paramref name="timeout"/>
+    /// has passed. Returns whether everything was written.
+    /// </summary>
+    public static bool Flush(TimeSpan timeout)
     {
+        long deadline = Stopwatch.GetTimestamp() + (long)(timeout.TotalSeconds * Stopwatch.Frequency);
         lock (Gate)
         {
-            if (color is { } c)
+            EnqueueDroppedNoticeLocked(DateTime.Now);
+            long target = s_queued;
+            while (s_written < target)
             {
-                Console.ForegroundColor = c;
+                long remaining = deadline - Stopwatch.GetTimestamp();
+                if (remaining <= 0)
+                {
+                    return false;
+                }
+
+                Monitor.Wait(Gate, TimeSpan.FromSeconds((double)remaining / Stopwatch.Frequency));
             }
 
-            Console.WriteLine($"{DateTime.Now:HH:mm:ss.fff} {level}  {message}");
+            return true;
+        }
+    }
 
-            if (color is not null)
+    private static void Write(string level, string message, ConsoleColor? color)
+    {
+        DateTime now = DateTime.Now;
+        lock (Gate)
+        {
+            if (Pending.Count >= Capacity)
             {
-                Console.ResetColor();
+                s_dropped++;
+                return;
+            }
+
+            // Lines were dropped since the last one that made it: say so, in its place.
+            EnqueueDroppedNoticeLocked(now);
+            EnqueueLocked(new Entry(now, level, message, color));
+        }
+    }
+
+    private static void EnqueueDroppedNoticeLocked(DateTime now)
+    {
+        if (s_dropped > 0)
+        {
+            EnqueueLocked(new Entry(now, "warn", $"{s_dropped} log lines were dropped because the console was not taking any output.", ConsoleColor.Yellow));
+            s_dropped = 0;
+        }
+    }
+
+    private static void EnqueueLocked(Entry entry)
+    {
+        Pending.Enqueue(entry);
+        s_queued++;
+        if (s_writer is null)
+        {
+            s_writer = new Thread(WriteLoop) { IsBackground = true, Name = "log" };
+            s_writer.Start();
+        }
+
+        Monitor.PulseAll(Gate);
+    }
+
+    private static void WriteLoop()
+    {
+        while (true)
+        {
+            Entry entry;
+            lock (Gate)
+            {
+                while (Pending.Count == 0)
+                {
+                    Monitor.Wait(Gate);
+                }
+
+                entry = Pending.Dequeue();
+            }
+
+            try
+            {
+                Output($"{entry.Time:HH:mm:ss.fff} {entry.Level}  {entry.Message}", entry.Color);
+            }
+            catch (Exception)
+            {
+                // No console (closed, or its handle is gone): there is nowhere to report this.
+            }
+
+            lock (Gate)
+            {
+                s_written++;
+                Monitor.PulseAll(Gate);
             }
         }
     }
+
+    private static void WriteToConsole(string line, ConsoleColor? color)
+    {
+        if (color is { } c)
+        {
+            Console.ForegroundColor = c;
+        }
+
+        Console.WriteLine(line);
+
+        if (color is not null)
+        {
+            Console.ResetColor();
+        }
+    }
+
+    private readonly record struct Entry(DateTime Time, string Level, string Message, ConsoleColor? Color);
 }

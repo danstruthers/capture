@@ -36,8 +36,11 @@ internal sealed class FakeRecordingFiles
 
     public FakeRecordingFile Named(string name) => Created.Single(file => Path.GetFileName(file.Path) == name);
 
-    public Mp4Recorder NewRecorder(string? output = "take.mp4", TimeSpan? segmentLength = null, bool hasAudio = true) =>
-        new(Folder, output, segmentLength, overwrite: false, hasAudio, Create, Existing.Contains);
+    public Mp4Recorder NewRecorder(string? output = "take.mp4", TimeSpan? segmentLength = null, bool hasAudio = true, TimeSpan? audioGrace = null) =>
+        new(Folder, output, segmentLength, overwrite: false, hasAudio, Create, Existing.Contains)
+        {
+            AudioGrace = audioGrace ?? TimeSpan.FromSeconds(10), // longer than any test takes, unless it is about this
+        };
 
     private IRecordingFile Create(string path, H264EncoderConfig video, byte[] sequenceHeader, bool withAudio)
     {

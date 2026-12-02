@@ -9,6 +9,19 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        try
+        {
+            return Launch(args);
+        }
+        finally
+        {
+            // The log is written in the background; let it catch up before the process ends.
+            Log.Flush(TimeSpan.FromSeconds(2));
+        }
+    }
+
+    private static int Launch(string[] args)
+    {
         // Must happen before anything asks Windows for monitor sizes.
         NativeMethods.EnableDpiAwareness();
 
@@ -69,6 +82,7 @@ internal static class Program
             }
             catch (ArgumentException ex)
             {
+                Log.Flush(TimeSpan.FromSeconds(1)); // so that this comes after what was logged
                 Console.Error.WriteLine($"capture: {ex.Message}");
                 Console.Error.WriteLine("Run 'capture --list-devices' to see the screens, cameras and audio devices.");
                 return 2;
@@ -103,17 +117,27 @@ internal static class Program
             }
         };
 
-        // Closing the console window or logging off: Windows ends the process as soon as the
-        // handler returns, so hold it until the recording has been finalized.
+        // Closing the console window: Windows ends the process as soon as the handler returns, so
+        // hold it until the recording has been finalized. (Windows allows five seconds.)
         void OnTerminate(PosixSignalContext context)
         {
             context.Cancel = true;
             stopRequested.Set();
             finished.Wait(TimeSpan.FromSeconds(4));
+            Log.Flush(TimeSpan.FromMilliseconds(500));
         }
 
         using PosixSignalRegistration closeRegistration = PosixSignalRegistration.Create(PosixSignal.SIGHUP, OnTerminate);
         using PosixSignalRegistration terminateRegistration = PosixSignalRegistration.Create(PosixSignal.SIGTERM, OnTerminate);
+
+        // Signing out and shutting down are not reported to the handler above (see SessionEndWatcher).
+        using var sessionEnd = new SessionEndWatcher(
+            patience =>
+            {
+                stopRequested.Set();
+                return finished.Wait(patience);
+            },
+            TimeSpan.FromSeconds(30));
 
         try
         {

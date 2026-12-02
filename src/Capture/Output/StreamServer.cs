@@ -47,6 +47,8 @@ internal sealed record StreamSource(string Id, int Number, Action RequestKeyFram
 /// </summary>
 internal sealed class StreamServer : IDisposable
 {
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(2);
+
     private readonly ConcurrentDictionary<ViewerConnection, byte> _connections = new();
     private readonly object _stateLock = new();
     private WebSocketServer? _server;
@@ -243,20 +245,35 @@ internal sealed class StreamServer : IDisposable
         }
     }
 
+    /// <summary>
+    /// Disconnects every viewer and stops listening, giving up after <see cref="StopTimeout"/>: a
+    /// viewer that is still connected but has stopped reading (a suspended browser) can hold a
+    /// close up indefinitely. What is left behind runs on background threads, which end with the process.
+    /// </summary>
     public void Dispose()
     {
-        foreach (ViewerConnection connection in _connections.Keys)
+        var stopping = new Thread(Stop) { IsBackground = true, Name = "server-stop" };
+        stopping.Start();
+        if (!stopping.Join(StopTimeout))
         {
-            connection.Close("capture stopped");
+            AppLog.Warn($"Not every viewer disconnected within {StopTimeout.TotalSeconds:0} s; carrying on without waiting for them.");
         }
 
-        try
+        void Stop()
         {
-            _server?.Stop();
-        }
-        catch (Exception ex)
-        {
-            AppLog.Debug($"Stopping the signaling server: {ex.Message}");
+            foreach (ViewerConnection connection in _connections.Keys)
+            {
+                connection.Close("capture stopped");
+            }
+
+            try
+            {
+                _server?.Stop();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Debug($"Stopping the signaling server: {ex.Message}");
+            }
         }
     }
 

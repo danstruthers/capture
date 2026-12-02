@@ -182,6 +182,138 @@ public sealed class RecorderTests
     }
 
     [Fact]
+    public void After_the_mixer_skips_ahead_the_gap_is_filled_so_the_audio_stays_in_step_with_the_video()
+    {
+        var files = new FakeRecordingFiles();
+        using Mp4Recorder recorder = files.NewRecorder();
+        Stream screen = Attach(recorder, "screen1")[0];
+        recorder.Start();
+        screen.Frame(0, key: true);
+
+        Audio(recorder, from: 0, to: Ms(980));
+        Audio(recorder, from: Ms(3000), to: Ms(3100)); // two seconds the mixer never produced
+
+        FakeRecordingFile file = files.Single();
+        Assert.Equal([Ms(3000)], file.Padding);
+        Assert.Equal(Ms(3000), file.Audio[50].Time);
+        Assert.Equal(Ms(3120), file.AudioEnd);
+    }
+
+    [Fact]
+    public void Audio_a_file_already_has_is_left_out()
+    {
+        var files = new FakeRecordingFiles();
+        using Mp4Recorder recorder = files.NewRecorder();
+        Stream screen = Attach(recorder, "screen1")[0];
+        recorder.Start();
+        screen.Frame(0, key: true);
+
+        Audio(recorder, from: 0, to: Ms(100));
+        Audio(recorder, from: Ms(60), to: Ms(100));
+
+        Assert.Equal(6, files.Single().Audio.Count);
+        Assert.Equal(Ms(120), files.Single().AudioEnd);
+    }
+
+    [Fact]
+    public void A_file_that_ends_takes_the_audio_captured_before_its_end_which_arrives_later()
+    {
+        var files = new FakeRecordingFiles();
+        Mp4Recorder recorder = files.NewRecorder(segmentLength: TimeSpan.FromSeconds(1));
+        Stream screen = Attach(recorder, "screen1")[0];
+        recorder.Start();
+
+        // The video of the first second, and the key frame that begins the next file, arrive
+        // before the audio that goes with them.
+        screen.Frames(from: 0, count: 10);
+        screen.Frame(Ms(1000), key: true);
+        Audio(recorder, from: 0, to: Ms(980));
+        Assert.True(recorder.WantsAudio);
+
+        Audio(recorder, from: Ms(1000), to: Ms(1100));
+        recorder.Dispose();
+
+        FakeRecordingFile first = files.Named("take-001.mp4");
+        Assert.Equal(50, first.Audio.Count);
+        Assert.Equal(Ms(1000), first.AudioEnd);
+        Assert.Equal(1, first.TimesFinished);
+
+        FakeRecordingFile second = files.Named("take-002.mp4");
+        Assert.Equal([0, Ms(20), Ms(40), Ms(60), Ms(80), Ms(100)], second.Audio.Select(block => block.Time));
+    }
+
+    [Fact]
+    public void Stopping_keeps_the_audio_coming_until_it_has_reached_the_end_of_the_video()
+    {
+        var files = new FakeRecordingFiles();
+        using Mp4Recorder recorder = files.NewRecorder();
+        Stream screen = Attach(recorder, "screen1")[0];
+        recorder.Start();
+        screen.Frames(from: 0, count: 10);
+        Audio(recorder, from: 0, to: Ms(500));
+
+        recorder.Stop();
+        Assert.False(recorder.WantsMedia);
+        Assert.True(recorder.WantsAudio);
+
+        Audio(recorder, from: Ms(520), to: Ms(980));
+        Assert.True(recorder.WantsAudio);
+        Audio(recorder, from: Ms(1000), to: Ms(1000));
+        Assert.False(recorder.WantsAudio);
+
+        Assert.Equal(Ms(1000), files.Single().AudioEnd);
+        Assert.True(SpinWait.SpinUntil(() => files.Single().TimesFinished == 1, TimeSpan.FromSeconds(10)), "the file was not finished");
+    }
+
+    [Fact]
+    public void A_pause_keeps_the_audio_coming_until_it_has_reached_the_pause()
+    {
+        var files = new FakeRecordingFiles();
+        using Mp4Recorder recorder = files.NewRecorder();
+        Stream screen = Attach(recorder, "screen1")[0];
+        recorder.Start();
+        screen.Frames(from: 0, count: 10);
+        Audio(recorder, from: 0, to: Ms(800));
+
+        recorder.Pause();
+        Assert.True(recorder.WantsAudio);
+        Audio(recorder, from: Ms(820), to: Ms(980));
+        Assert.True(recorder.WantsAudio);
+        Audio(recorder, from: Ms(1000), to: Ms(1000));
+        Assert.False(recorder.WantsAudio);
+
+        Assert.Equal(Ms(1000), files.Single().AudioEnd);
+    }
+
+    [Fact]
+    public void Audio_that_never_comes_does_not_hold_a_file_open()
+    {
+        var files = new FakeRecordingFiles();
+        using Mp4Recorder recorder = files.NewRecorder(audioGrace: TimeSpan.FromMilliseconds(100));
+        Stream screen = Attach(recorder, "screen1")[0];
+        recorder.Start();
+        screen.Frames(from: 0, count: 10);
+
+        recorder.Stop();
+        Assert.True(SpinWait.SpinUntil(() => files.Single().TimesFinished == 1, TimeSpan.FromSeconds(10)), "the file was not finished");
+        Assert.False(recorder.WantsAudio);
+    }
+
+    [Fact]
+    public void Without_audio_a_file_is_finished_as_soon_as_its_video_ends()
+    {
+        var files = new FakeRecordingFiles();
+        using Mp4Recorder recorder = files.NewRecorder(hasAudio: false);
+        Stream screen = Attach(recorder, "screen1")[0];
+        recorder.Start();
+        screen.Frames(from: 0, count: 3);
+
+        recorder.Stop();
+        Assert.False(recorder.WantsAudio);
+        Assert.True(SpinWait.SpinUntil(() => files.Single().TimesFinished == 1, TimeSpan.FromSeconds(10)), "the file was not finished");
+    }
+
+    [Fact]
     public void Stopping_a_paused_recording_finishes_its_files()
     {
         var files = new FakeRecordingFiles();

@@ -374,17 +374,33 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             steps.Add($"{name} {timer.ElapsedMilliseconds - started} ms");
         }
 
-        lock (_layoutLock)
+        // A change of layout or camera holds the lock while it builds streams, which can take a few
+        // seconds. Wait that long, but no longer: the recording still has to be finalized before
+        // Windows ends a process whose console was closed.
+        if (Monitor.TryEnter(_layoutLock, TimeSpan.FromSeconds(2)))
         {
-            foreach (VideoPipeline pipeline in _pipelines)
+            try
             {
-                Step(pipeline.Id, pipeline.Dispose);
+                foreach (VideoPipeline pipeline in _pipelines)
+                {
+                    Step(pipeline.Id, pipeline.Dispose);
+                }
+            }
+            finally
+            {
+                Monitor.Exit(_layoutLock);
             }
         }
+        else
+        {
+            Log.Warn("A change of streams is still under way; finishing the recording without waiting for it.");
+        }
 
+        // The recorder before the server: closing a viewer that has stopped reading can take a
+        // while, and the files must not wait for that.
         Step("audio", () => _audio?.Dispose());
-        Step("server", () => _server?.Dispose());
         Step("recorder", _recorder.Dispose);
+        Step("server", () => _server?.Dispose());
         Log.Debug($"Shut down: {string.Join(", ", steps)}.");
     }
 
@@ -841,7 +857,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                 jpeg: _server?.WantsJpeg(id) ?? false);
         }
 
-        _audio?.SetActive(recording || (_server?.WantsAudio ?? false));
+        _audio?.SetActive(_recorder.WantsAudio || (_server?.WantsAudio ?? false));
     }
 
     private void BroadcastState()

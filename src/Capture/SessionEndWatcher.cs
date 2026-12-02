@@ -1,0 +1,151 @@
+using System.Runtime.InteropServices;
+using static Capture.Interop.NativeMethods;
+
+namespace Capture;
+
+/// <summary>
+/// Hears about the user signing out and Windows shutting down or restarting, and stops the capture
+/// cleanly before the process is ended, so that the recording is finalized.
+/// <para>
+/// A console program is normally told through its console control handler, but Windows does not
+/// send these two events to one that has loaded user32.dll, as this one has (screen capture and
+/// DPI awareness need it). It sends top-level windows WM_QUERYENDSESSION and WM_ENDSESSION instead,
+/// so this keeps a hidden window, with a thread of its own to receive them.
+/// </para>
+/// </summary>
+internal sealed class SessionEndWatcher : IDisposable
+{
+    private const string BlockReason = "Finishing the recording";
+
+    // Each instance has a window class of its own, so that tests can make several.
+    private static int s_instances;
+
+    private readonly Func<TimeSpan, bool> _stopAndWait;
+    private readonly TimeSpan _patience;
+    private readonly string _className = $"Capture.SessionEnd.{Environment.ProcessId}.{Interlocked.Increment(ref s_instances)}";
+    private readonly WndProc _windowProcedure; // kept referenced: the window calls it
+    private readonly Thread _thread;
+    private readonly ManualResetEventSlim _ready = new(false);
+
+    /// <param name="stopAndWait">
+    /// Asks the capture to stop and waits, at most the given time, until it has; returns whether it
+    /// did. Called on the window's thread while Windows holds the session open.
+    /// </param>
+    /// <param name="patience">How long the session is held open for that.</param>
+    public SessionEndWatcher(Func<TimeSpan, bool> stopAndWait, TimeSpan patience)
+    {
+        _stopAndWait = stopAndWait;
+        _patience = patience;
+        _windowProcedure = WindowProcedure;
+        _thread = new Thread(Run) { IsBackground = true, Name = "session-end" };
+        _thread.Start();
+        _ready.Wait();
+    }
+
+    /// <summary>The hidden window, or zero if it could not be created (then nothing is heard).</summary>
+    internal IntPtr Window { get; private set; }
+
+    public void Dispose()
+    {
+        if (Window != IntPtr.Zero)
+        {
+            PostMessage(Window, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+            _thread.Join(TimeSpan.FromSeconds(2));
+        }
+
+        _ready.Dispose();
+    }
+
+    private void Run()
+    {
+        IntPtr instance = GetModuleHandle(null);
+        try
+        {
+            var windowClass = new WNDCLASSEX
+            {
+                cbSize = Marshal.SizeOf<WNDCLASSEX>(),
+                lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_windowProcedure),
+                hInstance = instance,
+                lpszClassName = _className,
+            };
+
+            if (RegisterClassEx(ref windowClass) == 0)
+            {
+                Log.Warn($"Signing out or shutting down will not finalize the recording: no window class ({Marshal.GetLastPInvokeErrorMessage()}).");
+                return;
+            }
+
+            // Top level, never shown. (A message-only window would not hear about the session ending.)
+            Window = CreateWindowEx(0, _className, "capture", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, instance, IntPtr.Zero);
+            if (Window == IntPtr.Zero)
+            {
+                Log.Warn($"Signing out or shutting down will not finalize the recording: no window ({Marshal.GetLastPInvokeErrorMessage()}).");
+                UnregisterClass(_className, instance);
+                return;
+            }
+        }
+        finally
+        {
+            _ready.Set();
+        }
+
+        while (GetMessage(out MSG message, IntPtr.Zero, 0, 0) > 0)
+        {
+            DispatchMessage(ref message);
+        }
+
+        UnregisterClass(_className, instance);
+    }
+
+    private IntPtr WindowProcedure(IntPtr window, uint message, IntPtr wParam, IntPtr lParam)
+    {
+        switch (message)
+        {
+            case WM_QUERYENDSESSION:
+                // Let the session end, but say why it will take a moment, should Windows show the
+                // list of programs it is waiting for.
+                ShutdownBlockReasonCreate(window, BlockReason);
+                return 1;
+
+            case WM_ENDSESSION:
+                if (wParam != IntPtr.Zero)
+                {
+                    // The session is ending: once this returns, the process can be ended at any moment.
+                    string what = ((uint)lParam & ENDSESSION_LOGOFF) != 0 ? "The user is signing out" : "Windows is shutting down";
+                    Log.Info($"{what}; stopping.");
+                    if (!StopAndWait())
+                    {
+                        Log.Warn("The capture did not stop in time; the recording may not be playable.");
+                    }
+
+                    Log.Flush(TimeSpan.FromSeconds(1));
+                }
+
+                ShutdownBlockReasonDestroy(window);
+                return IntPtr.Zero;
+
+            case WM_CLOSE:
+                DestroyWindow(window);
+                return IntPtr.Zero;
+
+            case WM_DESTROY:
+                PostQuitMessage(0);
+                return IntPtr.Zero;
+
+            default:
+                return DefWindowProc(window, message, wParam, lParam);
+        }
+    }
+
+    private bool StopAndWait()
+    {
+        try
+        {
+            return _stopAndWait(_patience);
+        }
+        catch (ObjectDisposedException)
+        {
+            return true; // the capture had already finished and cleaned up
+        }
+    }
+}

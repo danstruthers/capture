@@ -31,7 +31,8 @@ internal sealed class Mp4FileWriter : IRecordingFile
     private readonly AudioResampler? _upsampler;
     private readonly PcmHandler _writeAudioBlock;
     private long? _audioOrigin;
-    private long _audioSamplesWritten; // at 48 kHz
+    private long _audioSamplesGiven;   // at 8 kHz: what the recorder handed in
+    private long _audioSamplesWritten; // at 48 kHz: what came out of the upsampler, which holds a little back
 
     private Mp4FileWriter(string path, IMFByteStream file, IMFSinkWriter writer, int videoStream, int audioStream, AudioResampler? upsampler)
     {
@@ -50,7 +51,10 @@ internal sealed class Mp4FileWriter : IRecordingFile
     public long Duration { get; private set; }
 
     /// <inheritdoc/>
-    public long AudioEnd => (_audioOrigin ?? 0) + _audioSamplesWritten * MediaClock.TicksPerSecond / AacSampleRate;
+    public long AudioEnd => (_audioOrigin ?? 0) + _audioSamplesGiven * MediaClock.TicksPerSecond / PcmFormat.SampleRate;
+
+    /// <summary>Where the audio written to the file so far ends: the time of the next block out of the upsampler.</summary>
+    private long WrittenAudioEnd => (_audioOrigin ?? 0) + _audioSamplesWritten * MediaClock.TicksPerSecond / AacSampleRate;
 
     /// <summary>Creates the file; see <see cref="RecordingFileFactory"/>.</summary>
     public static Mp4FileWriter Create(string path, H264EncoderConfig video, byte[] sequenceHeader, bool withAudio)
@@ -114,6 +118,7 @@ internal sealed class Mp4FileWriter : IRecordingFile
     public void WriteAudio(long time, ReadOnlySpan<byte> pcm)
     {
         _audioOrigin ??= time;
+        _audioSamplesGiven += pcm.Length / 2;
         _upsampler!.Process(pcm, _writeAudioBlock);
     }
 
@@ -132,6 +137,7 @@ internal sealed class Mp4FileWriter : IRecordingFile
         while (samples > 0)
         {
             int count = (int)Math.Min(samples, silence.Length / 2);
+            _audioSamplesGiven += count;
             _upsampler!.Process(silence.AsSpan(0, count * 2), _writeAudioBlock);
             samples -= count;
         }
@@ -237,7 +243,7 @@ internal sealed class Mp4FileWriter : IRecordingFile
         int samples = pcm.Length / 2;
         long duration = (long)samples * MediaClock.TicksPerSecond / AacSampleRate;
 
-        IMFSample sample = Mf.CreateSample(pcm, AudioEnd, duration);
+        IMFSample sample = Mf.CreateSample(pcm, WrittenAudioEnd, duration);
         try
         {
             Mf.Check(_writer.WriteSample(_audioStream, sample), "Write audio sample");
