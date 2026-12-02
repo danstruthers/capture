@@ -35,6 +35,9 @@
   // "record": true,
   // "stream": true,
 
+  // Also write the log to this file (added to its end, with dates and full error details).
+  // "logFile": "%LOCALAPPDATA%\\capture\\capture.log",
+
   // Where viewers connect. Use "0.0.0.0" to accept viewers from other machines.
   // "bind": "127.0.0.1",
   // "port": 8081

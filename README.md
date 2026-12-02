@@ -102,6 +102,33 @@ is recorded as well; a recording device named there takes the place of the defau
 and a playback device that of the default desktop audio. Viewers can change all of this while
 the capture client runs.
 
+## Running unattended
+
+For a recording that runs on its own (a scheduled task, a long session nobody watches):
+
+```powershell
+capture --no-server --segment 600 --output-dir D:\Recordings --log-file D:\Recordings\capture.log
+capture --stop                            # from another console or a script: stop it cleanly
+```
+
+- `--segment 600` starts a new file every 10 minutes, so a crash or a power cut costs at most the
+  file being written. Every file is finalized on stop, Ctrl+C, `capture --stop`, closing the
+  console window, signing out and shutting Windows down.
+- `capture --stop` (with the same `--port`, 8081 unless set) asks the capture client to stop as
+  Ctrl+C would, and returns once its recordings are saved.
+- `--log-file` adds the log to the end of a file, each line with its date, and errors with their
+  full details. Output redirected to a file also gets dated lines.
+- In the capture client's console window, **R** starts or stops recording, **P** pauses or
+  resumes it, **N** starts new files and **Q** quits. The window's title says whether it is
+  recording and how many viewers are watching.
+- While recording, the PC does not go to sleep (the screens may still turn off).
+- An audio device named with `--audio-device` that is unplugged at startup is recorded once it is
+  plugged in. A screen that is added, removed or changes resolution is picked up by itself.
+- The exit code says how it went: 0 when all went well, 1 when capture failed or the last
+  recording stopped by itself (a write error, too little space; without the server or remote
+  control, nobody could start it again, so the run ends then), 2 for a mistake in the options, 3
+  when the port is in use.
+
 ## The viewer
 
 `src/Capture.Viewer` is a small host that serves one static page (`wwwroot`: HTML, CSS and a few

@@ -59,13 +59,25 @@ internal static class AudioDevices
     /// <summary>The connected devices: recording devices, then playback devices, each kind by name, numbered from 1.</summary>
     public static IReadOnlyList<AudioDeviceInfo> Enumerate()
     {
-        List<AudioDeviceInfo> devices = WithEnumerator(enumerator =>
+        List<AudioDeviceInfo> devices = List(Wasapi.DEVICE_STATE_ACTIVE);
+        return
+        [
+            .. devices
+                .OrderBy(device => device.Kind)
+                .ThenBy(device => device.Name, StringComparer.CurrentCultureIgnoreCase)
+                .Select((device, index) => device with { Number = index + 1 }),
+        ];
+    }
+
+    /// <summary>The devices Windows knows in the given states (<see cref="Wasapi.DEVICE_STATE_ACTIVE"/> and the others), unnumbered.</summary>
+    private static List<AudioDeviceInfo> List(uint states) =>
+        WithEnumerator(enumerator =>
         {
             string? defaultInput = GetDefaultId(enumerator, AudioDeviceKind.Input);
             string? defaultOutput = GetDefaultId(enumerator, AudioDeviceKind.Output);
             var found = new List<AudioDeviceInfo>();
 
-            Check(Wasapi.EnumAudioEndpoints(enumerator, Wasapi.DEVICE_STATE_ACTIVE, out IntPtr collection), "list the audio devices");
+            Check(Wasapi.EnumAudioEndpoints(enumerator, states, out IntPtr collection), "list the audio devices");
             try
             {
                 Check(Wasapi.GetCount(collection, out uint count), "list the audio devices");
@@ -98,15 +110,6 @@ internal static class AudioDevices
             return found;
         });
 
-        return
-        [
-            .. devices
-                .OrderBy(device => device.Kind)
-                .ThenBy(device => device.Name, StringComparer.CurrentCultureIgnoreCase)
-                .Select((device, index) => device with { Number = index + 1 }),
-        ];
-    }
-
     /// <summary>The device with this ID, connected or not; null when Windows does not know it.</summary>
     public static AudioDeviceInfo? Get(string id) => WithEnumerator(enumerator =>
     {
@@ -129,20 +132,29 @@ internal static class AudioDevices
     public static string? GetDefaultId(AudioDeviceKind kind) => WithEnumerator(enumerator => GetDefaultId(enumerator, kind));
 
     /// <summary>
-    /// A connected device by its number in <see cref="Enumerate"/> or by its name or part of it.
-    /// Throws <see cref="ArgumentException"/> if that matches no device or several.
+    /// A device by its number in <see cref="Enumerate"/> or by its name or part of it. A name is
+    /// looked for among the connected devices first, then among those that are unplugged or
+    /// disabled: such a device (<see cref="AudioDeviceInfo.IsConnected"/> false) is recorded once
+    /// it is back. Numbers count connected devices only. Throws <see cref="ArgumentException"/> if
+    /// the selector matches no device or several.
     /// </summary>
     public static AudioDeviceInfo Find(string selector)
     {
-        IReadOnlyList<AudioDeviceInfo> devices = Enumerate();
         string text = selector.Trim();
-
         if (int.TryParse(text, out int number))
         {
-            return devices.FirstOrDefault(device => device.Number == number)
+            return Enumerate().FirstOrDefault(device => device.Number == number)
                 ?? throw new ArgumentException($"Audio device {number} does not exist.");
         }
 
+        return FindByName(Enumerate(), text)
+            ?? FindByName(List(Wasapi.DEVICE_STATE_UNPLUGGED | Wasapi.DEVICE_STATE_DISABLED | Wasapi.DEVICE_STATE_NOTPRESENT), text)
+            ?? throw new ArgumentException($"No audio device has a name containing \"{text}\".");
+    }
+
+    /// <summary>The device with exactly this name, or else the one device whose name contains it; null if none does. Throws if several do.</summary>
+    internal static AudioDeviceInfo? FindByName(IReadOnlyList<AudioDeviceInfo> devices, string text)
+    {
         if (devices.FirstOrDefault(device => device.Name.Equals(text, StringComparison.CurrentCultureIgnoreCase)) is { } exact)
         {
             return exact;
@@ -151,8 +163,8 @@ internal static class AudioDevices
         List<AudioDeviceInfo> matches = [.. devices.Where(device => device.Name.Contains(text, StringComparison.CurrentCultureIgnoreCase))];
         return matches.Count switch
         {
+            0 => null,
             1 => matches[0],
-            0 => throw new ArgumentException($"No audio device has a name containing \"{text}\"."),
             _ => throw new ArgumentException($"\"{text}\" matches {matches.Count} audio devices ({string.Join("; ", matches.Select(m => m.Name))}). Use more of the name, or the device number."),
         };
     }

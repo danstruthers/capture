@@ -74,6 +74,18 @@ public sealed class OptionsTests : IDisposable
     }
 
     [Fact]
+    public void The_log_file_is_a_full_path_and_not_a_folder()
+    {
+        string temp = Environment.GetEnvironmentVariable("TEMP")!;
+
+        Assert.Equal(Path.Combine(temp, "capture.log"), Load("--log-file", @"%TEMP%\capture.log").LogFile);
+        Assert.Equal(Path.GetFullPath("capture.log"), Options.Load(["--config", Config("""{ "logFile": "capture.log" }""")]).LogFile);
+        Assert.Contains("is a folder", Assert.Throws<ArgumentException>(() => Load("--log-file", temp)).Message);
+        Assert.Null(Load().LogFile);
+        Assert.True(Load("--stop", "--port", "9000").Stop);
+    }
+
+    [Fact]
     public void A_recording_name_always_ends_in_mp4()
     {
         Assert.Equal("take.mp4", Load("-o", "take").Output);

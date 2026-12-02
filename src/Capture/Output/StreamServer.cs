@@ -23,6 +23,9 @@ internal interface IRemoteControl
     void Configure(ConfigureRequest settings);
 }
 
+/// <summary>The server cannot listen on its port: another program has it, or it is not allowed.</summary>
+internal sealed class ListenFailedException(string message, Exception inner) : Exception(message, inner);
+
 /// <param name="RemoteControl">Whether viewers may control the capture, or only watch.</param>
 internal sealed record StreamSettings(IPAddress BindAddress, int Port, IReadOnlyList<string> AllowedOrigins, string? StunServer, H264Profile Profile, bool RemoteControl);
 
@@ -126,7 +129,19 @@ internal sealed class StreamServer : IDisposable
             socket.Server = this;
             socket.OriginValidator = CheckOrigin;
         });
-        _server.Start();
+
+        try
+        {
+            _server.Start();
+        }
+        catch (Exception ex)
+        {
+            // WebSocketSharp says only that its listener failed; the socket's error says why.
+            string reason = ex.InnerException?.Message ?? ex.Message;
+            throw new ListenFailedException(
+                $"Port {Settings.Port} on {Settings.BindAddress} is in use or not allowed ({reason}). Is another capture client running? Choose another --port, or stop it with capture --stop --port {Settings.Port}.",
+                ex);
+        }
     }
 
     /// <summary>

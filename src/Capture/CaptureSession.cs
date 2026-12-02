@@ -1,4 +1,5 @@
 using Capture.Audio;
+using Capture.Interop;
 using Capture.Output;
 using Capture.Video;
 
@@ -67,6 +68,9 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private long _nextScreenCheck;
     private bool _screensDifferedOnce;
     private string? _screenCheckFailure;
+    private bool _keepingAwake;
+    private string? _title;
+    private bool _titleWorks = true;
     private int _faulted;
     private volatile bool _disposed;
 
@@ -168,6 +172,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
     /// <summary>Why the last recording stopped by itself, if it did; null once a new one starts.</summary>
     public string? RecordingProblem => _recorder.GetStatus().Problem;
+
+    public RecordingState RecordingState => _recorder.State;
 
     public void Start()
     {
@@ -834,27 +840,100 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// <summary>The update thread: see the class remarks.</summary>
     private void UpdateLoop()
     {
-        while (!_disposed)
+        try
         {
-            _changed.WaitOne(StateInterval);
-            if (_disposed)
+            while (!_disposed)
             {
-                return;
-            }
+                _changed.WaitOne(StateInterval);
+                if (_disposed)
+                {
+                    return;
+                }
 
-            try
-            {
-                DropFailedCamera();
-                CheckScreens();
-                CheckRecording();
-                UpdateDemand();
-                BroadcastState();
+                try
+                {
+                    DropFailedCamera();
+                    CheckScreens();
+                    CheckRecording();
+                    UpdateDemand();
+                    BroadcastState();
+                    KeepAwake(_recorder.State != RecordingState.Stopped);
+                    UpdateTitle();
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn($"Bringing capture in line with its use failed: {ex.Message}", ex);
+                }
             }
-            catch (Exception ex)
+        }
+        finally
+        {
+            KeepAwake(false);
+        }
+    }
+
+    /// <summary>
+    /// While recording, keeps Windows from going to sleep, which would stop an unattended recording
+    /// part way. The screens may still turn off. Asked by this (long-lived) thread, as Windows
+    /// wants: the request belongs to the thread that made it.
+    /// </summary>
+    private void KeepAwake(bool awake)
+    {
+        if (awake == _keepingAwake)
+        {
+            return;
+        }
+
+        _keepingAwake = awake;
+        NativeMethods.SetThreadExecutionState(awake ? NativeMethods.ES_CONTINUOUS | NativeMethods.ES_SYSTEM_REQUIRED : NativeMethods.ES_CONTINUOUS);
+        Log.Debug(awake ? "Keeping the PC awake while recording." : "The PC may sleep again.");
+    }
+
+    /// <summary>
+    /// The console window's title says what the capture client is doing, so that it shows even
+    /// when the window is minimised: "capture: recording · 2 watching · camera".
+    /// </summary>
+    private void UpdateTitle()
+    {
+        if (!_titleWorks)
+        {
+            return;
+        }
+
+        var parts = new List<string>
+        {
+            _recorder.State switch
             {
-                Log.Warn($"Bringing capture in line with its use failed: {ex.Message}");
-                Log.Debug(ex.ToString());
-            }
+                RecordingState.Recording => "recording",
+                RecordingState.Paused => "recording paused",
+                _ => "not recording",
+            },
+        };
+
+        if (_server is not null)
+        {
+            parts.Add($"{_server.ViewerCount} watching");
+        }
+
+        if (_pipelines.Any(pipeline => pipeline.Source is CameraCapturer && pipeline.IsCapturing))
+        {
+            parts.Add("camera on");
+        }
+
+        string title = $"capture: {string.Join(" · ", parts)}";
+        if (title == _title)
+        {
+            return;
+        }
+
+        try
+        {
+            Console.Title = title;
+            _title = title;
+        }
+        catch (Exception ex) when (ex is IOException or PlatformNotSupportedException or InvalidOperationException)
+        {
+            _titleWorks = false; // no console window
         }
     }
 
@@ -968,8 +1047,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     {
         if (Interlocked.Exchange(ref _faulted, 1) == 0)
         {
-            Log.Error(message);
-            Log.Debug(exception.ToString());
+            Log.Error(message, exception);
             Failure = exception;
             Faulted?.Invoke(exception);
         }

@@ -3,11 +3,12 @@ using System.Diagnostics;
 namespace Capture;
 
 /// <summary>
-/// The console log. Callers never wait for the console: a line is queued, and one background
-/// thread writes the queue out. That matters because writing to a console can block for as long
-/// as someone holds a selection in its window (QuickEdit mode), and lines are logged from the
-/// capture, recorder and viewer threads. If the queue fills up meanwhile, further lines are
-/// dropped and a line saying how many takes their place.
+/// The log: the console, and a file as well with --log-file (<see cref="OpenFile"/>). Callers
+/// never wait for either: a line is queued, and one background thread writes the queue out. That
+/// matters because writing to a console can block for as long as someone holds a selection in
+/// its window (QuickEdit mode), and lines are logged from the capture, recorder and viewer
+/// threads. If the queue fills up meanwhile, further lines are dropped and a line saying how many
+/// takes their place.
 /// </summary>
 internal static class Log
 {
@@ -15,7 +16,12 @@ internal static class Log
 
     private static readonly object Gate = new();
     private static readonly Queue<Entry> Pending = new();
+
+    /// <summary>Whether standard output goes to a file or a pipe rather than a console window: its lines then carry the date.</summary>
+    private static readonly bool ConsoleIsFile = Console.IsOutputRedirected;
+
     private static Thread? s_writer;
+    private static StreamWriter? s_file;
     private static long s_queued;
     private static long s_written;
     private static int s_dropped;
@@ -27,9 +33,11 @@ internal static class Log
 
     public static void Info(string message) => Write("info", message, null);
 
-    public static void Warn(string message) => Write("warn", message, ConsoleColor.Yellow);
+    /// <param name="exception">What went wrong, in full: written to the log file, and to the console with --verbose.</param>
+    public static void Warn(string message, Exception? exception = null) => Write("warn", message, ConsoleColor.Yellow, exception);
 
-    public static void Error(string message) => Write("fail", message, ConsoleColor.Red);
+    /// <param name="exception">What went wrong, in full: written to the log file, and to the console with --verbose.</param>
+    public static void Error(string message, Exception? exception = null) => Write("fail", message, ConsoleColor.Red, exception);
 
     public static void Debug(string message)
     {
@@ -98,9 +106,37 @@ internal static class Log
         return text.ToString();
     }
 
-    private static void Write(string level, string message, ConsoleColor? color)
+    /// <summary>
+    /// Writes the log to this file as well, from now on, added to its end. Its lines carry the
+    /// date, and errors their full details whatever <see cref="Verbose"/> says. Throws
+    /// <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/> if it cannot be opened.
+    /// </summary>
+    public static void OpenFile(string path)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+        var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false)) { AutoFlush = true };
+        lock (Gate)
+        {
+            s_file?.Dispose();
+            s_file = writer;
+        }
+    }
+
+    /// <summary>Closes the log file, after <see cref="Flush"/>.</summary>
+    public static void CloseFile()
+    {
+        lock (Gate)
+        {
+            s_file?.Dispose();
+            s_file = null;
+        }
+    }
+
+    private static void Write(string level, string message, ConsoleColor? color, Exception? exception = null)
     {
         message = Printable(message);
+        string? detail = exception is null ? null : Printable(exception.ToString());
         DateTime now = DateTime.Now;
         lock (Gate)
         {
@@ -112,7 +148,7 @@ internal static class Log
 
             // Lines were dropped since the last one that made it: say so, in its place.
             EnqueueDroppedNoticeLocked(now);
-            EnqueueLocked(new Entry(now, level, message, color));
+            EnqueueLocked(new Entry(now, level, message, color, detail));
         }
     }
 
@@ -120,7 +156,7 @@ internal static class Log
     {
         if (s_dropped > 0)
         {
-            EnqueueLocked(new Entry(now, "warn", $"{s_dropped} log lines were dropped because the console was not taking any output.", ConsoleColor.Yellow));
+            EnqueueLocked(new Entry(now, "warn", $"{s_dropped} log lines were dropped because the console was not taking any output.", ConsoleColor.Yellow, null));
             s_dropped = 0;
         }
     }
@@ -143,6 +179,7 @@ internal static class Log
         while (true)
         {
             Entry entry;
+            StreamWriter? file;
             lock (Gate)
             {
                 while (Pending.Count == 0)
@@ -151,15 +188,41 @@ internal static class Log
                 }
 
                 entry = Pending.Dequeue();
+                file = s_file;
             }
 
+            string details = entry.Detail is null ? string.Empty : $"\n    {entry.Detail}";
             try
             {
-                Output($"{entry.Time:HH:mm:ss.fff} {entry.Level}  {entry.Message}", entry.Color);
+                // A console window shows the time only; output that goes to a file gets the date too.
+                string stamp = ConsoleIsFile ? $"{entry.Time:yyyy-MM-dd HH:mm:ss.fff}" : $"{entry.Time:HH:mm:ss.fff}";
+                Output($"{stamp} {entry.Level}  {entry.Message}{(Verbose ? details : string.Empty)}", entry.Color);
             }
             catch (Exception)
             {
                 // No console (closed, or its handle is gone): there is nowhere to report this.
+            }
+
+            if (file is not null)
+            {
+                try
+                {
+                    file.WriteLine($"{entry.Time:yyyy-MM-dd HH:mm:ss.fff} {entry.Level}  {entry.Message}{details}");
+                }
+                catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+                {
+                    // A full disk, a removed drive: say so where it can still be seen, once.
+                    lock (Gate)
+                    {
+                        if (s_file == file)
+                        {
+                            s_file = null;
+                            file.Dispose();
+                        }
+                    }
+
+                    TryOutput($"The log file can no longer be written ({ex.Message}); logging to the console only.", ConsoleColor.Yellow);
+                }
             }
 
             lock (Gate)
@@ -167,6 +230,18 @@ internal static class Log
                 s_written++;
                 Monitor.PulseAll(Gate);
             }
+        }
+    }
+
+    private static void TryOutput(string message, ConsoleColor? color)
+    {
+        try
+        {
+            Output($"{DateTime.Now:HH:mm:ss.fff} warn  {message}", color);
+        }
+        catch (Exception)
+        {
+            // No console either.
         }
     }
 
@@ -185,5 +260,6 @@ internal static class Log
         }
     }
 
-    private readonly record struct Entry(DateTime Time, string Level, string Message, ConsoleColor? Color);
+    /// <param name="Detail">An exception in full, for the log file (and the console with --verbose).</param>
+    private readonly record struct Entry(DateTime Time, string Level, string Message, ConsoleColor? Color, string? Detail);
 }

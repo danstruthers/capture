@@ -1,12 +1,17 @@
+using System.Reflection;
 using System.Runtime.InteropServices;
 using Capture.Audio;
 using Capture.Interop;
+using Capture.Output;
 using Capture.Video;
 
 namespace Capture;
 
 internal static class Program
 {
+    /// <summary>The port is taken, or listening on it is not allowed.</summary>
+    private const int PortUnavailable = 3;
+
     private static int Main(string[] args)
     {
         try
@@ -17,8 +22,13 @@ internal static class Program
         {
             // The log is written in the background; let it catch up before the process ends.
             Log.Flush(TimeSpan.FromSeconds(2));
+            Log.CloseFile();
         }
     }
+
+    /// <summary>"1.0.0+5f1c2a9": the version, and the commit it was built from when the build knew it.</summary>
+    private static string Version =>
+        typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
 
     private static int Launch(string[] args)
     {
@@ -43,7 +53,30 @@ internal static class Program
             return 0;
         }
 
+        if (options.Stop)
+        {
+            return StopSignal.Send(options.Port, TimeSpan.FromSeconds(60));
+        }
+
         Log.Verbose = options.Verbose;
+        if (options.LogFile is { } logFile && !options.ListDevices)
+        {
+            try
+            {
+                Log.OpenFile(logFile);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"capture: the log file {logFile} cannot be written: {ex.Message}");
+                return 2;
+            }
+        }
+
+        if (!options.ListDevices)
+        {
+            Log.Info($"capture {Version}, process {Environment.ProcessId}");
+        }
+
         if (options.ConfigFile is not null && !options.ListDevices)
         {
             Log.Info($"Configuration: {options.ConfigFile}");
@@ -75,9 +108,13 @@ internal static class Program
             try
             {
                 screens = DisplayInfo.Select(options.Screens);
-                audioSelection = options.Audio
-                    ? AudioSelection.FromOptions(options.AudioSource, options.AudioDeviceSelectors.Select(AudioDevices.Find))
-                    : [];
+                AudioDeviceInfo[] named = options.Audio ? [.. options.AudioDeviceSelectors.Select(AudioDevices.Find)] : [];
+                foreach (AudioDeviceInfo device in named.Where(device => !device.IsConnected))
+                {
+                    Log.Warn($"{device.Name} is not connected; it is recorded once it is.");
+                }
+
+                audioSelection = options.Audio ? AudioSelection.FromOptions(options.AudioSource, named) : [];
                 camera = options.CameraSelector is { } selector ? CameraDevices.Find(selector) : null;
             }
             catch (ArgumentException ex)
@@ -90,10 +127,14 @@ internal static class Program
 
             return Run(options, screens, audioSelection, camera);
         }
+        catch (ListenFailedException ex)
+        {
+            Log.Error(ex.Message, ex);
+            return PortUnavailable;
+        }
         catch (Exception ex)
         {
-            Log.Error(ex.Message);
-            Log.Debug(ex.ToString());
+            Log.Error(ex.Message, ex);
             return 1;
         }
         finally
@@ -130,6 +171,9 @@ internal static class Program
         using PosixSignalRegistration closeRegistration = PosixSignalRegistration.Create(PosixSignal.SIGHUP, OnTerminate);
         using PosixSignalRegistration terminateRegistration = PosixSignalRegistration.Create(PosixSignal.SIGTERM, OnTerminate);
 
+        // capture --stop, from another console or a script.
+        using IDisposable stopSignal = StopSignal.Listen(options.Port, stopRequested.Set);
+
         // Signing out and shutting down are not reported to the handler above (see SessionEndWatcher).
         using var sessionEnd = new SessionEndWatcher(
             patience =>
@@ -145,9 +189,10 @@ internal static class Program
             session.Faulted += _ => stopRequested.Set();
             session.Start();
 
+            string keys = ConsoleKeys.Start(session, stopRequested.Set) ? $" Keys: {ConsoleKeys.Help}." : string.Empty;
             Log.Info(options.DurationSeconds is { } duration
-                ? $"Running for {duration:0.#} s. Press Ctrl+C to stop early."
-                : "Running. Press Ctrl+C to stop.");
+                ? $"Running for {duration:0.#} s. Press Ctrl+C (or run capture --stop) to stop early.{keys}"
+                : $"Running. Press Ctrl+C (or run capture --stop) to stop.{keys}");
 
             if (options.DurationSeconds is { } seconds)
             {

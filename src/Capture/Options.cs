@@ -121,6 +121,10 @@ internal sealed class Options
                 (o, name, value) => o.DurationSeconds = ParseDouble(name, value, 0.1, MaxDurationSeconds)),
             Value("--stats", "<seconds>", "Status line interval; 0 turns it off (default: 5)",
                 (o, name, value) => o.StatsSeconds = ParseDouble(name, value, 0, 3600)),
+            Value("--log-file", "<file>", "Also write the log to this file, added to the end, with dates and the full details of errors. Environment variables work: %LOCALAPPDATA%\\capture.log",
+                (o, name, value) => o.LogFile = ParseFile(name, value)),
+            Switch("--stop", "Stop the capture client that listens on --port (default 8081) as Ctrl+C would, and wait until its recordings are saved",
+                (o, on) => o.Stop = on, commandLineOnly: true),
             Switch("--list-devices", "List screens, cameras, audio devices and H.264 encoders", (o, on) => o.ListDevices = on, commandLineOnly: true),
             Switch("-v|--verbose", "Detailed logging", (o, on) => o.Verbose = on),
             Switch("-h|--help|-?|/?", "Show this help", (o, on) => o.Help = on, commandLineOnly: true),
@@ -209,6 +213,12 @@ internal sealed class Options
     public double StatsSeconds { get; private set; } = 5;
 
     public bool ListDevices { get; private set; }
+
+    /// <summary>The file the log also goes to, as a full path; null for the console only.</summary>
+    public string? LogFile { get; private set; }
+
+    /// <summary>--stop: stop the capture client running on <see cref="Port"/> instead of starting one.</summary>
+    public bool Stop { get; private set; }
 
     public bool Verbose { get; private set; }
 
@@ -532,6 +542,27 @@ internal sealed class Options
     /// Expands %NAME% environment variables, so that a configuration file can say "%USERPROFILE%\\Videos".
     /// A variable that is not set is an error rather than a folder literally called %NAME%.
     /// </summary>
+    /// <summary>A file to write to, as a full path.</summary>
+    private static string ParseFile(string name, string text)
+    {
+        string path = ExpandVariables(name, text).Trim();
+        if (path.Length == 0 || Path.EndsInDirectorySeparator(path))
+        {
+            throw new ArgumentException($"{name} needs a file name.");
+        }
+
+        try
+        {
+            path = Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            throw new ArgumentException($"{name}: \"{text}\" cannot be a file name ({ex.Message}).");
+        }
+
+        return Directory.Exists(path) ? throw new ArgumentException($"{name}: {path} is a folder; give a file name.") : path;
+    }
+
     /// <summary>A recording's file name: ".mp4" is added unless it is there, since that is what the file is.</summary>
     private static string ParseOutputName(string name, string text)
     {

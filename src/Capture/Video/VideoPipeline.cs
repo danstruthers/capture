@@ -633,8 +633,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 {
                     if (failures++ == 0)
                     {
-                        Log.Warn($"{Name}: a JPEG picture failed ({ex.Message}); skipping it and starting the JPEG encoder afresh.");
-                        Log.Debug(ex.ToString());
+                        Log.Warn($"{Name}: a JPEG picture failed ({ex.Message}); skipping it and starting the JPEG encoder afresh.", ex);
                     }
 
                     encoder?.Dispose();

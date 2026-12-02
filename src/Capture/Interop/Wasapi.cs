@@ -19,6 +19,9 @@ internal static unsafe class Wasapi
     public const int EDataFlowCapture = 1;
 
     public const uint DEVICE_STATE_ACTIVE = 0x1;
+    public const uint DEVICE_STATE_DISABLED = 0x2;
+    public const uint DEVICE_STATE_NOTPRESENT = 0x4;
+    public const uint DEVICE_STATE_UNPLUGGED = 0x8;
 
     /// <summary>HRESULT_FROM_WIN32(ERROR_NOT_FOUND): no such device, or no default device.</summary>
     public const int E_NOTFOUND = unchecked((int)0x80070490);

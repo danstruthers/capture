@@ -493,8 +493,7 @@ internal sealed class ViewerConnection
         }
         catch (Exception ex)
         {
-            Log.Error($"Remote control request failed: {ex.Message}");
-            Log.Debug(ex.ToString());
+            Log.Error($"Remote control request failed: {ex.Message}", ex);
             SendText(ViewerProtocol.Error($"The capture client could not do that: {ex.Message}", request));
         }
     }

@@ -485,6 +485,11 @@ try {
         Assert-Eventually "closing the pop-out brings $first back" "$stats.tiles.includes('$first')" 10
     }
 
+    Write-Host 'Stopping'
+    $stop = Start-Process -FilePath $captureExe -WorkingDirectory $work -ArgumentList @('--stop', '--port', $CapturePort) -PassThru -Wait -WindowStyle Hidden
+    $stopped = $capture.WaitForExit(15000)
+    Assert-That 'capture --stop stops the capture client, which exits with 0' ($stop.ExitCode -eq 0 -and $stopped -and $capture.ExitCode -eq 0) "--stop exit code $($stop.ExitCode); capture $(if ($stopped) { "exit code $($capture.ExitCode)" } else { 'still running' })"
+
     foreach ($socket in $script:pages.Values) { $socket.Dispose() }
 }
 catch {

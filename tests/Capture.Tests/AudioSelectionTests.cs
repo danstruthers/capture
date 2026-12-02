@@ -22,6 +22,18 @@ public sealed class AudioSelectionTests
     }
 
     [Fact]
+    public void A_device_is_found_by_its_whole_name_first_then_by_part_of_it()
+    {
+        AudioDeviceInfo headset = new("h", "Headset", AudioDeviceKind.Input);
+        AudioDeviceInfo headsetMic = new("hm", "Headset Microphone", AudioDeviceKind.Input);
+
+        Assert.Same(headset, AudioDevices.FindByName([headsetMic, headset], "headset"));
+        Assert.Same(headsetMic, AudioDevices.FindByName([headsetMic, headset, Speakers], "micro"));
+        Assert.Null(AudioDevices.FindByName([Microphone, Speakers], "headset"));
+        Assert.Contains("matches 2", Assert.Throws<ArgumentException>(() => AudioDevices.FindByName([Microphone, headsetMic], "Micro")).Message);
+    }
+
+    [Fact]
     public void A_selection_of_particular_devices_is_no_audio_source()
     {
         Assert.Null(AudioSelection.AsSource(["mic"]));
