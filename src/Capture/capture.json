@@ -39,7 +39,8 @@
   // Also write the log to this file (added to its end, with dates and full error details).
   // "logFile": "%LOCALAPPDATA%\\capture\\capture.log",
 
-  // Where viewers connect. Use "0.0.0.0" to accept viewers from other machines.
+  // Where viewers connect. Use "0.0.0.0" to accept viewers from other PCs; the README's
+  // "Watching from another PC" has the rest (the viewer page's origin, the firewall).
   // "bind": "127.0.0.1",
   // "port": 8081
 }

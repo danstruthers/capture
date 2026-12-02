@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using Capture.Audio;
 using Capture.Video;
@@ -344,10 +346,76 @@ internal sealed class StreamServer : IDisposable
     /// <summary>For a connection: something about what it receives has changed.</summary>
     internal void NotifyChanged() => Changed?.Invoke();
 
+    /// <summary>
+    /// Where viewers can reach a server listening on <paramref name="listen"/>: that address, or for
+    /// every address (0.0.0.0) this PC's own first, then each IPv4 address of each network adapter
+    /// that is up, with the adapter's name.
+    /// </summary>
+    internal static IReadOnlyList<(string Url, string? Adapter)> ViewerAddresses(IPAddress listen, int port)
+    {
+        if (!listen.Equals(IPAddress.Any))
+        {
+            return [(WebSocketUrl(listen, port), null)];
+        }
+
+        var found = new List<(string Url, string? Adapter)> { (WebSocketUrl(IPAddress.Loopback, port), "this PC") };
+        try
+        {
+            foreach (NetworkInterface adapter in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (adapter.OperationalStatus != OperationalStatus.Up || adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                {
+                    continue;
+                }
+
+                foreach (UnicastIPAddressInformation address in adapter.GetIPProperties().UnicastAddresses)
+                {
+                    if (address.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(address.Address))
+                    {
+                        found.Add((WebSocketUrl(address.Address, port), adapter.Name));
+                    }
+                }
+            }
+        }
+        catch (NetworkInformationException)
+        {
+            // The adapters cannot be listed: this PC's own address is still right.
+        }
+
+        return found;
+    }
+
+    private static string WebSocketUrl(IPAddress address, int port) =>
+        address.AddressFamily == AddressFamily.InterNetworkV6 ? $"ws://[{address}]:{port}/" : $"ws://{address}:{port}/";
+
+    /// <summary>
+    /// The address WebRTC media sockets are bound to for a listen address: that address when it
+    /// names one adapter, otherwise none (all adapters). Loopback leaves them on all adapters as
+    /// well: a browser on this PC may reach the media through any of its addresses.
+    /// </summary>
+    internal static IPAddress? MediaBindAddress(IPAddress listen) =>
+        IPAddress.IsLoopback(listen) || listen.Equals(IPAddress.Any) || listen.Equals(IPAddress.IPv6Any) ? null : listen;
+
     /// <summary>A WebRTC session for a viewer, with a track for each of the current streams.</summary>
     internal WebRtcPeer CreatePeer(int session, string viewer, Action<string> signal)
     {
-        var configuration = new RTCConfiguration { X_UseRtpFeedbackProfile = true };
+        var configuration = new RTCConfiguration
+        {
+            X_UseRtpFeedbackProfile = true,
+
+            // Offer this PC's addresses on every network adapter, not only the one with the route
+            // to the Internet, so that a viewer on another network of this PC, or on a network
+            // with no route out, can connect. A viewer may watch the screens, so the addresses it
+            // learns tell it nothing it should not know.
+            X_ICEIncludeAllInterfaceAddresses = true,
+        };
+
+        // --bind naming one adapter's address: the media goes through that adapter too.
+        if (MediaBindAddress(Settings.BindAddress) is { } bind)
+        {
+            configuration.X_BindAddress = bind;
+        }
+
         if (Settings.StunServer is { } stun)
         {
             configuration.iceServers = [new RTCIceServer { urls = stun }];

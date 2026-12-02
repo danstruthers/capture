@@ -26,6 +26,10 @@ param(
     [int]$ViewerPort = 5184,
     [int]$DebugPort = 9343,
 
+    # The address the capture client listens on (--bind). Another of this PC's IPv4 addresses checks that
+    # the WebRTC media go through that adapter; the page still comes from localhost.
+    [string]$Bind = '127.0.0.1',
+
     # Keep the recordings and logs (in a folder under the temp directory) instead of deleting them.
     [switch]$KeepOutput
 )
@@ -60,12 +64,12 @@ $script:current = $null   # the socket Get-Js talks to
 
 # Waits for a process to listen on a port. Generous: on a busy machine the capture client can take
 # a good while to start. Gives up at once if the process has exited.
-function Wait-Port([int]$port, [System.Diagnostics.Process]$process, [int]$timeoutSeconds = 60) {
+function Wait-Port([int]$port, [System.Diagnostics.Process]$process, [int]$timeoutSeconds = 60, [string]$address = '127.0.0.1') {
     $deadline = (Get-Date).AddSeconds($timeoutSeconds)
     while ((Get-Date) -lt $deadline) {
         if ($process -and $process.HasExited) { throw "$($process.ProcessName) exited with code $($process.ExitCode) before listening on port $port." }
         $client = [System.Net.Sockets.TcpClient]::new()
-        try { $client.Connect('127.0.0.1', $port); return } catch { Start-Sleep -Milliseconds 200 } finally { $client.Dispose() }
+        try { $client.Connect($address, $port); return } catch { Start-Sleep -Milliseconds 200 } finally { $client.Dispose() }
     }
     throw "Nothing started listening on port $port within $timeoutSeconds s."
 }
@@ -201,17 +205,18 @@ try {
     # The duration is a safety net: capture.exe ends by itself if this script dies without stopping it.
     function Start-Capture([string]$log) {
         Start-Process -FilePath $captureExe -WorkingDirectory $work -PassThru -WindowStyle Hidden `
-            -ArgumentList @('--config', $config, '--port', $CapturePort, '--layout', 'separate', '--no-record', '--output-dir', '.', '--stats', '0', '--duration', '600') `
+            -ArgumentList @('--config', $config, '--bind', $Bind, '--port', $CapturePort, '--layout', 'separate', '--no-record', '--output-dir', '.', '--stats', '0', '--duration', '600') `
             -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     }
     $capture = Start-Capture $captureLog
     $viewer = Start-Process -FilePath $viewerExe -WorkingDirectory (Join-Path $root 'src\Capture.Viewer') -PassThru -WindowStyle Hidden `
         -ArgumentList @('--urls', "http://localhost:$ViewerPort") -RedirectStandardOutput (Join-Path $work 'viewer.log')
     $processes += $capture, $viewer
-    Wait-Port $CapturePort $capture
+    Wait-Port $CapturePort $capture -address $Bind
     Wait-Port $ViewerPort $viewer
 
-    $pageUrl = "http://localhost:$ViewerPort/?autoconnect&url=ws://localhost:$CapturePort/"
+    $captureHost = if ($Bind -eq '127.0.0.1') { 'localhost' } else { $Bind }
+    $pageUrl = "http://localhost:$ViewerPort/?autoconnect&url=ws://${captureHost}:$CapturePort/"
     $edge = Start-Process -FilePath $edgeExe -PassThru -ArgumentList @(
         '--headless=new', "--remote-debugging-port=$DebugPort", "--user-data-dir=`"$(Join-Path $work 'edge-profile')`"",
         '--autoplay-policy=no-user-gesture-required', '--no-first-run', '--window-size=1500,1000', $pageUrl)
@@ -473,7 +478,7 @@ try {
     Assert-Eventually 'the page says the connection was lost and that it is trying again' "document.getElementById('status').textContent.startsWith('Connection lost') && document.getElementById('connect').textContent === 'Disconnect'" 20
     $capture = Start-Capture (Join-Path $work 'capture-2.log')
     $processes += $capture
-    Wait-Port $CapturePort $capture
+    Wait-Port $CapturePort $capture -address $Bind
     Assert-Eventually 'the page reconnects by itself' "$state !== null && $state.streaming.state === 'streaming'" 30
     $shown = if ($reconnectPopout) { $sources.Count - 1 } else { $sources.Count }
     Assert-Eventually 'and plays again' "${stats}?.tiles?.length === $shown && $stats.tiles.every(id => $stats.sources[id]?.framesPerSecond > 5)" 40

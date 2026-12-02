@@ -187,10 +187,27 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         if (_server is not null)
         {
             _server.Start();
-            string host = _options.Bind.Equals(System.Net.IPAddress.Any) ? "<this machine>" : _options.Bind.ToString();
             string control = _options.RemoteControl ? "watch and control" : "watch";
-            Log.Info($"Listening on ws://{host}:{_options.Port}/ - open the viewer page to {control}. " +
-                     $"Streaming is {(_options.Stream ? $"on ({Describe(_options.VideoMode)})" : "off until a viewer starts it")}.");
+            string streaming = $"Streaming is {(_options.Stream ? $"on ({Describe(_options.VideoMode)})" : "off until a viewer starts it")}.";
+            IReadOnlyList<(string Url, string? Adapter)> addresses = StreamServer.ViewerAddresses(_options.Bind, _options.Port);
+            if (addresses.Count == 1)
+            {
+                Log.Info($"Listening on {addresses[0].Url} - open the viewer page to {control}. {streaming}");
+            }
+            else
+            {
+                Log.Info($"Listening on port {_options.Port} of every address - open the viewer page to {control}. {streaming} Viewers can use:");
+                foreach ((string url, string? adapter) in addresses)
+                {
+                    Log.Info($"  {url} ({adapter})");
+                }
+            }
+
+            if (!System.Net.IPAddress.IsLoopback(_options.Bind))
+            {
+                Log.Info($"Viewers on other PCs need Windows Firewall to let capture.exe in (TCP port {_options.Port}, and UDP for WebRTC); " +
+                         "see \"Watching from another PC\" in the README.");
+            }
         }
 
         _audio?.Start();

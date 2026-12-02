@@ -62,7 +62,7 @@ capture --audio-device 2 --audio-device Headphones   # particular devices (numbe
 capture --video-mode jpeg                 # JPEG pictures instead of WebRTC
 capture --no-server -o demo.mp4           # just record: demo-screen1.mp4, … (demo.mp4 with one stream)
 capture --output-dir D:\Recordings        # save recordings somewhere other than Videos\Capture
-capture --bind 0.0.0.0 --allow-origin http://192.168.1.20:5174   # viewers on other machines
+capture --bind 0.0.0.0                    # viewers on other PCs too: see "Watching from another PC"
 ```
 
 `capture --help` lists every option, and `capture --version` prints the version and the commit it
@@ -167,6 +167,37 @@ JavaScript modules, no build step or dependencies). The page talks to the captur
   page says so on the status line and over the screens, and asks for a new one the same way.
 - `?url=ws://host:8081/` presets the address and `?autoconnect` connects on load.
 - In the browser console, `captureViewer.stats` and `captureViewer.state` hold the latest numbers.
+
+## Watching from another PC
+
+The capture client listens only on this PC (`127.0.0.1`) unless told otherwise. To watch from
+another PC, start it with `--bind 0.0.0.0` (or one of this PC's addresses). At startup it then
+lists the addresses viewers can use, one per network adapter. Then either:
+
+- **Run the viewer page on the watching PC** (the simplest). Run `Capture.Viewer` there (from a
+  checkout, or a published copy: see Publishing), open <http://localhost:5174> and connect to
+  `ws://<capture PC>:8081/`. A page served from localhost is always allowed to connect, so nothing
+  else needs setting.
+- **Serve the page from the capture PC.** Run `Capture.Viewer --urls http://0.0.0.0:5174` there,
+  and start the capture client with `--allow-origin http://<capture PC>:5174` as well, so that it
+  accepts that page. On the watching PC open `http://<capture PC>:5174/?url=ws://<capture PC>:8081/`.
+
+`<capture PC>` is the name or address the watching PC reaches it by, such as `192.168.1.20`.
+
+**Firewall.** Windows asks the first time `capture.exe` (and `Capture.Viewer.exe`, when it serves
+other PCs) listens on the network: allow it on private networks. If that question was dismissed,
+the program is blocked; an administrator can allow it again:
+
+```powershell
+New-NetFirewallRule -DisplayName "capture" -Direction Inbound -Action Allow -Profile Private -Program "C:\path\to\capture.exe"
+```
+
+Allow the program rather than a port: the WebSocket uses TCP port 8081, but the WebRTC media use
+UDP ports chosen for each session. The media go through every network adapter (or only the one
+`--bind` names), and the capture client offers the viewer all of this PC's addresses to choose from.
+
+Anyone who can reach the port can watch, and control unless `--no-remote-control` is given; see
+Security.
 
 ## How it works
 
@@ -365,7 +396,9 @@ little-endian timestamp in 100 ns units, then the payload.
 
 ## Security
 
-- The server listens on `127.0.0.1` unless `--bind` says otherwise.
+- The server listens on `127.0.0.1` unless `--bind` says otherwise. The WebRTC media sockets
+  listen on UDP on every network adapter whatever `--bind` says, unless it names one adapter's
+  address; they carry only the media of a session the WebSocket set up.
 - Browsers may only connect from pages served from localhost, plus any origin given with
   `--allow-origin`. (A WebSocket is not protected by the browser's same-origin policy, so without
   this check any web page could read the screens.) Programs that are not browsers are not

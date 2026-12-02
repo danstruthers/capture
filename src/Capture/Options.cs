@@ -103,7 +103,7 @@ internal sealed class Options
         [
             Value("--port", "<n>", "WebSocket port (default: 8081)",
                 (o, name, value) => o.Port = ParseInt(name, value, 1, 65535)),
-            Value("--bind", "<address>", "Listen address (default: 127.0.0.1, also called localhost; use 0.0.0.0 to accept viewers from other machines)",
+            Value("--bind", "<address>", "Listen address (default: 127.0.0.1, also called localhost; use 0.0.0.0 to accept viewers from other PCs, which also need a viewer page they may use and the firewall to let them in: see the README)",
                 (o, name, value) => o.Bind = ParseAddress(name, value)),
             List("--allow-origin", "<url>", "Extra web origin allowed to connect, e.g. http://192.168.1.20:5174 (repeatable; * allows any). Pages served from localhost are always allowed.",
                 (o, name, value) => o.AllowedOrigins.Add(ParseText(name, value).TrimEnd('/')), o => o.AllowedOrigins.Clear()),

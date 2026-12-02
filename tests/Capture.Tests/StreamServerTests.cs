@@ -1,8 +1,9 @@
+using System.Net;
 using Capture.Output;
 
 namespace Capture.Tests;
 
-/// <summary>The stream server's checks that need no network: who may connect, and reading its own WebRTC offers.</summary>
+/// <summary>The stream server's checks that need no network: who may connect, the addresses it names, and reading its own WebRTC offers.</summary>
 public sealed class StreamServerTests
 {
     [Theory]
@@ -26,6 +27,27 @@ public sealed class StreamServerTests
         Assert.True(StreamServer.IsOriginAllowed("HTTP://192.168.1.20:5174", ["http://192.168.1.20:5174"]));
         Assert.False(StreamServer.IsOriginAllowed("http://192.168.1.21:5174", ["http://192.168.1.20:5174"]));
         Assert.True(StreamServer.IsOriginAllowed("https://anywhere.example", ["*"]));
+    }
+
+    [Fact]
+    public void Listening_on_every_address_names_each_one_viewers_can_use()
+    {
+        Assert.Equal(new (string, string?)[] { ("ws://127.0.0.1:8081/", null) }, StreamServer.ViewerAddresses(IPAddress.Loopback, 8081));
+        Assert.Equal(new (string, string?)[] { ("ws://192.168.1.20:8081/", null) }, StreamServer.ViewerAddresses(IPAddress.Parse("192.168.1.20"), 8081));
+
+        IReadOnlyList<(string Url, string? Adapter)> all = StreamServer.ViewerAddresses(IPAddress.Any, 8081);
+        Assert.Equal(("ws://127.0.0.1:8081/", "this PC"), all[0]);
+        Assert.All(all.Skip(1), address => Assert.Matches(@"^ws://\d+\.\d+\.\d+\.\d+:8081/$", address.Url));
+        Assert.All(all.Skip(1), address => Assert.False(string.IsNullOrEmpty(address.Adapter)));
+    }
+
+    [Fact]
+    public void Media_goes_through_the_one_adapter_the_server_listens_on_and_otherwise_through_any()
+    {
+        Assert.Equal(IPAddress.Parse("192.168.1.20"), StreamServer.MediaBindAddress(IPAddress.Parse("192.168.1.20")));
+        Assert.Null(StreamServer.MediaBindAddress(IPAddress.Any));
+        Assert.Null(StreamServer.MediaBindAddress(IPAddress.IPv6Any));
+        Assert.Null(StreamServer.MediaBindAddress(IPAddress.Loopback)); // a browser on this PC may use any of its addresses
     }
 
     [Fact]
