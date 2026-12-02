@@ -2,7 +2,7 @@
 // src/Capture/Output/ViewerProtocol.cs; README.md ("WebSocket protocol") describes both.
 //
 // Text messages are JSON:
-//   capture -> viewer   {"type":"state", remoteControl, layout, recording, streaming, video, sources, audio, camera}
+//   capture -> viewer   {"type":"state", version, remoteControl, layout, recording, streaming, video, sources, audio, camera}
 //                       {"type":"error","message":...,"request":<id of the refused request, if it had one>,
 //                        "code":<for an error that answers no request: "webrtc" or "invalid">}
 //                       {"type":"offer","session":n,"sdp":...,"sources":{"<mid>":"<stream id>",...}}

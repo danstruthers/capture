@@ -999,6 +999,9 @@ function applyState(s, state) {
   const mode = state.video.mode;
   const sourcesChanged = !previous || previous.sources.map((source) => source.id).join(',') !== state.sources.map((source) => source.id).join(',');
 
+  if (!previous || previous.version !== state.version) {
+    log(`Capture client ${state.version}`);
+  }
   if (!previous || previous.streaming.state !== streaming) {
     log(`Streaming is ${streaming}`);
   }

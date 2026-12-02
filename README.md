@@ -63,7 +63,8 @@ capture --output-dir D:\Recordings        # save recordings somewhere other than
 capture --bind 0.0.0.0 --allow-origin http://192.168.1.20:5174   # viewers on other machines
 ```
 
-`capture --help` lists every option.
+`capture --help` lists every option, and `capture --version` prints the version and the commit it
+was built from.
 
 ## Configuration
 
@@ -296,7 +297,7 @@ From the capture client:
 
 | Message | Meaning |
 |---|---|
-| `{"type":"state", "remoteControl":true, "layout":"separate", "recording":{…}, "streaming":{…}, "video":{…}, "sources":[…], "audio":{…}, "camera":{…}}` | Current state; sent on connect, on every change and once a second. |
+| `{"type":"state", "version":"1.0.0+5f1c2a9", "remoteControl":true, "layout":"separate", "recording":{…}, "streaming":{…}, "video":{…}, "sources":[…], "audio":{…}, "camera":{…}}` | Current state; sent on connect, on every change and once a second. `version` is what `capture --version` prints. |
 | `{"type":"error","message":"…","request":7,"code":null}` | A request was refused, or failed. `message` is written for the person who asked; `request` is the request's `id`, if it had one. An error that answers no request has a `code` instead: `webrtc` (a WebRTC session could not be set up; ask for another with `restart`) or `invalid` (a message this capture client does not understand). |
 | `{"type":"offer","session":1,"sdp":"…","sources":{"1":"screen1","2":"screen2"}}` | WebRTC offer (H.264 mode), with the stream each video section (by `mid`) carries. Reply with the answer. `session` numbers this client's WebRTC sessions; see below. |
 | `{"candidate":"…","sdpMid":"…","sdpMLineIndex":0,"session":1}` | ICE candidate. |
@@ -450,6 +451,20 @@ tests/EndToEnd.ps1      end-to-end smoke test
 - WebRTC sending has no congestion control: it suits a LAN, not a constrained link.
 - One camera at a time. Its picture is converted to RGB32 and back to NV12 on the CPU, like a
   screen's: cheap at 720p, noticeable at 1080p and above on a machine without a hardware encoder.
+
+## Publishing
+
+```powershell
+dotnet publish src/Capture -c Release -o publish/capture
+dotnet publish src/Capture.Viewer -c Release -o publish/viewer
+```
+
+Each folder can be copied to another PC that has the .NET 10 runtime (the viewer needs the
+ASP.NET Core runtime). The capture client is published framework-dependent, not as a single file
+and not trimmed: MediaFoundation.NET is LGPL 2.1 and stays a DLL of its own that can be replaced,
+and trimming would break its COM interop. The viewer host serves the page from the `wwwroot`
+folder next to it, or from `wwwroot` in the current folder when there is one. `capture --version`
+and the state's `version` say which commit a copy was built from.
 
 ## Third-party components
 

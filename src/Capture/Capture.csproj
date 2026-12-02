@@ -23,6 +23,17 @@
     <None Update="capture.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <PropertyGroup>
+    <!--
+      dotnet publish: framework-dependent (it needs the .NET 10 runtime), not single-file and not
+      trimmed. MediaFoundation.NET is LGPL 2.1, so it stays a DLL of its own that can be replaced;
+      trimming would also remove what its COM interop finds only at run time.
+    -->
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>false</PublishSingleFile>
+    <PublishTrimmed>false</PublishTrimmed>
+  </PropertyGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="Capture.Tests" />
   </ItemGroup>

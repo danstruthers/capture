@@ -121,8 +121,9 @@ public sealed class ViewerProtocolTests
 
         JsonElement json = Json(ViewerProtocol.Serialize(state));
 
-        Assert.Equal(["type", "remoteControl", "layout", "recording", "streaming", "video", "sources", "audio", "camera"], json.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["type", "version", "remoteControl", "layout", "recording", "streaming", "video", "sources", "audio", "camera"], json.EnumerateObject().Select(p => p.Name));
         Assert.Equal("state", json.GetProperty("type").GetString());
+        Assert.Equal(AppVersion.Text, json.GetProperty("version").GetString());
         Assert.Equal("separate", json.GetProperty("layout").GetString());
         Assert.Equal("paused", json.GetProperty("recording").GetProperty("state").GetString());
         Assert.Equal(["bytes", "files", "problem", "seconds", "state"], json.GetProperty("recording").EnumerateObject().Select(p => p.Name).Order());

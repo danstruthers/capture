@@ -281,12 +281,13 @@ public sealed class OptionsTests : IDisposable
     }
 
     [Fact]
-    public void Help_is_shown_whatever_is_wrong_with_the_configuration_file()
+    public void Help_and_the_version_are_shown_whatever_is_wrong_with_the_configuration_file()
     {
         string broken = Config("{ this is not JSON");
 
         Assert.True(Options.Load(["--config", broken, "--help"]).Help);
         Assert.True(Options.Load(["-?", "--config", broken]).Help);
+        Assert.True(Options.Load(["--version", "--config", broken]).ShowVersion);
         Assert.Throws<ArgumentException>(() => Options.Load(["--config", broken]));
     }
 

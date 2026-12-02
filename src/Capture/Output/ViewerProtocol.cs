@@ -125,6 +125,10 @@ internal sealed record StateMessage(
 {
     [JsonPropertyOrder(-1)]
     public string Type => "state";
+
+    /// <summary>The capture client's version, as <c>capture --version</c> prints it.</summary>
+    [JsonPropertyOrder(-1)]
+    public string Version => AppVersion.Text;
 }
 
 /// <param name="Files">The file names (without folder) being written.</param>

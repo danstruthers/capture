@@ -1,7 +1,13 @@
 // Serves the single-page viewer in wwwroot. The page is plain HTML, CSS and JavaScript; it talks
 // to the capture client directly (WebSocket signaling, then WebRTC), so this host only hands out files.
 
-var builder = WebApplication.CreateBuilder(args);
+// The page comes from wwwroot in the current folder when there is one (running from the source
+// folder, where edits show without a build), otherwise from the copy next to this program.
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    ContentRootPath = Directory.Exists("wwwroot") ? Directory.GetCurrentDirectory() : AppContext.BaseDirectory,
+});
 var app = builder.Build();
 
 app.UseDefaultFiles();
@@ -13,6 +19,7 @@ app.UseStaticFiles(new StaticFileOptions
 
 app.Lifetime.ApplicationStarted.Register(() =>
 {
+    Console.WriteLine($"Capture Viewer serves {app.Environment.WebRootPath}");
     foreach (string url in app.Urls)
     {
         Console.WriteLine($"Capture Viewer is at {url}");

@@ -5,4 +5,9 @@
     <RootNamespace>Capture.Viewer</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- The page is also copied next to the program, so that it can be run from any folder. -->
+    <Content Update="wwwroot\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

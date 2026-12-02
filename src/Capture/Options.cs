@@ -128,6 +128,7 @@ internal sealed class Options
             Switch("--list-devices", "List screens, cameras, audio devices and H.264 encoders", (o, on) => o.ListDevices = on, commandLineOnly: true),
             Switch("-v|--verbose", "Detailed logging", (o, on) => o.Verbose = on),
             Switch("-h|--help|-?|/?", "Show this help", (o, on) => o.Help = on, commandLineOnly: true),
+            Switch("--version", "Show the version and the commit it was built from", (o, on) => o.ShowVersion = on, commandLineOnly: true),
         ]),
     ];
 
@@ -224,6 +225,9 @@ internal sealed class Options
 
     public bool Help { get; private set; }
 
+    /// <summary>--version: print the version instead of starting.</summary>
+    public bool ShowVersion { get; private set; }
+
     /// <summary>The configuration file that supplied defaults, if one was found.</summary>
     public string? ConfigFile { get; private set; }
 
@@ -233,8 +237,9 @@ internal sealed class Options
     /// </summary>
     public static Options Load(string[] args)
     {
-        // Asking for help never depends on the configuration file, which might be what needs fixing.
-        bool help = args.Any(argument => ByName.TryGetValue(argument, out var known) && known.Option.Names.Contains("--help"));
+        // Asking for help or the version never depends on the configuration file, which might be what needs fixing.
+        bool help = args.Any(argument => ByName.TryGetValue(argument, out var known)
+            && (known.Option.Names.Contains("--help") || known.Option.Names.Contains("--version")));
         string? configFile = help ? null : FindConfigFile(args);
         var options = new Options { ConfigFile = configFile };
 
@@ -647,7 +652,7 @@ internal sealed class Options
 
     private void Validate()
     {
-        if (Help || ListDevices)
+        if (Help || ShowVersion || ListDevices)
         {
             return;
         }

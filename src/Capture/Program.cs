@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Runtime.InteropServices;
 using Capture.Audio;
 using Capture.Interop;
@@ -26,10 +25,6 @@ internal static class Program
         }
     }
 
-    /// <summary>"1.0.0+5f1c2a9": the version, and the commit it was built from when the build knew it.</summary>
-    private static string Version =>
-        typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
-
     private static int Launch(string[] args)
     {
         // Must happen before anything asks Windows for monitor sizes.
@@ -50,6 +45,12 @@ internal static class Program
         if (options.Help)
         {
             Console.WriteLine(Options.Usage);
+            return 0;
+        }
+
+        if (options.ShowVersion)
+        {
+            Console.WriteLine($"capture {AppVersion.Text}");
             return 0;
         }
 
@@ -74,7 +75,7 @@ internal static class Program
 
         if (!options.ListDevices)
         {
-            Log.Info($"capture {Version}, process {Environment.ProcessId}");
+            Log.Info($"capture {AppVersion.Text}, process {Environment.ProcessId}");
         }
 
         if (options.ConfigFile is not null && !options.ListDevices)
