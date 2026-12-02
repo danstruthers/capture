@@ -17,8 +17,10 @@ namespace Capture.Video;
 /// <para>
 /// The camera is only open while the pipeline wants pictures (<see cref="SetActive"/>), so its
 /// light is off and other programs can use it the rest of the time. If it cannot be read (it was
-/// unplugged, another program has it), <see cref="Capture"/> says so, the reader thread tries to
-/// open it again every two seconds, and the pictures continue when it can.
+/// unplugged, another program has it, it stopped delivering), <see cref="Capture"/> says so, the
+/// reader thread tries to open it again every two seconds, and the pictures continue when it can.
+/// A camera that stops delivering without saying so is noticed by <see cref="Capture"/> after
+/// <see cref="StallTimeout"/>, which aborts the read the reader thread is stuck in.
 /// </para>
 /// </summary>
 internal sealed unsafe class CameraCapturer : IFrameSource
@@ -28,11 +30,21 @@ internal sealed unsafe class CameraCapturer : IFrameSource
 
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(2);
 
+    /// <summary>How long an open camera may go without a picture (counting from when it was opened) before it is opened again.</summary>
+    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(5);
+
     private readonly object _frameLock = new();
+    private readonly object _readerLock = new();
     private readonly ManualResetEventSlim _wake = new(false);
     private readonly Thread _thread;
     private readonly IntPtr _pixels;
     private readonly IntPtr _latest;
+
+    // The open reader, so that another thread can abort a read that does not return. Guarded by _readerLock.
+    private CameraReader? _reader;
+
+    // When the open camera last gave a picture, or was opened (Environment.TickCount64); 0 while closed.
+    private long _lastSign;
 
     private bool _fresh;
     private bool _hasPicture;
@@ -129,6 +141,16 @@ internal sealed unsafe class CameraCapturer : IFrameSource
 
     public bool Capture(out string? problem)
     {
+        long lastSign = Volatile.Read(ref _lastSign);
+        if (lastSign != 0 && Environment.TickCount64 - lastSign > StallTimeout.TotalMilliseconds)
+        {
+            // Open, but silent: the reader thread is stuck in a read that will not return.
+            Volatile.Write(ref _lastSign, 0);
+            Log.Warn($"{Name} has given no picture for {StallTimeout.TotalSeconds:0} s; opening it again.");
+            SetProblem("the camera stopped delivering pictures");
+            Abort();
+        }
+
         lock (_frameLock)
         {
             problem = _problem;
@@ -180,8 +202,16 @@ internal sealed unsafe class CameraCapturer : IFrameSource
         _stopping = true;
         _wake.Set();
 
-        // A read returns within a frame; a camera that hangs keeps its buffers rather than have them freed under it.
-        if (_thread.Join(TimeSpan.FromSeconds(3)))
+        // A read returns within a frame. One that does not is aborted; a camera that hangs even so
+        // keeps its buffers rather than have them freed under it.
+        bool stopped = _thread.Join(TimeSpan.FromSeconds(1));
+        if (!stopped)
+        {
+            Abort();
+            stopped = _thread.Join(TimeSpan.FromSeconds(2));
+        }
+
+        if (stopped)
         {
             NativeMemory.Free((void*)_pixels);
             NativeMemory.Free((void*)_latest);
@@ -193,9 +223,17 @@ internal sealed unsafe class CameraCapturer : IFrameSource
         }
     }
 
+    /// <summary>Makes a read the reader thread is blocked in return (with an error), by shutting the camera's source down.</summary>
+    private void Abort()
+    {
+        lock (_readerLock)
+        {
+            _reader?.Abort();
+        }
+    }
+
     private void ReadLoop()
     {
-        CameraReader? reader = null;
         long retryAt = 0;
         try
         {
@@ -203,11 +241,10 @@ internal sealed unsafe class CameraCapturer : IFrameSource
             {
                 if (!_active)
                 {
-                    if (reader is not null)
+                    if (_reader is not null)
                     {
-                        reader.Dispose();
-                        reader = null;
-                        Log.Debug($"{Name} is closed: nothing needs its pictures.");
+                        CloseReader();
+                        Log.Info($"{Name} is closed: nothing needs its pictures.");
                     }
 
                     // Whatever went wrong while it was wanted is no longer true of it, and its last
@@ -220,7 +257,7 @@ internal sealed unsafe class CameraCapturer : IFrameSource
                     continue;
                 }
 
-                if (reader is null)
+                if (_reader is not { } reader)
                 {
                     long now = Environment.TickCount64;
                     if (now < retryAt)
@@ -233,13 +270,18 @@ internal sealed unsafe class CameraCapturer : IFrameSource
                     try
                     {
                         reader = CameraReader.Open(Device);
+                        lock (_readerLock)
+                        {
+                            _reader = reader;
+                        }
+
                         reader.Start(Mode, Width, Height);
-                        Log.Debug($"{Name} is open: {Mode}.");
+                        Volatile.Write(ref _lastSign, Environment.TickCount64);
+                        Log.Info($"{Name} is open: {Mode}.");
                     }
                     catch (Exception ex)
                     {
-                        reader?.Dispose();
-                        reader = null;
+                        CloseReader();
                         SetProblem($"the camera cannot be opened: {ex.Message}");
                         retryAt = Environment.TickCount64 + (long)RetryInterval.TotalMilliseconds;
                         continue;
@@ -255,8 +297,7 @@ internal sealed unsafe class CameraCapturer : IFrameSource
                 }
                 catch (Exception ex)
                 {
-                    reader.Dispose();
-                    reader = null;
+                    CloseReader();
                     SetProblem($"the camera stopped delivering pictures: {ex.Message}");
                     retryAt = Environment.TickCount64 + (long)RetryInterval.TotalMilliseconds;
                 }
@@ -269,7 +310,18 @@ internal sealed unsafe class CameraCapturer : IFrameSource
         }
         finally
         {
-            reader?.Dispose();
+            CloseReader();
+        }
+    }
+
+    /// <summary>Closes the open reader, if any. Only the reader thread calls this.</summary>
+    private void CloseReader()
+    {
+        Volatile.Write(ref _lastSign, 0);
+        lock (_readerLock)
+        {
+            _reader?.Dispose();
+            _reader = null;
         }
     }
 
@@ -304,7 +356,14 @@ internal sealed unsafe class CameraCapturer : IFrameSource
         bool twoD = buffer is IMF2DBuffer;
         if (twoD)
         {
-            Mf.Check(((IMF2DBuffer)buffer).Lock2D(out scan0, out pitch), "IMF2DBuffer.Lock2D");
+            var buffer2D = (IMF2DBuffer)buffer;
+            Mf.Check(buffer2D.GetContiguousLength(out int length), "IMF2DBuffer.GetContiguousLength");
+            if (length < rowBytes * Height)
+            {
+                throw new InvalidOperationException($"The camera delivered a picture of {length} bytes where {rowBytes * Height} were expected.");
+            }
+
+            Mf.Check(buffer2D.Lock2D(out scan0, out pitch), "IMF2DBuffer.Lock2D");
         }
         else
         {
@@ -322,6 +381,13 @@ internal sealed unsafe class CameraCapturer : IFrameSource
 
         try
         {
+            // Rows narrower than the picture would mean reading past each one.
+            if (Math.Abs(pitch) < rowBytes)
+            {
+                throw new InvalidOperationException($"The camera delivered rows of {Math.Abs(pitch)} bytes where {rowBytes} were expected.");
+            }
+
+            Volatile.Write(ref _lastSign, Environment.TickCount64);
             lock (_frameLock)
             {
                 for (int y = 0; y < Height; y++)
@@ -353,6 +419,8 @@ internal sealed unsafe class CameraCapturer : IFrameSource
         private readonly IMFMediaSource _source;
         private readonly IMFSourceReader _reader;
         private int _defaultStride;
+        private int _width;
+        private int _height;
 
         private CameraReader(IMFMediaSource source, IMFSourceReader reader)
         {
@@ -460,9 +528,27 @@ internal sealed unsafe class CameraCapturer : IFrameSource
                 Mf.Release(rgb);
             }
 
+            _width = width;
+            _height = height;
+            ReadFormat();
+        }
+
+        /// <summary>
+        /// Reads the format the reader delivers, which must be RGB32 at the size asked for: Store
+        /// copies pictures of that size. Also learns its row stride.
+        /// </summary>
+        private void ReadFormat()
+        {
             Mf.Check(_reader.GetCurrentMediaType(FirstVideoStream, out IMFMediaType current), "Reading the camera's picture format");
             try
             {
+                Mf.Check(current.GetGUID(MFAttributesClsid.MF_MT_SUBTYPE, out Guid subtype), "Reading the camera's picture type");
+                Mf.Check(MFExtern.MFGetAttributeSize(current, MFAttributesClsid.MF_MT_FRAME_SIZE, out int width, out int height), "Reading the camera's picture size");
+                if (subtype != MFMediaType.RGB32 || width != _width || height != _height)
+                {
+                    throw new InvalidOperationException($"the camera's pictures changed to {width}x{height}");
+                }
+
                 _defaultStride = Mf.Failed(current.GetUINT32(MFAttributesClsid.MF_MT_DEFAULT_STRIDE, out int stride)) ? width * 4 : stride;
             }
             finally
@@ -480,6 +566,14 @@ internal sealed unsafe class CameraCapturer : IFrameSource
                 if ((flags & (MF_SOURCE_READER_FLAG.Error | MF_SOURCE_READER_FLAG.EndOfStream)) != 0)
                 {
                     throw new InvalidOperationException("the camera ended its stream");
+                }
+
+                if ((flags & (MF_SOURCE_READER_FLAG.NativeMediaTypeChanged | MF_SOURCE_READER_FLAG.CurrentMediaTypeChanged)) != 0)
+                {
+                    // The reader converts whatever the camera now sends; what matters is that its
+                    // pictures still have the size and layout Store expects. If not, this throws,
+                    // and the camera is opened again in its mode.
+                    ReadFormat();
                 }
 
                 if (sample is null)
@@ -504,6 +598,9 @@ internal sealed unsafe class CameraCapturer : IFrameSource
                 Mf.Release(sample);
             }
         }
+
+        /// <summary>Shuts the camera's source down, from another thread: a read blocked in it returns with an error.</summary>
+        public void Abort() => _source.Shutdown();
 
         public void Dispose()
         {
