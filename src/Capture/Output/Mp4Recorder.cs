@@ -39,6 +39,8 @@ internal sealed class Mp4Recorder : IDisposable
     private readonly RecordingNames _names;
     private readonly long? _segmentLength;
     private readonly bool _hasAudio;
+    private readonly RecordingFileFactory _createFile;
+    private readonly Func<string, bool> _exists;
     private readonly List<Task> _finalizing = [];
 
     private IReadOnlyList<RecordingSource> _sources = [];
@@ -50,11 +52,22 @@ internal sealed class Mp4Recorder : IDisposable
 
     /// <param name="directory">The folder recordings go to; it is created when the first file is.</param>
     /// <param name="outputPath">File to record to (relative to <paramref name="directory"/> unless it is a full path), or null for capture-&lt;date&gt;-&lt;time&gt;.mp4.</param>
-    public Mp4Recorder(string directory, string? outputPath, TimeSpan? segmentLength, bool overwrite, bool hasAudio)
+    /// <param name="createFile">Creates each file: <see cref="Mp4FileWriter.Create"/>, unless a test puts a stand-in here.</param>
+    /// <param name="exists">Whether a file of that name exists already: <see cref="File.Exists"/>, unless a test says otherwise.</param>
+    public Mp4Recorder(
+        string directory,
+        string? outputPath,
+        TimeSpan? segmentLength,
+        bool overwrite,
+        bool hasAudio,
+        RecordingFileFactory? createFile = null,
+        Func<string, bool>? exists = null)
     {
         _names = new RecordingNames(directory, outputPath, segmentLength is not null, overwrite);
         _segmentLength = segmentLength?.Ticks;
         _hasAudio = hasAudio;
+        _createFile = createFile ?? Mp4FileWriter.Create;
+        _exists = exists ?? File.Exists;
     }
 
     /// <summary>The folder the recording files are written to.</summary>
@@ -328,7 +341,7 @@ internal sealed class Mp4Recorder : IDisposable
     /// </summary>
     private string NextRecordingPathLocked()
     {
-        string path = _names.ForRecording(_recordingCount + 1, [.. _sources.Select(source => source.Id)], DateTime.Now, File.Exists);
+        string path = _names.ForRecording(_recordingCount + 1, [.. _sources.Select(source => source.Id)], DateTime.Now, _exists);
         _recordingCount++;
         return path;
     }
@@ -372,7 +385,7 @@ internal sealed class Mp4Recorder : IDisposable
 
         string path = _names.ForFile(track.StreamPath, ++track.FileCount);
         track.SegmentKeyFrameRequested = false;
-        Mp4FileWriter file = Mp4FileWriter.Create(path, track.Source.VideoConfig(), keyFrame.SequenceHeader!, _hasAudio);
+        IRecordingFile file = _createFile(path, track.Source.VideoConfig(), keyFrame.SequenceHeader!, _hasAudio);
         track.Segment = new Segment(file, keyFrame.Timestamp, keyFrame.SequenceHeader!);
         Log.Info($"Recording to {path}");
     }
@@ -427,7 +440,7 @@ internal sealed class Mp4Recorder : IDisposable
         }
     }
 
-    private void FinishLaterLocked(Mp4FileWriter file)
+    private void FinishLaterLocked(IRecordingFile file)
     {
         _finalizing.RemoveAll(task => task.IsCompleted);
         _finalizing.Add(Task.Run(file.Finish));
@@ -464,9 +477,9 @@ internal sealed class Mp4Recorder : IDisposable
     }
 
     /// <summary>A file being written for a track, and how its timeline relates to the session clock.</summary>
-    private sealed class Segment(Mp4FileWriter file, long origin, byte[] sequenceHeader)
+    private sealed class Segment(IRecordingFile file, long origin, byte[] sequenceHeader)
     {
-        public Mp4FileWriter File { get; } = file;
+        public IRecordingFile File { get; } = file;
 
         /// <summary>The SPS/PPS the file's video was set up with.</summary>
         public byte[] SequenceHeader { get; } = sequenceHeader;

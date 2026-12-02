@@ -1,0 +1,45 @@
+using Capture.Video;
+
+namespace Capture.Output;
+
+/// <summary>
+/// One file of a recording, as <see cref="Mp4Recorder"/> sees it: an MP4 file
+/// (<see cref="Mp4FileWriter"/>), or a stand-in that a test can inspect. Times are on the file's
+/// own timeline, which starts at zero. The recorder serializes every call, and calls
+/// <see cref="Finish"/> once, after the last write.
+/// </summary>
+internal interface IRecordingFile
+{
+    string Path { get; }
+
+    /// <summary>Length of the video written so far.</summary>
+    long Duration { get; }
+
+    /// <summary>Where the audio written so far ends.</summary>
+    long AudioEnd { get; }
+
+    void WriteVideo(ReadOnlySpan<byte> data, long time, long duration, bool isKeyFrame);
+
+    /// <summary>
+    /// Adds 8 kHz PCM to the audio track. The track is one continuous run of samples: the first
+    /// block placed in it sets where it starts (<paramref name="time"/>), and every later one
+    /// follows straight on from the one before, whatever its own time.
+    /// </summary>
+    void WriteAudio(long time, ReadOnlySpan<byte> pcm);
+
+    /// <summary>
+    /// Fills the audio track with silence up to <paramref name="time"/>, so that what is written
+    /// next lines up with the video from there; an empty track is filled from the start of the
+    /// file. Returns false, writing nothing, if the track already reaches past that time.
+    /// </summary>
+    bool PadAudioTo(long time);
+
+    /// <summary>Makes the file complete and closes it. Logs a failure rather than throwing: it runs in the background.</summary>
+    void Finish();
+}
+
+/// <summary>
+/// Creates a recording file, replacing any file of that name, and its folder if needed. The video
+/// is described by the encoder's configuration and the SPS/PPS of its first key frame.
+/// </summary>
+internal delegate IRecordingFile RecordingFileFactory(string path, H264EncoderConfig video, byte[] sequenceHeader, bool withAudio);

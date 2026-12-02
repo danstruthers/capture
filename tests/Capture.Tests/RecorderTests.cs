@@ -1,0 +1,284 @@
+using Capture.Audio;
+using Capture.Output;
+using Capture.Video;
+
+namespace Capture.Tests;
+
+/// <summary>
+/// The recorder's bookkeeping, with stand-in files (<see cref="FakeRecordingFiles"/>) and frames
+/// at exact times: which file each frame goes to, where it lands on that file's timeline, and what
+/// happens at a pause, a new part, a new segment and a failure. RecordingRoundTripTests checks
+/// that real files play back.
+/// </summary>
+public sealed class RecorderTests
+{
+    private static readonly long FrameDuration = Ms(100);
+    private static readonly byte[] FirstSequenceHeader = [0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 1];
+    private static readonly byte[] OtherSequenceHeader = [0, 0, 0, 1, 0x67, 2, 0, 0, 0, 1, 0x68, 2];
+
+    [Fact]
+    public void Nothing_is_written_until_the_first_key_frame()
+    {
+        var files = new FakeRecordingFiles();
+        using Mp4Recorder recorder = files.NewRecorder();
+        Stream screen = Attach(recorder, "screen1")[0];
+
+        recorder.Start();
+        Assert.Equal(1, screen.KeyFramesRequested);
+
+        screen.Frame(Ms(0));
+        screen.Frame(Ms(100));
+        Assert.Empty(files.Created);
+
+        screen.Frame(Ms(200), key: true);
+        screen.Frame(Ms(300));
+
+        FakeRecordingFile file = files.Single();
+        Assert.Equal(Path.Combine(FakeRecordingFiles.Folder, "take.mp4"), file.Path);
+        Assert.Equal([(0, FrameDuration, true), (Ms(100), FrameDuration, false)], file.Video);
+    }
+
+    [Fact]
+    public void A_new_encoder_configuration_continues_in_the_next_part()
+    {
+        var files = new FakeRecordingFiles();
+        Mp4Recorder recorder = files.NewRecorder();
+        Stream screen = Attach(recorder, "screen1")[0];
+        recorder.Start();
+
+        screen.Frames(from: 0, count: 5);
+        screen.Frame(Ms(500), key: true, sequenceHeader: OtherSequenceHeader);
+        screen.Frame(Ms(600));
+        recorder.Dispose();
+
+        Assert.Equal(["take.mp4", "take-part2.mp4"], files.Created.Select(file => Path.GetFileName(file.Path)));
+        Assert.Equal(5, files.Named("take.mp4").Video.Count);
+
+        // The new part has a timeline of its own, beginning with the key frame.
+        FakeRecordingFile part2 = files.Named("take-part2.mp4");
+        Assert.Equal(OtherSequenceHeader, part2.SequenceHeader);
+        Assert.Equal([(0, FrameDuration, true), (Ms(100), FrameDuration, false)], part2.Video);
+        Assert.All(files.Created, file => Assert.Equal(1, file.TimesFinished));
+    }
+
+    [Fact]
+    public void A_segment_asks_for_a_key_frame_in_time_and_the_next_file_begins_with_it()
+    {
+        var files = new FakeRecordingFiles();
+        Mp4Recorder recorder = files.NewRecorder(segmentLength: TimeSpan.FromSeconds(1));
+        Stream screen = Attach(recorder, "screen1")[0];
+        recorder.Start();
+
+        screen.Frames(from: 0, count: 9);
+        Assert.Equal(1, screen.KeyFramesRequested);
+
+        screen.Frame(Ms(900)); // ends at the segment length: the next frame should be a key frame
+        Assert.Equal(2, screen.KeyFramesRequested);
+
+        screen.Frame(Ms(1000), key: true);
+        recorder.Dispose();
+
+        Assert.Equal(["take-001.mp4", "take-002.mp4"], files.Created.Select(file => Path.GetFileName(file.Path)));
+        Assert.Equal(10, files.Named("take-001.mp4").Video.Count);
+        Assert.Equal([(0, FrameDuration, true)], files.Named("take-002.mp4").Video);
+    }
+
+    [Fact]
+    public void A_write_error_stops_the_recording_and_finishes_the_file()
+    {
+        var files = new FakeRecordingFiles();
+        Mp4Recorder recorder = files.NewRecorder();
+        Stream screen = Attach(recorder, "screen1")[0];
+        recorder.Start();
+        int changes = 0;
+        recorder.StateChanged += () => changes++;
+
+        screen.Frames(from: 0, count: 3);
+        files.Single().FailWrites = true;
+        screen.Frame(Ms(300));
+
+        Assert.Equal(RecordingState.Stopped, recorder.State);
+        Assert.Equal(1, changes);
+
+        // Later frames go nowhere, and a new start makes a new recording.
+        screen.Frame(Ms(400), key: true);
+        Assert.Single(files.Created);
+        recorder.Start();
+        screen.Frame(Ms(500), key: true);
+        recorder.Dispose();
+
+        Assert.Equal(["take.mp4", "take-2.mp4"], files.Created.Select(file => Path.GetFileName(file.Path)));
+        Assert.Equal(3, files.Named("take.mp4").Video.Count);
+        Assert.All(files.Created, file => Assert.Equal(1, file.TimesFinished));
+    }
+
+    [Fact]
+    public void A_file_that_cannot_be_created_stops_the_recording_and_the_one_before_is_finished_once()
+    {
+        var files = new FakeRecordingFiles { FailCreating = 2 };
+        Mp4Recorder recorder = files.NewRecorder(segmentLength: TimeSpan.FromSeconds(1));
+        Stream screen = Attach(recorder, "screen1")[0];
+        recorder.Start();
+
+        screen.Frames(from: 0, count: 10);
+        screen.Frame(Ms(1000), key: true);
+        Assert.Equal(RecordingState.Stopped, recorder.State);
+        recorder.Dispose();
+
+        FakeRecordingFile first = files.Single();
+        Assert.Equal(10, first.Video.Count);
+        Assert.Equal(1, first.TimesFinished);
+    }
+
+    [Fact]
+    public void Audio_goes_into_every_file_on_the_files_own_timeline()
+    {
+        var files = new FakeRecordingFiles();
+        using Mp4Recorder recorder = files.NewRecorder();
+        Stream[] screens = Attach(recorder, "screen1", "screen2");
+        recorder.Start();
+
+        // Audio captured before a file's first video frame is not part of it.
+        Audio(recorder, from: 0, to: Ms(40));
+        screens[0].Frame(Ms(50), key: true);
+        screens[1].Frame(Ms(90), key: true);
+        Audio(recorder, from: Ms(60), to: Ms(100));
+
+        Assert.Equal([(Ms(10), PcmFormat.SamplesPerFrame), (Ms(30), PcmFormat.SamplesPerFrame), (Ms(50), PcmFormat.SamplesPerFrame)], files.Named("take-screen1.mp4").Audio);
+        Assert.Equal([(Ms(10), PcmFormat.SamplesPerFrame)], files.Named("take-screen2.mp4").Audio);
+    }
+
+    [Fact]
+    public void A_pause_is_cut_out_of_the_video_and_the_audio_and_both_resume_in_step()
+    {
+        var files = new FakeRecordingFiles();
+        using Mp4Recorder recorder = files.NewRecorder();
+        Stream screen = Attach(recorder, "screen1")[0];
+        recorder.Start();
+
+        screen.Frames(from: 0, count: 10);         // one second of video
+        Audio(recorder, from: 0, to: Ms(900));
+        recorder.Pause();
+
+        // Audio arrives a little after the video it belongs with: what was captured before the
+        // pause is still written, what was captured during it is not.
+        Audio(recorder, from: Ms(920), to: Ms(1980));
+        screen.Frames(from: 10, count: 20);         // during the pause
+        recorder.Resume();
+        Audio(recorder, from: Ms(3000), to: Ms(3080)); // before the video resumes
+        screen.Frame(Ms(3000));                     // writing resumes at a key frame
+        screen.Frame(Ms(3100), key: true);
+        Audio(recorder, from: Ms(3100), to: Ms(3180));
+
+        FakeRecordingFile file = files.Single();
+        Assert.Equal(11, file.Video.Count);
+        Assert.Equal((Ms(1000), FrameDuration, true), file.Video[^1]);
+
+        // One second of audio before the pause, then audio from the resume point on.
+        Assert.Equal(55, file.Audio.Count);
+        Assert.Equal(Ms(980), file.Audio[49].Time);
+        Assert.Equal(Ms(1000), file.Audio[50].Time);
+        Assert.Equal(Ms(1100), file.AudioEnd);
+    }
+
+    [Fact]
+    public void Stopping_a_paused_recording_finishes_its_files()
+    {
+        var files = new FakeRecordingFiles();
+        Mp4Recorder recorder = files.NewRecorder();
+        Stream screen = Attach(recorder, "screen1")[0];
+        recorder.Start();
+        screen.Frames(from: 0, count: 3);
+        recorder.Pause();
+
+        recorder.Stop();
+        Assert.Equal(RecordingState.Stopped, recorder.State);
+        recorder.Dispose();
+
+        Assert.Equal(1, files.Single().TimesFinished);
+    }
+
+    [Fact]
+    public void The_status_names_each_streams_file_and_counts_time_and_bytes()
+    {
+        var files = new FakeRecordingFiles();
+        using Mp4Recorder recorder = files.NewRecorder();
+        Stream[] screens = Attach(recorder, "screen1", "screen2");
+        recorder.Start();
+
+        // The names are known before the first key frame arrives.
+        Assert.Equal(["take-screen1.mp4", "take-screen2.mp4"], recorder.GetStatus().Files.Select(Path.GetFileName));
+
+        screens[0].Frames(from: 0, count: 5);
+        screens[1].Frames(from: 0, count: 3);
+
+        RecordingStatus status = recorder.GetStatus();
+        Assert.Equal(RecordingState.Recording, status.State);
+        Assert.Equal(Ms(500), status.Duration);
+        Assert.Equal(8 * Stream.FrameSize, status.Bytes);
+    }
+
+    [Fact]
+    public void Every_change_of_state_is_announced()
+    {
+        var files = new FakeRecordingFiles();
+        using Mp4Recorder recorder = files.NewRecorder();
+        Attach(recorder, "screen1");
+        var states = new List<RecordingState>();
+        recorder.StateChanged += () => states.Add(recorder.State);
+
+        recorder.Start();
+        recorder.Pause();
+        recorder.Resume();
+        recorder.Stop();
+
+        Assert.Equal([RecordingState.Recording, RecordingState.Paused, RecordingState.Recording, RecordingState.Stopped], states);
+    }
+
+    private static long Ms(long milliseconds) => milliseconds * MediaClock.TicksPerSecond / 1000;
+
+    private static Stream[] Attach(Mp4Recorder recorder, params string[] ids)
+    {
+        Stream[] streams = [.. ids.Select(id => new Stream(id, recorder))];
+        recorder.SetSources([.. streams.Select(stream => stream.Source)]);
+        return streams;
+    }
+
+    /// <summary>20 ms audio frames captured at <paramref name="from"/> up to and including <paramref name="to"/>.</summary>
+    private static void Audio(Mp4Recorder recorder, long from, long to)
+    {
+        for (long time = from; time <= to; time += PcmFormat.FrameDuration)
+        {
+            recorder.WriteAudio(new AudioFrame { Samples = new short[PcmFormat.SamplesPerFrame], Timestamp = time });
+        }
+    }
+
+    /// <summary>A video stream feeding the recorder at 10 fps.</summary>
+    private sealed class Stream(string id, Mp4Recorder recorder)
+    {
+        public const int FrameSize = 1000;
+
+        public int KeyFramesRequested { get; private set; }
+
+        public RecordingSource Source => new(id, () => TestFrames.Config, () => KeyFramesRequested++);
+
+        public void Frame(long time, bool key = false, byte[]? sequenceHeader = null) =>
+            recorder.WriteVideo(id, new EncodedVideoFrame
+            {
+                Data = new byte[FrameSize],
+                Timestamp = time,
+                Duration = FrameDuration,
+                IsKeyFrame = key,
+                SequenceHeader = key ? sequenceHeader ?? FirstSequenceHeader : null,
+            });
+
+        /// <summary>Frames <paramref name="from"/> to <paramref name="from"/> + <paramref name="count"/> - 1, the first of them a key frame.</summary>
+        public void Frames(int from, int count)
+        {
+            for (int i = from; i < from + count; i++)
+            {
+                Frame(i * FrameDuration, key: i == from);
+            }
+        }
+    }
+}

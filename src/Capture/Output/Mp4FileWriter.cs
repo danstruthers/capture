@@ -18,7 +18,7 @@ namespace Capture.Output;
 /// serializes the writes, and calls <see cref="Finish"/> once, after the last one.
 /// </para>
 /// </summary>
-internal sealed class Mp4FileWriter
+internal sealed class Mp4FileWriter : IRecordingFile
 {
     private const int AacSampleRate = 48000;
     private const int AacBytesPerSecond = 12000; // 96 kbit/s, the lowest rate the Microsoft AAC encoder offers
@@ -46,16 +46,13 @@ internal sealed class Mp4FileWriter
 
     public string Path { get; }
 
-    /// <summary>Length of the video written so far.</summary>
+    /// <inheritdoc/>
     public long Duration { get; private set; }
 
-    /// <summary>Where the audio written so far ends.</summary>
+    /// <inheritdoc/>
     public long AudioEnd => (_audioOrigin ?? 0) + _audioSamplesWritten * MediaClock.TicksPerSecond / AacSampleRate;
 
-    /// <summary>
-    /// Creates the file, replacing any file of that name, and its folder if needed. The video
-    /// stream is described by the encoder's configuration and the SPS/PPS of the first key frame.
-    /// </summary>
+    /// <summary>Creates the file; see <see cref="RecordingFileFactory"/>.</summary>
     public static Mp4FileWriter Create(string path, H264EncoderConfig video, byte[] sequenceHeader, bool withAudio)
     {
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
@@ -113,22 +110,14 @@ internal sealed class Mp4FileWriter
         Duration = time + duration;
     }
 
-    /// <summary>
-    /// Adds 8 kHz PCM to the audio track. The track is one continuous run of samples: the first
-    /// block placed in it sets where it starts (<paramref name="time"/>), and every later one
-    /// follows straight on from the one before, whatever its own time.
-    /// </summary>
+    /// <inheritdoc/>
     public void WriteAudio(long time, ReadOnlySpan<byte> pcm)
     {
         _audioOrigin ??= time;
         _upsampler!.Process(pcm, _writeAudioBlock);
     }
 
-    /// <summary>
-    /// Fills the audio track with silence up to <paramref name="time"/>, so that what is written
-    /// next lines up with the video from there; an empty track is filled from the start of the
-    /// file. Returns false, writing nothing, if the track already reaches past that time.
-    /// </summary>
+    /// <inheritdoc/>
     public bool PadAudioTo(long time)
     {
         _audioOrigin ??= 0;

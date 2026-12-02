@@ -1,0 +1,106 @@
+using System.Runtime.InteropServices;
+using Capture.Video;
+
+namespace Capture.Tests;
+
+/// <summary>
+/// A frame source with no screen or camera behind it: a grey picture whose first pixel counts the
+/// captures, so every frame differs. A test decides whether it has a picture and whether it can be
+/// captured right now, and can see how the pipeline drives it.
+/// </summary>
+internal sealed unsafe class FakeFrameSource : IFrameSource
+{
+    private readonly object _lock = new();
+    private readonly List<bool> _activeChanges = [];
+    private byte* _pixels;
+    private int _captures;
+    private volatile bool _available = true;
+    private volatile bool _hasPicture = true;
+
+    public FakeFrameSource(string id = "screen1", int width = TestFrames.Width, int height = TestFrames.Height)
+    {
+        Id = id;
+        Width = width;
+        Height = height;
+        _pixels = (byte*)NativeMemory.Alloc((nuint)SizeInBytes);
+        new Span<byte>(_pixels, SizeInBytes).Fill(0x80);
+    }
+
+    public string Id { get; }
+
+    public string Name => $"Fake {Id}";
+
+    public int Width { get; }
+
+    public int Height { get; }
+
+    public IntPtr Pixels => (IntPtr)_pixels;
+
+    public int SizeInBytes => Width * Height * 4;
+
+    public string Method => "fake";
+
+    public bool HasPicture
+    {
+        get => _hasPicture;
+        set => _hasPicture = value;
+    }
+
+    /// <summary>When false, <see cref="Capture"/> fails with "unavailable", as on the lock screen.</summary>
+    public bool Available
+    {
+        get => _available;
+        set => _available = value;
+    }
+
+    public int Captures => Volatile.Read(ref _captures);
+
+    /// <summary>Every <see cref="SetActive"/> call, in order.</summary>
+    public IReadOnlyList<bool> ActiveChanges
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _activeChanges];
+            }
+        }
+    }
+
+    public bool IsDisposed { get; private set; }
+
+    public bool Capture(out string? problem)
+    {
+        int count = Interlocked.Increment(ref _captures);
+        if (!_available)
+        {
+            problem = "unavailable";
+            return false;
+        }
+
+        *(int*)_pixels = count;
+        problem = null;
+        return true;
+    }
+
+    public void SetActive(bool active)
+    {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        lock (_lock)
+        {
+            _activeChanges.Add(active);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        IsDisposed = true;
+        NativeMemory.Free(_pixels);
+        _pixels = null;
+    }
+}

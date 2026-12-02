@@ -4,7 +4,8 @@ using Capture.Video;
 namespace Capture.Tests;
 
 /// <summary>
-/// A video pipeline capturing the primary screen, scaled down: how it replaces its H.264 encoder
+/// A video pipeline reading a stand-in frame source (<see cref="FakeFrameSource"/>) with the real
+/// converter and encoders: how it follows demand and its source, how it replaces its H.264 encoder
 /// while running, and that the video goes on from a key frame each time.
 /// </summary>
 [Collection(MediaFoundationCollection.Name)]
@@ -12,11 +13,12 @@ public sealed class VideoPipelineTests
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
 
-    [FactNeeding(Needs.Screen)]
+    [Fact]
     public void A_hardware_encoder_that_fails_is_replaced_by_the_software_encoder()
     {
         using var frames = new BlockingCollection<EncodedVideoFrame>();
         using VideoPipeline pipeline = StartPipeline(
+            new FakeFrameSource(),
             frames,
             EncoderPreference.Auto,
             (config, _) => new H264Encoder(new AsyncTransformSimulator { ProducesOutput = false }, activate: null, "simulated hardware encoder", isHardware: true, config));
@@ -30,11 +32,11 @@ public sealed class VideoPipelineTests
         Assert.True(first!.IsKeyFrame, "the video after the switch has to begin with a key frame");
     }
 
-    [FactNeeding(Needs.Screen)]
+    [Fact]
     public void A_new_frame_rate_gets_a_new_encoder_whose_video_begins_with_a_key_frame()
     {
         using var frames = new BlockingCollection<EncodedVideoFrame>();
-        using VideoPipeline pipeline = StartPipeline(frames, EncoderPreference.Software);
+        using VideoPipeline pipeline = StartPipeline(new FakeFrameSource(), frames, EncoderPreference.Software);
         Assert.True(frames.TryTake(out _, Patience), "no video");
 
         pipeline.SetFrameRate(5);
@@ -44,37 +46,144 @@ public sealed class VideoPipelineTests
         // Frames the old encoder still held come out first; the new encoder's are a fifth of a second long.
         long fifth = MediaClock.TicksPerSecond / 5;
         EncodedVideoFrame? frame;
+        int taken = 0;
         do
         {
             Assert.True(frames.TryTake(out frame, Patience), "no video at the new frame rate");
+            Assert.True(++taken < 100, "no frame at the new frame rate among the first 100");
         }
         while (frame!.Duration != fifth);
 
         Assert.True(frame.IsKeyFrame, "the video at the new frame rate has to begin with a key frame");
     }
 
+    [Fact]
+    public void Nothing_is_sent_until_the_source_has_a_picture_and_then_it_begins_with_a_key_frame()
+    {
+        var source = new FakeFrameSource { HasPicture = false };
+        using var frames = new BlockingCollection<EncodedVideoFrame>();
+        using VideoPipeline pipeline = StartPipeline(source, frames, EncoderPreference.Software);
+
+        Assert.True(SpinWait.SpinUntil(() => source.Captures >= 10, Patience), "the source was not read");
+        Assert.False(frames.TryTake(out _, TimeSpan.FromMilliseconds(300)), "video was sent before there was a picture");
+        Assert.Equal(0, pipeline.GetStats().FramesCaptured);
+
+        source.HasPicture = true;
+        Assert.True(frames.TryTake(out EncodedVideoFrame? first, Patience), "no video once there was a picture");
+        Assert.True(first!.IsKeyFrame, "the video has to begin with a key frame");
+    }
+
+    [Fact]
+    public void A_source_that_cannot_be_captured_for_a_while_repeats_its_last_picture()
+    {
+        var source = new FakeFrameSource();
+        using var frames = new BlockingCollection<EncodedVideoFrame>();
+        using VideoPipeline pipeline = StartPipeline(source, frames, EncoderPreference.Software);
+        Assert.True(frames.TryTake(out _, Patience), "no video");
+
+        source.Available = false;
+        int capturesBefore = source.Captures;
+        long encodedBefore = pipeline.GetStats().FramesEncoded;
+
+        Assert.True(
+            SpinWait.SpinUntil(() => source.Captures >= capturesBefore + 10 && pipeline.GetStats().FramesEncoded >= encodedBefore + 10, Patience),
+            "the video stopped while the source could not be captured");
+    }
+
+    [Fact]
+    public void The_source_is_opened_and_closed_with_demand_and_left_alone_while_nobody_wants_it()
+    {
+        var source = new FakeFrameSource();
+        using var frames = new BlockingCollection<EncodedVideoFrame>();
+        using VideoPipeline pipeline = NewPipeline(source, frames, EncoderPreference.Software);
+        pipeline.Start();
+
+        Thread.Sleep(200);
+        Assert.Equal(0, source.Captures);
+        Assert.Empty(source.ActiveChanges);
+
+        pipeline.SetDemand(h264: true, jpeg: false);
+        Assert.True(frames.TryTake(out _, Patience), "no video");
+        Assert.Equal([true], source.ActiveChanges);
+
+        pipeline.SetDemand(h264: false, jpeg: false);
+        Assert.Equal([true, false], source.ActiveChanges);
+
+        // The capture thread may finish the frame it was taking; after that it waits.
+        Thread.Sleep(200);
+        int captures = source.Captures;
+        Thread.Sleep(300);
+        Assert.Equal(captures, source.Captures);
+    }
+
+    [Fact]
+    public void JPEG_viewers_get_pictures_without_any_H264_being_made()
+    {
+        var source = new FakeFrameSource();
+        using var frames = new BlockingCollection<EncodedVideoFrame>();
+        using var pictures = new BlockingCollection<JpegFrame>();
+        using VideoPipeline pipeline = NewPipeline(source, frames, EncoderPreference.Software);
+        pipeline.JpegEncoded += pictures.Add;
+        pipeline.Start();
+        pipeline.SetDemand(h264: false, jpeg: true);
+
+        Assert.True(pictures.TryTake(out JpegFrame? picture, Patience), "no JPEG picture");
+        Assert.Equal([0xFF, 0xD8], picture!.Data[..2]);
+        Assert.Equal(0, pipeline.GetStats().FramesEncoded);
+    }
+
+    [Fact]
+    public void The_pipeline_disposes_its_source_even_when_it_cannot_be_built()
+    {
+        var used = new FakeFrameSource();
+        using (var frames = new BlockingCollection<EncodedVideoFrame>())
+        using (StartPipeline(used, frames, EncoderPreference.Software))
+        {
+        }
+
+        Assert.True(used.IsDisposed);
+
+        var refused = new FakeFrameSource();
+        Assert.Throws<InvalidOperationException>(() => new VideoPipeline(
+            refused,
+            Settings(EncoderPreference.Hardware),
+            new MediaClock(),
+            (_, _) => throw new InvalidOperationException("No hardware encoder")));
+        Assert.True(refused.IsDisposed);
+    }
+
     private static VideoPipeline StartPipeline(
+        FakeFrameSource source,
         BlockingCollection<EncodedVideoFrame> frames,
         EncoderPreference encoder,
         Func<H264EncoderConfig, EncoderPreference, H264Encoder>? createEncoder = null)
     {
-        DisplayInfo screen = Machine.Displays.FirstOrDefault(display => display.IsPrimary) ?? Machine.Displays[0];
-        var settings = new VideoSettings(
-            Fps: 15,
-            BitrateBps: null,
-            GopSeconds: 2,
-            H264Profile.Baseline,
-            encoder,
-            MaxWidth: 640,
-            MaxHeight: 360,
-            DrawCursor: false,
-            CaptureMethod.Gdi,
-            JpegQuality: 70);
-
-        var pipeline = new VideoPipeline(new ScreenCapturer(CaptureArea.ForScreen(screen), settings.DrawCursor, settings.CaptureMethod), settings, new MediaClock(), createEncoder);
-        pipeline.FrameEncoded += frames.Add;
+        VideoPipeline pipeline = NewPipeline(source, frames, encoder, createEncoder);
         pipeline.Start();
         pipeline.SetDemand(h264: true, jpeg: false);
         return pipeline;
     }
+
+    private static VideoPipeline NewPipeline(
+        FakeFrameSource source,
+        BlockingCollection<EncodedVideoFrame> frames,
+        EncoderPreference encoder,
+        Func<H264EncoderConfig, EncoderPreference, H264Encoder>? createEncoder = null)
+    {
+        var pipeline = new VideoPipeline(source, Settings(encoder), new MediaClock(), createEncoder);
+        pipeline.FrameEncoded += frames.Add;
+        return pipeline;
+    }
+
+    private static VideoSettings Settings(EncoderPreference encoder) => new(
+        Fps: 15,
+        BitrateBps: null,
+        GopSeconds: 2,
+        H264Profile.Baseline,
+        encoder,
+        MaxWidth: null,
+        MaxHeight: null,
+        DrawCursor: false,
+        CaptureMethod.Gdi,
+        JpegQuality: 70);
 }
