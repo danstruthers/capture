@@ -25,7 +25,10 @@ internal enum CaptureMethod
 /// </summary>
 internal sealed class ScreenCapturer : IFrameSource
 {
-    private static readonly long RetryInterval = Stopwatch.Frequency; // one second
+    // Desktop duplication that failed is tried again after 1 s, 2 s, 4 s, ... up to 30 s: each try
+    // makes a Direct3D device on the capture thread.
+    private static readonly long FirstRetryInterval = Stopwatch.Frequency;
+    private static readonly long MaxRetryInterval = 30 * Stopwatch.Frequency;
 
     private readonly CaptureArea _area;
     private readonly bool _drawCursor;
@@ -269,8 +272,9 @@ internal sealed class ScreenCapturer : IFrameSource
             return false;
         }
 
-        // Duplication is lost whenever the desktop changes under it; keep trying to get it back.
-        if (output.Duplication is null && (now < output.NextAttempt || !TryDuplicate(output, now, required: false)))
+        // Duplication is lost whenever the desktop changes under it; keep trying to get it back,
+        // unless the screen has changed so that it cannot work (the session sets the streams up again then).
+        if (output.Duplication is null && (output.GiveUp || now < output.NextAttempt || !TryDuplicate(output, now, required: false)))
         {
             return false;
         }
@@ -304,7 +308,7 @@ internal sealed class ScreenCapturer : IFrameSource
         output.Tried = true;
         int number = output.Display.Number;
 
-        output.Duplication = DesktopDuplication.TryCreate(output.Display, out string reason);
+        output.Duplication = DesktopDuplication.TryCreate(output.Display, out string reason, out bool lasting);
         if (output.Duplication is null)
         {
             if (required)
@@ -312,12 +316,17 @@ internal sealed class ScreenCapturer : IFrameSource
                 throw new InvalidOperationException($"Desktop duplication is not available for screen {number}: {reason}.");
             }
 
-            if (first)
+            // Said the first time, and whenever the reason changes, not at every attempt.
+            if (reason != output.LastFailure)
             {
-                Log.Info($"Desktop duplication is not available for screen {number} ({reason}); capturing it with GDI instead.");
+                output.LastFailure = reason;
+                Log.Info(lasting
+                    ? $"Desktop duplication is not available for screen {number} ({reason}); capturing it with GDI until the screens are set up again."
+                    : $"Desktop duplication is not available for screen {number} ({reason}); capturing it with GDI until it is.");
             }
 
-            output.NextAttempt = now + RetryInterval;
+            output.GiveUp = lasting;
+            RetryLater(output, now);
             return false;
         }
 
@@ -326,8 +335,18 @@ internal sealed class ScreenCapturer : IFrameSource
             Log.Info($"Desktop duplication of screen {number} is available again.");
         }
 
+        output.LastFailure = null;
+        output.Failures = 0;
         ReportHdr(output);
         return true;
+    }
+
+    /// <summary>The next attempt: soon after a first failure (the lock screen passes quickly), then less and less often, up to <see cref="MaxRetryInterval"/>.</summary>
+    private static void RetryLater(Output output, long now)
+    {
+        long interval = Math.Min(FirstRetryInterval << Math.Min(output.Failures, 8), MaxRetryInterval);
+        output.Failures++;
+        output.NextAttempt = now + interval;
     }
 
     /// <summary>Says when a screen's HDR mode starts or stops mattering to its capture (HDR is switched in Windows' display settings).</summary>
@@ -363,7 +382,8 @@ internal sealed class ScreenCapturer : IFrameSource
         output.Duplication?.Dispose();
         output.Duplication = null;
         output.HdrProblem = null; // GDI copies show the screen as Windows draws it for SDR
-        output.NextAttempt = now + RetryInterval;
+        output.Failures = 0;      // lost after working: the first attempt to get it back comes soon
+        RetryLater(output, now);
     }
 
     private void DrawCursor()
@@ -426,6 +446,15 @@ internal sealed class ScreenCapturer : IFrameSource
         public volatile string? HdrProblem;
 
         public long NextAttempt { get; set; }
+
+        /// <summary>Failed attempts in a row, for the backoff.</summary>
+        public int Failures { get; set; }
+
+        /// <summary>Why the last attempt failed, so that it is logged only when it changes.</summary>
+        public string? LastFailure { get; set; }
+
+        /// <summary>Set when the screen has changed so that duplication cannot work: GDI covers it until the streams are set up again.</summary>
+        public bool GiveUp { get; set; }
 
         public bool Ready { get; set; }
     }

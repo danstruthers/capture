@@ -68,9 +68,16 @@ internal sealed unsafe class DesktopDuplication : IDisposable
     /// <summary>Whether this process is already duplicating <paramref name="display"/>, so that another duplication of it cannot be made until that one is disposed.</summary>
     public static bool IsHeld(DisplayInfo display) => s_held.ContainsKey(display.DeviceName);
 
-    /// <summary>Starts duplicating <paramref name="display"/>; returns null and a reason when that is not possible.</summary>
-    public static DesktopDuplication? TryCreate(DisplayInfo display, out string reason)
+    /// <summary>
+    /// Starts duplicating <paramref name="display"/>; returns null and a reason when that is not
+    /// possible. <paramref name="lasting"/> says the reason cannot pass while the screen stays as
+    /// it was described (it is rotated, or has moved or changed size): trying again is pointless
+    /// until the screens are looked up again.
+    /// </summary>
+    public static DesktopDuplication? TryCreate(DisplayInfo display, out string reason, out bool lasting)
     {
+        lasting = false;
+
         // Claimed before trying, in one step, so that two streams can never both try the same screen.
         if (!s_held.TryAdd(display.DeviceName, true))
         {
@@ -84,6 +91,11 @@ internal sealed unsafe class DesktopDuplication : IDisposable
             duplication.Initialize();
             reason = string.Empty;
             return duplication;
+        }
+        catch (LastingFailureException ex)
+        {
+            reason = ex.Message;
+            lasting = true;
         }
         catch (Exception ex)
         {
@@ -223,10 +235,13 @@ internal sealed unsafe class DesktopDuplication : IDisposable
         IntPtr output = IntPtr.Zero;
         try
         {
-            if (!FindOutput(_display.DeviceName, out adapter, out output))
+            if (!FindOutput(_display.DeviceName, out adapter, out output, out Direct3D.DXGI_OUTPUT_DESC outputDesc))
             {
                 throw new InvalidOperationException("the monitor is not driven by a DXGI adapter");
             }
+
+            // What the output says about itself rules these out before a device is made for it.
+            CheckShape(outputDesc.Rotation, outputDesc.DesktopCoordinates);
 
             // The device has to live on the adapter that drives the monitor.
             Check(Direct3D.CreateDevice(adapter, out _device, out _context, out int featureLevel), "Direct3D 11 device creation failed");
@@ -248,15 +263,16 @@ internal sealed unsafe class DesktopDuplication : IDisposable
                 Check(Direct3D.DuplicateOutput(output, _device, out _duplication));
             }
 
+            // The mode can change between the check above and here.
             Direct3D.GetDuplicationDesc(_duplication, out Direct3D.DXGI_OUTDUPL_DESC desc);
             if (desc.Rotation is not (Direct3D.DXGI_MODE_ROTATION_IDENTITY or Direct3D.DXGI_MODE_ROTATION_UNSPECIFIED))
             {
-                throw new InvalidOperationException("the monitor is rotated");
+                throw new LastingFailureException("the monitor is rotated");
             }
 
             if (desc.Width != _width || desc.Height != _height)
             {
-                throw new InvalidOperationException($"unexpected surface size {desc.Width}x{desc.Height}");
+                throw new LastingFailureException($"the screen is now {desc.Width}x{desc.Height}, not {_width}x{_height}");
             }
 
             // The converter writes RGBA-ordered textures holding BGRA bytes; a straight copy is BGRA.
@@ -293,13 +309,23 @@ internal sealed unsafe class DesktopDuplication : IDisposable
             throw new InvalidOperationException("the graphics adapter is older than Direct3D 11");
         }
 
-        _converter = new HdrToSdrConverter(_device, _context, _width, _height);
         int hr = Direct3D.DuplicateOutput1(output, _device, [Direct3D.DXGI_FORMAT_R16G16B16A16_FLOAT], out _duplication);
         if (hr >= 0)
         {
             Direct3D.GetDuplicationDesc(_duplication, out Direct3D.DXGI_OUTDUPL_DESC desc);
             if (desc.Format == Direct3D.DXGI_FORMAT_R16G16B16A16_FLOAT)
             {
+                // Only now that the duplication works: the converter's shaders and textures are not cheap.
+                try
+                {
+                    _converter = new HdrToSdrConverter(_device, _context, _width, _height);
+                }
+                catch
+                {
+                    Direct3D.Release(ref _duplication);
+                    throw;
+                }
+
                 RefreshWhiteLevel();
                 return;
             }
@@ -308,9 +334,24 @@ internal sealed unsafe class DesktopDuplication : IDisposable
             hr = Direct3D.DXGI_ERROR_UNSUPPORTED;
         }
 
-        _converter.Dispose();
-        _converter = null;
         throw new InvalidOperationException($"16-bit duplication is not available: {Describe(hr)}");
+    }
+
+    /// <summary>Throws <see cref="LastingFailureException"/> if the output is rotated, or is no longer where and as large as the screen was described.</summary>
+    private void CheckShape(int rotation, NativeMethods.RECT coordinates)
+    {
+        if (rotation is not (Direct3D.DXGI_MODE_ROTATION_IDENTITY or Direct3D.DXGI_MODE_ROTATION_UNSPECIFIED))
+        {
+            throw new LastingFailureException("the monitor is rotated");
+        }
+
+        if (coordinates.Left != _display.Left || coordinates.Top != _display.Top
+            || coordinates.Right - coordinates.Left != _width || coordinates.Bottom - coordinates.Top != _height)
+        {
+            throw new LastingFailureException(
+                $"the screen is now {coordinates.Right - coordinates.Left}x{coordinates.Bottom - coordinates.Top} at ({coordinates.Left},{coordinates.Top}), " +
+                $"not {_width}x{_height} at ({_display.Left},{_display.Top})");
+        }
     }
 
     /// <summary>For an HDR screen, reads the SDR content brightness every couple of seconds; true when it changed.</summary>
@@ -347,10 +388,11 @@ internal sealed unsafe class DesktopDuplication : IDisposable
         Direct3D.CopyResource(_context, _staging, _converter.Picture);
     }
 
-    private static bool FindOutput(string deviceName, out IntPtr adapter, out IntPtr output)
+    private static bool FindOutput(string deviceName, out IntPtr adapter, out IntPtr output, out Direct3D.DXGI_OUTPUT_DESC outputDesc)
     {
         adapter = IntPtr.Zero;
         output = IntPtr.Zero;
+        outputDesc = default;
 
         if (Direct3D.CreateFactory(out IntPtr factory) < 0)
         {
@@ -368,6 +410,7 @@ internal sealed unsafe class DesktopDuplication : IDisposable
                     {
                         adapter = candidateAdapter;
                         output = candidateOutput;
+                        outputDesc = desc;
                         return true;
                     }
 
@@ -422,4 +465,7 @@ internal sealed unsafe class DesktopDuplication : IDisposable
             Direct3D.Unmap(_context, _staging);
         }
     }
+
+    /// <summary>A failure that cannot pass while the screen stays as it was described: trying again is pointless until the screens are looked up again.</summary>
+    private sealed class LastingFailureException(string message) : InvalidOperationException(message);
 }

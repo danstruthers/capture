@@ -32,6 +32,9 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// <summary>How long a list of connected devices is used before it is made again: the state goes out every second.</summary>
     private const long DeviceListMilliseconds = 2000;
 
+    /// <summary>How often the screens are looked at for changes.</summary>
+    private const long ScreenCheckMilliseconds = 1000;
+
     private readonly Options _options;
     private readonly MediaClock _clock = new();
     private readonly VideoSettings _videoSettings;
@@ -61,6 +64,9 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private IReadOnlyList<CameraDevice> _cameras = [];
     private long? _camerasListedAt;
     private bool _started;
+    private long _nextScreenCheck;
+    private bool _screensDifferedOnce;
+    private string? _screenCheckFailure;
     private int _faulted;
     private volatile bool _disposed;
 
@@ -839,6 +845,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             try
             {
                 DropFailedCamera();
+                CheckScreens();
                 CheckRecording();
                 UpdateDemand();
                 BroadcastState();
@@ -848,6 +855,61 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                 Log.Warn($"Bringing capture in line with its use failed: {ex.Message}");
                 Log.Debug(ex.ToString());
             }
+        }
+    }
+
+    /// <summary>
+    /// Looks at the screens about once a second. When they differ from the ones being captured (a
+    /// screen was added, removed, moved, rotated or changed resolution) twice in a row, so that a
+    /// mode change has settled, the streams are set up again for them. Runs on the update thread only.
+    /// </summary>
+    private void CheckScreens()
+    {
+        long now = Environment.TickCount64;
+        if (now < _nextScreenCheck)
+        {
+            return;
+        }
+
+        _nextScreenCheck = now + ScreenCheckMilliseconds;
+        IReadOnlyList<DisplayInfo> displays;
+        try
+        {
+            displays = DisplayInfo.Select(_options.Screens);
+            _screenCheckFailure = null;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            // A screen named in --screens that has gone, or none at all for a moment: keep what there is.
+            if (ex.Message != _screenCheckFailure)
+            {
+                _screenCheckFailure = ex.Message;
+                Log.Warn($"The screens cannot be looked up as configured ({ex.Message}); capturing them as they were.");
+            }
+
+            return;
+        }
+
+        if (displays.SequenceEqual(_displays))
+        {
+            _screensDifferedOnce = false;
+            return;
+        }
+
+        if (!_screensDifferedOnce)
+        {
+            _screensDifferedOnce = true;
+            return;
+        }
+
+        _screensDifferedOnce = false;
+        try
+        {
+            SetLayout(_layout);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"The streams could not be set up again for the changed screens: {ex.Message}");
         }
     }
 

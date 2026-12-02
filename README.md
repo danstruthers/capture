@@ -402,8 +402,9 @@ tests/EndToEnd.ps1      end-to-end smoke test
 - Capture cost is dominated by reading each frame back from the GPU; every stream adds its share,
   and the desktop stream also pays for scaling when it is wider than 4096 pixels. The status line
   shows the time per frame of each stream.
-- Changes to the screens (a screen added or removed, a resolution change) are picked up when the
-  layout is set again (from the viewer, or by restarting), not automatically.
+- Changes to the screens (a screen added or removed, moved, rotated or set to another resolution)
+  are picked up within about two seconds: the streams are set up again, so a recording continues
+  in new files and viewers get a new WebRTC session.
 - Hardware encoders are fed system-memory NV12 frames; there is no Direct3D zero-copy path.
 - Every audio device is reduced to 8 kHz mono and the devices are simply added together, so
   several loud devices at once can clip.
