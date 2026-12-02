@@ -1089,7 +1089,7 @@ function showControlNote(text, kind = 'info') {
 
 function describeRecording(recording) {
   if (recording.state === 'stopped') {
-    return recording.problem ? `Stopped: ${recording.problem}` : 'Not recording';
+    return recording.problem ? `Stopped: ${recording.problem}` : `Not recording · saves in ${recording.folder}`;
   }
   const files = recording.files.length === 0 ? 'starting…'
     : recording.files.length === 1 ? recording.files[0]
@@ -1117,6 +1117,10 @@ function showControls(state) {
     row.state.textContent = state ? current : EMPTY;
     row.detail.textContent = !state ? ' ' : target === 'recording' ? describeRecording(state.recording) : describeStreaming(state);
     row.detail.dataset.kind = target === 'recording' && state?.recording.state === 'stopped' && state.recording.problem ? 'error' : 'info';
+    // The full place of each file, on the capture PC.
+    row.detail.title = target === 'recording' && state
+      ? [`Folder: ${state.recording.folder}`, ...state.recording.files].join('\n')
+      : '';
     row.start.disabled = !enabled || current !== 'stopped';
     row.pause.disabled = !enabled || current === 'stopped';
     row.pause.textContent = current === 'paused' ? 'Resume' : 'Pause';

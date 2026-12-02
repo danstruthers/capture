@@ -111,7 +111,7 @@ public sealed class ViewerProtocolTests
         var state = new StateMessage(
             RemoteControl: true,
             Layout: ScreenLayout.Separate,
-            Recording: new RecordingInfo(RecordingState.Paused, ["a.mp4"], 1.5, 2048, null),
+            Recording: new RecordingInfo(RecordingState.Paused, ["a.mp4"], @"C:\Users\me\Videos\Capture", 1.5, 2048, null),
             Streaming: new StreamingInfo(StreamingState.Streaming, 1, 2),
             Video: new VideoInfo(VideoMode.H264, 30, 60),
             Sources: [new SourceInfo("screen1", 1, SourceKind.Screen, "Screen 1", [1], true, 0, 0, 2560, 1440, 2560, 1440, 30, 7741, true, 1, "GDI", "Microsoft H264 Encoder MFT", false, "the PC is locked or showing a secure prompt")],
@@ -126,7 +126,7 @@ public sealed class ViewerProtocolTests
         Assert.Equal(AppVersion.Text, json.GetProperty("version").GetString());
         Assert.Equal("separate", json.GetProperty("layout").GetString());
         Assert.Equal("paused", json.GetProperty("recording").GetProperty("state").GetString());
-        Assert.Equal(["bytes", "files", "problem", "seconds", "state"], json.GetProperty("recording").EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(["bytes", "files", "folder", "problem", "seconds", "state"], json.GetProperty("recording").EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal("streaming", json.GetProperty("streaming").GetProperty("state").GetString());
         Assert.Equal("h264", json.GetProperty("video").GetProperty("mode").GetString());
         Assert.Equal(

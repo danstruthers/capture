@@ -232,6 +232,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             Recording: new RecordingInfo(
                 recording.State,
                 [.. recording.Files.Select(file => Path.GetFileName(file))],
+                _recorder.Folder,
                 Math.Round(recording.Duration / (double)MediaClock.TicksPerSecond, 1),
                 recording.Bytes,
                 recording.Problem),

@@ -257,8 +257,9 @@ upsampled to 48 kHz and encoded as AAC-LC.
   `capture.json`) says otherwise; an account without a Videos folder (a service) uses TEMP,
   which Windows can empty on its own. The folder may use environment variables
   (`%USERPROFILE%\Recordings`) and is created when recording starts; if it cannot be, the start
-  is refused with the reason. The capture client logs the folder at startup, and the viewer
-  shows the names of the files being written.
+  is refused with the reason. The capture client logs the folder at startup. The viewer shows
+  it while not recording, and the names of the files being written while recording; hovering
+  over them shows the folder and every file.
 - At startup the capture client logs the most an hour of recording takes at its settings (the
   encoders' bit rates and the audio; a still screen takes far less), and warns when the folder
   has less room than that.
@@ -312,7 +313,7 @@ The parts of the state:
 
 | Part | Fields |
 |---|---|
-| `recording` | `state` (`stopped`, `recording`, `paused`), `files` (the file names being written), `seconds` (recorded, pauses left out), `bytes`, `problem` (why the last recording stopped by itself: a write error or too little space; null once a new one starts) |
+| `recording` | `state` (`stopped`, `recording`, `paused`), `files` (the file names being written), `folder` (where they are saved, on the capture PC), `seconds` (recorded, pauses left out), `bytes`, `problem` (why the last recording stopped by itself: a write error or too little space; null once a new one starts) |
 | `streaming` | `state` (`stopped`, `streaming`, `paused`), `viewers` (clients being sent media), `clients` (clients connected) |
 | `video` | `mode` (`h264` or `jpeg`), `frameRate` (the screens'), `jpegQuality` |
 | each of `sources` | `id` (`screen1`, `screen2`, …, `desktop` or `camera`), `number` (the screen number, 0 for the desktop, 100 for the camera), `kind` (`screen`, `desktop` or `camera`), `name`, `screens`, `primary`, position and size on the desktop (`left`, `top`, `width`, `height`; for the camera 0, 0 and its picture size), the encoded size (`videoWidth`, `videoHeight`), `frameRate`, `bitrateKbps`, `capturing` (whether anything uses it), `viewers` (clients receiving it), `capture` (the capture method, for the camera its mode: `camera, NV12 1920x1080 at 30 fps`), `encoder`, `hardware`, and `problem` (why its pictures are missing, frozen or wrong: the PC is locked, a screen in HDR mode whose picture cannot be converted, a camera that stopped; null when they are fine) |
