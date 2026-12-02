@@ -90,7 +90,7 @@ internal sealed class Options
         ]),
         ("Recording",
         [
-            Value("--output-dir", "<folder>", "Where recordings are saved (default: the TEMP folder). Environment variables work: %USERPROFILE%\\Videos",
+            Value("--output-dir", "<folder>", "Where recordings are saved (default: Capture in your Videos folder). Environment variables work: %USERPROFILE%\\Recordings",
                 (o, name, value) => o.OutputDirectory = ParseFolder(name, value)),
             Value("-o|--output", "<file>", "File name (default: capture-<date>-<time>.mp4), in the output folder unless it is a full path. With several streams, one file each: name-screen1.mp4, ...",
                 (o, name, value) => o.Output = ParseOutputName(name, value)),
@@ -138,8 +138,13 @@ internal sealed class Options
     /// <summary>The help text.</summary>
     public static string Usage { get; } = BuildUsage();
 
-    /// <summary>The user's TEMP folder.</summary>
-    public static string DefaultOutputDirectory => Path.TrimEndingDirectorySeparator(Path.GetTempPath());
+    /// <summary>
+    /// Capture in the user's Videos folder; the TEMP folder for an account that has no Videos folder
+    /// (a service). Not TEMP for everyone: Windows can empty it on its own.
+    /// </summary>
+    public static string DefaultOutputDirectory { get; } = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos) is { Length: > 0 } videos
+        ? Path.Combine(videos, "Capture")
+        : Path.TrimEndingDirectorySeparator(Path.GetTempPath());
 
     public ScreenLayout Layout { get; private set; } = ScreenLayout.Separate;
 

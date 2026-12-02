@@ -392,6 +392,24 @@ public sealed class RecorderTests
     }
 
     [Fact]
+    public void The_cost_of_an_hour_is_logged_and_less_room_than_that_is_a_warning()
+    {
+        // Two streams at 4 Mbit/s with the 96 kbit/s audio track in each file: 1,024,000 bytes a second,
+        // 3.4 GB an hour. Recording stops with 500 MB left, so 2 GB is 26 minutes.
+        var files = new FakeRecordingFiles { FreeSpace = 2L * 1024 * 1024 * 1024 };
+        using Mp4Recorder recorder = files.NewRecorder();
+
+        (string rate, string? warning) = recorder.DescribeCost([4_000_000, 4_000_000]);
+        Assert.Equal("Recording writes up to 3.4 GB an hour (8192 kbit/s); a still screen takes far less.", rate);
+        Assert.Equal($"Only 2.0 GB is free in {FakeRecordingFiles.Folder}: about 26 minutes of recording before it stops for lack of space.", warning);
+
+        files.FreeSpace = 4L * 1024 * 1024 * 1024;
+        Assert.Null(recorder.DescribeCost([4_000_000, 4_000_000]).Warning);
+        files.FreeSpace = null;
+        Assert.Null(recorder.DescribeCost([4_000_000, 4_000_000]).Warning);
+    }
+
+    [Fact]
     public void Stopping_a_paused_recording_finishes_its_files()
     {
         var files = new FakeRecordingFiles();

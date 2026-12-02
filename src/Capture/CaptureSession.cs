@@ -146,6 +146,13 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
             Publish();
 
+            (string rate, string? warning) = _recorder.DescribeCost(_pipelines.Select(pipeline => pipeline.Config.BitrateBps));
+            Log.Info(rate);
+            if (warning is not null)
+            {
+                Log.Warn(warning);
+            }
+
             if (_audio is not null)
             {
                 _audio.FrameMixed += OnAudioFrame;

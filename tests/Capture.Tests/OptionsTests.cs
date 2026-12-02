@@ -39,7 +39,7 @@ public sealed class OptionsTests : IDisposable
         Assert.True(options.RemoteControl);
         Assert.Equal(IPAddress.Loopback, options.Bind);
         Assert.Equal(8081, options.Port);
-        Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetTempPath()), options.OutputDirectory);
+        Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "Capture"), options.OutputDirectory);
         Assert.Null(options.Output);
     }
 

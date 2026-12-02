@@ -21,7 +21,7 @@ namespace Capture.Output;
 internal sealed class Mp4FileWriter : IRecordingFile
 {
     private const int AacSampleRate = 48000;
-    private const int AacBytesPerSecond = 12000; // 96 kbit/s, the lowest rate the Microsoft AAC encoder offers
+    internal const int AacBytesPerSecond = 12000; // 96 kbit/s, the lowest rate the Microsoft AAC encoder offers
     private const int AacProfileLevel = 0x29;    // AAC-LC
 
     private readonly IMFByteStream _file;

@@ -28,8 +28,9 @@
   // "capture --list-devices"): "audioDevice": ["2", "Headset"]. Viewers can change it while running.
   // "audioSource": "microphone",
 
-  // Where recordings are saved. Environment variables work, e.g. "%USERPROFILE%\\Videos\\Capture".
-  // "outputDir": "%TEMP%",
+  // Where recordings are saved: Capture in your Videos folder unless set. Environment variables
+  // work, e.g. "%USERPROFILE%\\Recordings".
+  // "outputDir": "D:\\Recordings",
 
   // Whether recording and streaming start at launch. Either can be started later from a viewer.
   // "record": true,

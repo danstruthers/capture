@@ -44,7 +44,9 @@ dotnet run --project src/Capture.Viewer
 ```
 
 Open <http://localhost:5174> and press **Connect**. Stop the capture client with Ctrl+C; that
-finalizes the MP4 files, which are in your TEMP folder unless you set `--output-dir`.
+finalizes the MP4 files, which are in `Videos\Capture` unless you set `--output-dir`. The
+capture client says at startup how much an hour of recording takes, and warns when the folder has
+less room than that. `--no-record` starts it just for watching.
 
 Useful variations:
 
@@ -58,8 +60,8 @@ capture --fps 15 --max-width 1280         # less CPU and bandwidth
 capture --audio-source both               # default microphone + what the default speakers play
 capture --audio-device 2 --audio-device Headphones   # particular devices (numbers from --list-devices)
 capture --video-mode jpeg                 # JPEG pictures instead of WebRTC
-capture --no-server -o demo.mp4           # just record (to %TEMP%\demo.mp4)
-capture --output-dir D:\Recordings        # save recordings somewhere other than TEMP
+capture --no-server -o demo.mp4           # just record: demo-screen1.mp4, … (demo.mp4 with one stream)
+capture --output-dir D:\Recordings        # save recordings somewhere other than Videos\Capture
 capture --bind 0.0.0.0 --allow-origin http://192.168.1.20:5174   # viewers on other machines
 ```
 
@@ -86,7 +88,7 @@ the program's own defaults apply until you change one.
   "videoMode": "h264",           // "h264" (WebRTC) or "jpeg" (pictures over the WebSocket)
   "audioSource": "microphone",   // Windows' default devices: "microphone", "desktop", "both" or "none"
   "audioDevice": ["Headset"],    // particular devices, by number or part of the name (see below)
-  "outputDir": "%TEMP%",         // where recordings are saved (the default)
+  "outputDir": "D:\\Recordings", // where recordings are saved (default: Capture in Videos)
   "record": true,                // start recording at launch
   "stream": true,                // start streaming at launch
   "bind": "127.0.0.1",
@@ -251,12 +253,15 @@ MP4 with H.264 video (the encoder's output, written without re-encoding) and AAC
 sink cannot hold linear PCM and the AAC encoder only runs at 44.1/48 kHz, so the 8 kHz PCM is
 upsampled to 48 kHz and encoded as AAC-LC.
 
-- Files are saved in the TEMP folder unless `--output-dir` (`"outputDir"` in `capture.json`)
-  says otherwise. The folder may use environment variables (`%USERPROFILE%\Videos\Capture`) and
-  is created when recording starts; if it cannot be, the start is refused with the reason. The
-  capture client logs the folder at startup, and the viewer shows the names of the files being
-  written. Windows can empty TEMP on its own (Storage Sense, Disk Cleanup), so choose another
-  folder for recordings you want to keep.
+- Files are saved in `Capture` in your Videos folder unless `--output-dir` (`"outputDir"` in
+  `capture.json`) says otherwise; an account without a Videos folder (a service) uses TEMP,
+  which Windows can empty on its own. The folder may use environment variables
+  (`%USERPROFILE%\Recordings`) and is created when recording starts; if it cannot be, the start
+  is refused with the reason. The capture client logs the folder at startup, and the viewer
+  shows the names of the files being written.
+- At startup the capture client logs the most an hour of recording takes at its settings (the
+  encoders' bit rates and the audio; a still screen takes far less), and warns when the folder
+  has less room than that.
 - One file per stream, each with the audio: `capture-<date>-<time>-screen1.mp4`,
   `...-screen2.mp4`; with a single stream (the desktop layout, or `--screens 1`) just
   `capture-<date>-<time>.mp4`. With `-o name.mp4` the files are named after `name` (`.mp4`

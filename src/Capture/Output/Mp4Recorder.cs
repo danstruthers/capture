@@ -104,6 +104,25 @@ internal sealed class Mp4Recorder : IDisposable
     public string Folder => _names.Folder;
 
     /// <summary>
+    /// What recording streams encoded at these bit rates costs, for the log: the most it writes an
+    /// hour (each file's video, and its audio track), and a warning when the folder has less than
+    /// an hour's worth of space, or null.
+    /// </summary>
+    public (string Rate, string? Warning) DescribeCost(IEnumerable<int> videoBitrates)
+    {
+        long perSecond = videoBitrates.Sum(bitrate => bitrate / 8L + (_hasAudio ? Mp4FileWriter.AacBytesPerSecond : 0));
+        long perHour = perSecond * 3600;
+        string rate = $"Recording writes up to {Gigabytes(perHour)} an hour ({perSecond * 8 / 1000} kbit/s); a still screen takes far less.";
+        // Recording stops when only FreeSpaceReserve is left.
+        string? warning = perSecond > 0 && _freeSpace(Folder) is { } free && free - FreeSpaceReserve < perHour
+            ? $"Only {Gigabytes(free)} is free in {Folder}: about {Math.Max(0, free - FreeSpaceReserve) / perSecond / 60} minutes of recording before it stops for lack of space."
+            : null;
+        return (rate, warning);
+    }
+
+    private static string Gigabytes(long bytes) => $"{bytes / 1_073_741_824.0:0.0} GB";
+
+    /// <summary>
     /// How long a file that has ended waits for its audio, and a pause for the audio captured
     /// before it, before going on without it (the audio stopped coming: the mixer failed).
     /// </summary>
