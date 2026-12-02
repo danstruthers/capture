@@ -265,9 +265,10 @@ From the capture client:
 | Message | Meaning |
 |---|---|
 | `{"type":"state", "remoteControl":true, "layout":"separate", "recording":{…}, "streaming":{…}, "video":{…}, "sources":[…], "audio":{…}, "camera":{…}}` | Current state; sent on connect, on every change and once a second. |
-| `{"type":"error","message":"…","request":7}` | A request was refused, or failed. `message` is written for the person who asked; `request` is the request's `id`, if it had one. |
-| `{"type":"offer","sdp":"…","sources":{"1":"screen1","2":"screen2"}}` | WebRTC offer (H.264 mode), with the stream each video section (by `mid`) carries. Reply with the answer. |
-| `{"candidate":"…","sdpMid":"…","sdpMLineIndex":0}` | ICE candidate. |
+| `{"type":"error","message":"…","request":7,"code":null}` | A request was refused, or failed. `message` is written for the person who asked; `request` is the request's `id`, if it had one. An error that answers no request has a `code` instead: `webrtc` (a WebRTC session could not be set up; ask for another with `restart`) or `invalid` (a message this capture client does not understand). |
+| `{"type":"offer","session":1,"sdp":"…","sources":{"1":"screen1","2":"screen2"}}` | WebRTC offer (H.264 mode), with the stream each video section (by `mid`) carries. Reply with the answer. `session` numbers this client's WebRTC sessions; see below. |
+| `{"candidate":"…","sdpMid":"…","sdpMLineIndex":0,"session":1}` | ICE candidate. |
+| `{"type":"close","session":1,"reason":"streaming stopped","failed":false}` | The capture client ended the session: close it. When `failed`, ask for a new one with `restart`. |
 
 The parts of the state:
 
@@ -297,12 +298,23 @@ To the capture client:
 | `{"type":"select","sources":["screen1"],"audio":true}` | Which streams this client wants, and whether it wants sound. Until a client says, it gets everything. Allowed even when remote control is off. |
 | `{"type":"command","target":"recording","action":"start","id":7}` | `target`: `recording` or `streaming`; `action`: `start`, `stop`, `pause`, `resume`. |
 | `{"type":"configure","frameRate":15,"id":8}` | Also `"layout":"separate"\|"desktop"`, `"videoMode":"h264"\|"jpeg"`, `"camera":"<id from camera.devices>"\|"none"`, `"cameraFrameRate":15`, `"audioDevices":["default-input","{0.0.0.00000000}.{…}"]` (exactly the devices to record) and `"audioSource":"microphone"\|"desktop"\|"both"\|"none"` (shorthand for the default devices). Every setting is checked before any is applied: a request with a mistake in it changes nothing. |
-| `{"type":"answer","sdp":"…"}` | WebRTC answer. |
-| `{"candidate":"…","sdpMid":"…","sdpMLineIndex":0}` | ICE candidate. |
+| `{"type":"answer","sdp":"…","session":1}` | WebRTC answer. |
+| `{"candidate":"…","sdpMid":"…","sdpMLineIndex":0,"session":1}` | ICE candidate. |
+| `{"type":"restart","session":1}` | The session failed on this side (or the capture client closed it as `failed`): set up a new one. Ignored if that session has been replaced already. Allowed even when remote control is off. |
 
 `id` is optional; an `error` refusing the request carries it back, so a client can tell which of
 its requests failed. A client can also choose up front, in the address:
 `ws://host:8081/?select=screen2&audio=0`.
+
+WebRTC sessions are numbered per connection, from 1. The answer and ICE candidates carry the
+`session` of the offer they belong to, and each side ignores signaling for any session but its
+current one, so nothing meant for a session that was replaced reaches the next. Only `offer`
+and `close` start and end a session; the state does not (a state can be older than the offer
+that follows it). A change of streams sends a new offer only to the clients that watch a stream
+that is new or was replaced; a client that later selects such a stream gets a new offer then.
+
+A `select` whose `sources` is not a list of stream ids, or whose `audio` is not `true` or
+`false`, is refused with an error. Both sides ignore fields they do not know.
 
 In JPEG mode, media arrives as binary messages: a type byte, the stream number, a 64-bit
 little-endian timestamp in 100 ns units, then the payload.

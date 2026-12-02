@@ -38,6 +38,7 @@ internal sealed class ViewerConnection
     private string? _pendingState;
 
     private volatile WebRtcPeer? _peer;
+    private int _sessions; // WebRTC sessions offered so far; under _peerLock
     private IReadOnlySet<string>? _selection; // null: every stream
     private volatile bool _wantsAudio = true;
     private volatile bool _closed;
@@ -142,6 +143,15 @@ internal sealed class ViewerConnection
     /// <summary>After a pause: every stream starts again from a key frame.</summary>
     public void WaitForKeyFrames() => _peer?.WaitForKeyFrames();
 
+    /// <summary>Whether this viewer watches any of these streams (one that selected none watches all of them).</summary>
+    public bool WatchesAnyOf(IReadOnlySet<string> sourceIds)
+    {
+        lock (_selectionLock)
+        {
+            return _selection is null ? sourceIds.Count > 0 : _selection.Overlaps(sourceIds);
+        }
+    }
+
     /// <summary><see cref="Reconcile"/>, telling the viewer rather than the caller if its WebRTC session cannot be set up.</summary>
     public void TryReconcile()
     {
@@ -152,7 +162,7 @@ internal sealed class ViewerConnection
         catch (Exception ex)
         {
             Log.Warn($"Could not set up WebRTC for {Name}: {ex.Message}");
-            SendText(ViewerProtocol.Error($"The capture client could not set up WebRTC ({ex.Message}). Try the JPEG video mode."));
+            SendText(ViewerProtocol.Error($"The capture client could not set up WebRTC ({ex.Message}).", code: ErrorCodes.WebRtc));
         }
     }
 
@@ -177,13 +187,13 @@ internal sealed class ViewerConnection
 
         if (ended is not null)
         {
-            ended.Close("streaming stopped");
+            End(ended, _server.State == StreamingState.Stopped ? "streaming stopped" : "the video mode changed", failed: false);
             _server.NotifyChanged();
         }
     }
 
     /// <summary>Replaces the WebRTC session with one that has a track for each of the current streams.</summary>
-    public void RestartPeer()
+    public void RestartPeer(string reason)
     {
         WebRtcPeer? ended;
         lock (_peerLock)
@@ -192,7 +202,11 @@ internal sealed class ViewerConnection
             _peer = null;
         }
 
-        ended?.Close("the video streams changed");
+        if (ended is not null)
+        {
+            End(ended, reason, failed: false);
+        }
+
         TryReconcile();
     }
 
@@ -216,22 +230,39 @@ internal sealed class ViewerConnection
             {
                 HandleControl(type, root);
             }
+            else if (type == "restart")
+            {
+                HandleRestart(RestartRequest.Parse(root));
+            }
             else if (root.TryGetProperty("candidate", out JsonElement candidate))
             {
                 // An empty candidate string is the browser's end-of-candidates marker.
-                if (!string.IsNullOrWhiteSpace(candidate.GetString()) && RTCIceCandidateInit.TryParse(json, out RTCIceCandidateInit? init))
+                if (CurrentPeer(root) is { } peer
+                    && candidate.ValueKind == JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(candidate.GetString())
+                    && RTCIceCandidateInit.TryParse(json, out RTCIceCandidateInit? init))
                 {
-                    _peer?.AddIceCandidate(init);
+                    peer.AddIceCandidate(init);
                 }
             }
-            else if (root.TryGetProperty("sdp", out _) && RTCSessionDescriptionInit.TryParse(json, out RTCSessionDescriptionInit? answer))
+            else if (type == "answer" && root.TryGetProperty("sdp", out _))
             {
-                HandleAnswer(answer);
+                if (CurrentPeer(root) is { } peer && RTCSessionDescriptionInit.TryParse(json, out RTCSessionDescriptionInit? answer))
+                {
+                    HandleAnswer(peer, answer);
+                }
+            }
+            else
+            {
+                throw new RefusedException(type is null ? "The message has no type." : $"'{type}' is not a message type this capture client knows.");
             }
         }
         catch (Exception ex)
         {
-            Log.Warn($"Ignored a message from {Name}: {ex.Message}");
+            string message = ex is RefusedException ? ex.Message : $"The message could not be read: {ex.Message}";
+            Log.Warn($"Ignored a message from {Name}: {message}");
+            JsonElement? request = TryGetRequestId(json);
+            SendText(ViewerProtocol.Error(message, request, request is null ? ErrorCodes.Invalid : null));
         }
     }
 
@@ -265,10 +296,45 @@ internal sealed class ViewerConnection
         }
     }
 
+    /// <summary>The "id" of a request that could not be handled, read again from its text (the parsed one is gone by then); null if it has none.</summary>
+    private static JsonElement? TryGetRequestId(string json)
+    {
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(json);
+            return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("id", out JsonElement id) ? id.Clone() : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The WebRTC session an answer or ICE candidate from the viewer is for, if it is the current one; null otherwise.</summary>
+    private WebRtcPeer? CurrentPeer(JsonElement message)
+    {
+        WebRtcPeer? peer = _peer;
+        int? session = ViewerProtocol.SessionOf(message);
+        if (peer is null || peer.Session != session)
+        {
+            Log.Debug($"Ignored WebRTC signaling from {Name} for session {session?.ToString() ?? "(none)"}; the current one is {peer?.Session.ToString() ?? "(none)"}.");
+            return null;
+        }
+
+        return peer;
+    }
+
+    /// <summary>Closes a WebRTC session that is no longer <c>_peer</c>, and tells the viewer to close its side.</summary>
+    private void End(WebRtcPeer peer, string reason, bool failed)
+    {
+        peer.Close(reason);
+        SendText(ViewerProtocol.Serialize(new CloseMessage(peer.Session, reason, failed)));
+    }
+
     /// <summary>The session is set up before its offer goes out, so that the answer always finds it. Called holding _peerLock.</summary>
     private void StartPeerLocked()
     {
-        WebRtcPeer peer = _server.CreatePeer(Name, SendText);
+        WebRtcPeer peer = _server.CreatePeer(++_sessions, Name, SendText);
         peer.Connected += OnPeerConnected;
         peer.Ended += OnPeerEnded;
         _peer = peer;
@@ -318,13 +384,11 @@ internal sealed class ViewerConnection
             _peer = null;
         }
 
-        // There is no automatic retry: the viewer is told, and a new session is offered at the next
-        // change of streaming state, video mode or layout (or when the viewer reconnects).
-        peer.Close(failed ? "the connection failed" : "the connection closed");
+        // The viewer is told, and asks for a new session ("restart") when it wants one.
+        End(peer, failed ? "the connection failed" : "the connection closed", failed);
         if (failed)
         {
             Log.Warn($"The WebRTC connection to {Name} failed.");
-            SendText(ViewerProtocol.Error("The WebRTC connection failed. Try the JPEG video mode."));
         }
 
         if (wasConnected)
@@ -333,13 +397,32 @@ internal sealed class ViewerConnection
         }
     }
 
-    private void HandleAnswer(RTCSessionDescriptionInit answer)
+    private void HandleAnswer(WebRtcPeer peer, RTCSessionDescriptionInit answer)
     {
-        if (_peer is { } peer && peer.Answer(answer) is var result && result != SetDescriptionResultEnum.OK)
+        if (peer.Answer(answer) is var result && result != SetDescriptionResultEnum.OK)
         {
             Log.Warn($"Client {Name} sent an SDP answer that cannot be used ({result}).");
-            SendText(ViewerProtocol.Error($"The capture client could not use this browser's WebRTC answer ({result}). Try the JPEG video mode."));
+            SendText(ViewerProtocol.Error($"The capture client could not use this browser's WebRTC answer ({result}).", code: ErrorCodes.WebRtc));
         }
+    }
+
+    /// <summary>The viewer's side of a session failed: it gets a new one, unless the one it means has been replaced already.</summary>
+    private void HandleRestart(RestartRequest request)
+    {
+        WebRtcPeer? peer = _peer;
+        if (peer is not null && peer.Session != request.Session)
+        {
+            Log.Debug($"Client {Name} asked for a new WebRTC session in place of session {request.Session}, which has been replaced already.");
+            return;
+        }
+
+        if (_server.State == StreamingState.Stopped || _server.Mode != VideoMode.H264)
+        {
+            return; // no session is wanted now; one is offered when it is
+        }
+
+        Log.Info($"Client {Name} asked for a new WebRTC session.");
+        RestartPeer("the viewer asked for a new one");
     }
 
     /// <summary>What this viewer wants to be sent from now on.</summary>
@@ -354,15 +437,25 @@ internal sealed class ViewerConnection
 
         _wantsAudio = request.Audio;
 
-        // A stream this viewer has not been receiving can only be decoded from a key frame.
-        foreach (StreamSource source in added)
-        {
-            _peer?.WaitForKeyFrame(source.Id);
-            source.RequestKeyFrame();
-        }
-
         string streams = request.Sources is null ? "every stream" : request.Sources.Count == 0 ? "no streams" : string.Join(", ", request.Sources);
         Log.Debug($"Client {Name} selected {streams}{(request.Audio ? " with audio" : " without audio")}.");
+
+        // A stream that came after this viewer's WebRTC session was set up has no track in it, or
+        // an old one: that takes a new session. (Streams it did not watch did not restart it.)
+        if (_peer is { } peer && added.Any(source => !peer.Carries(source)))
+        {
+            RestartPeer("the viewer chose a stream that is new");
+        }
+        else
+        {
+            // A stream this viewer has not been receiving can only be decoded from a key frame.
+            foreach (StreamSource source in added)
+            {
+                _peer?.WaitForKeyFrame(source.Id);
+                source.RequestKeyFrame();
+            }
+        }
+
         _server.NotifyChanged();
     }
 

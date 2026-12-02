@@ -13,7 +13,7 @@
 import { describeCodec, EMPTY, formatBitRate, formatBytes, formatCount, formatDuration, formatFrameRate, formatMilliseconds } from './format.js';
 import { PcmPlayer } from './pcm-player.js';
 import {
-  addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, isDefaultDeviceEntry, parseMediaMessage, pcmSamples, PICTURE_MESSAGE, selectMessage,
+  addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, isDefaultDeviceEntry, parseMediaMessage, pcmSamples, PICTURE_MESSAGE, restartMessage, selectMessage,
 } from './protocol.js';
 import { Zoom } from './zoom.js';
 
@@ -369,6 +369,13 @@ class Tile {
     this.wait.hidden = receiving;
   }
 
+  /** What the tile says while it has no picture. */
+  setWaitText(text) {
+    if (this.wait.textContent !== text) {
+      this.wait.textContent = text;
+    }
+  }
+
   setInfo(text) {
     if (this.info.textContent !== text) {
       this.info.textContent = text;
@@ -411,6 +418,7 @@ function renderTiles() {
     }
     tile.setMode(jpeg);
     tile.attach(jpeg ? null : s.rtc.tracks.get(source.id) ?? null);
+    tile.setWaitText(!jpeg && s.rtcFailure ? `The stream stopped: ${s.rtcFailure.reason}. Reconnecting…` : 'Waiting for video…');
   }
 
   // Re-append only when the order is wrong: moving a playing video element can interrupt it.
@@ -664,6 +672,11 @@ class Session {
     /** H.264 mode: the WebRTC connection; see acceptOffer and closePeer. */
     this.rtc = Session.noRtc();
 
+    /** H.264 mode: why the last WebRTC session failed, and the request for a new one; see webrtcFailed. */
+    this.rtcFailure = null;  // {reason, session}: shown until a new session is up
+    this.rtcRetryTimer = 0;
+    this.rtcAttempts = 0;    // failures in a row, for the backoff
+
     /** JPEG mode: pictures and PCM audio over the WebSocket; see handleMedia and closeSocketMedia. */
     this.media = Session.noMedia();
 
@@ -677,10 +690,11 @@ class Session {
   static noRtc() {
     return {
       peer: null,
+      session: 0,               // the number of the capture client's offer this peer answers
       tracks: new Map(),        // stream id -> video track
       trackToSource: new Map(), // track id -> stream id
       connectedAt: 0,
-      failure: null,            // why the last offer could not be answered
+      disconnectedTimer: 0,     // gives a connection that dropped a few seconds to come back
     };
   }
 
@@ -800,18 +814,30 @@ async function handleMessage(s, data) {
         // A camera change was refused: the Camera section says why, and shows the camera there is.
         s.cameraPending = null;
         s.cameraError = message.message;
-      } else {
+      } else if (message.request !== null && message.request !== undefined) {
         s.controlError = message.message;
+      } else if (message.code === 'webrtc') {
+        webrtcFailed(s, message.message, s.rtc.session);
       }
+      // Any other error answers no request of this page's: the log above is where it belongs.
       render();
-    } else if (message.sdp) {
-      if (message.type === 'offer') {
-        await acceptOffer(s, message);
+    } else if (message.type === 'offer') {
+      await acceptOffer(s, message);
+    } else if (message.type === 'close') {
+      // Only the capture client's offer and close start and end a session; the state does not.
+      if (message.session === s.rtc.session) {
+        log(`WebRTC session ${message.session} ended: ${message.reason}`, message.failed ? 'error' : 'info');
+        closePeer(s);
+        if (message.failed) {
+          webrtcFailed(s, message.reason, message.session);
+        }
+        render();
+        refreshStatus(s);
       }
     } else if (message.candidate) {
-      // The capture client sends a connection's candidates after its offer, and messages are
-      // handled in order, so a candidate with no offer set belongs to a connection already closed.
-      if (s.rtc.peer?.remoteDescription) {
+      // The capture client sends a session's candidates after its offer, and messages are handled
+      // in order; a candidate of another session belongs to one already closed.
+      if (message.session === s.rtc.session && s.rtc.peer?.remoteDescription) {
         await s.rtc.peer.addIceCandidate(message);
       }
     }
@@ -843,6 +869,7 @@ function disconnect() {
     // Already closed.
   }
   closePeer(s);
+  clearWebrtcFailure(s);
   closeSocketMedia(s);
   closePopouts();
 
@@ -869,8 +896,8 @@ function refreshStatus(s) {
   } else if (state.video.mode === 'jpeg') {
     const live = [...s.media.pictures.values()].some((counters) => counters.shown > 0);
     setStatus(live ? 'live' : 'connecting', live ? 'Live · JPEG' : 'Waiting for pictures…');
-  } else if (s.rtc.failure) {
-    setStatus('error', `The H.264 stream could not start: ${s.rtc.failure}`);
+  } else if (s.rtcFailure && s.rtc.peer?.connectionState !== 'connected') {
+    setStatus('error', `The H.264 stream stopped: ${s.rtcFailure.reason}. ${s.rtcRetryTimer ? 'Trying again shortly…' : 'Trying again…'}`);
   } else {
     const connected = s.rtc.peer?.connectionState === 'connected';
     setStatus(connected ? 'live' : 'connecting', connected ? 'Live · H.264' : 'Starting the stream…');
@@ -934,6 +961,7 @@ function applyState(s, state) {
     if (state.audio.enabled) {
       log(`Audio from: ${describeAudioSelection(state.audio)}`);
     }
+    s.audioError = null; // a refusal is about a selection that has since changed
   }
   if (s.audioPending && (sameMembers(s.audioPending.ids, state.audio.selected) || performance.now() > s.audioPending.until)) {
     s.audioPending = null;
@@ -941,6 +969,7 @@ function applyState(s, state) {
   const camera = state.camera?.selected ?? 'none';
   if ((previous?.camera?.selected ?? 'none') !== camera) {
     log(camera === 'none' ? 'Camera: off' : `Camera: ${cameraName(state, camera)}`);
+    s.cameraError = null; // a refusal is about a camera that has since changed
   }
   if (previous && previous.camera?.frameRate !== state.camera?.frameRate) {
     log(`Camera frame rate is ${state.camera.frameRate} fps`);
@@ -950,9 +979,11 @@ function applyState(s, state) {
   }
 
 
-  // Each transport only lives while the capture client is using it.
+  // The WebRTC session is started and ended by the capture client's offer and close messages, not
+  // by the state: a state can be older than an offer that follows it. Only a retry is no longer
+  // wanted. The pictures over the socket stop with the state.
   if (streaming === 'stopped' || mode !== 'h264') {
-    closePeer(s);
+    clearWebrtcFailure(s);
   }
   if (streaming === 'stopped' || mode !== 'jpeg') {
     closeSocketMedia(s);
@@ -1007,7 +1038,9 @@ function showControls(state) {
     row.stop.disabled = !enabled || current === 'stopped';
   }
 
-  // Leave a field alone while the person is editing it.
+  // Leave a field alone while the person is editing it. (A list keeps the focus after a choice,
+  // so it also keeps showing that choice while the capture client applies it, which takes a while
+  // for a layout.)
   const setValue = (field, value) => {
     if (document.activeElement !== field && String(field.value) !== String(value)) {
       field.value = value;
@@ -1287,18 +1320,65 @@ function configure(setting, value) {
 // H.264 mode: WebRTC
 // ---------------------------------------------------------------------------------------------
 
+/** How long to wait before asking for a new WebRTC session after one failed, by failures in a row. */
+const RTC_RETRY_SECONDS = [1, 2, 5, 10];
+
+/** How long a WebRTC connection that dropped ("disconnected") gets to come back by itself. */
+const RTC_DISCONNECTED_GRACE_MS = 5000;
+
+/**
+ * A WebRTC session failed (on either side) or could not be set up: say why, close it, and ask the
+ * capture client for a new one after a while, waiting longer after each failure in a row. The
+ * capture client ignores the request if it has offered a newer session meanwhile.
+ */
+function webrtcFailed(s, reason, session) {
+  if (session === s.rtc.session) {
+    closePeer(s);
+  }
+  s.rtcFailure = { reason, session };
+  clearTimeout(s.rtcRetryTimer);
+  const seconds = RTC_RETRY_SECONDS[Math.min(s.rtcAttempts, RTC_RETRY_SECONDS.length - 1)];
+  s.rtcAttempts++;
+  log(`Asking for a new WebRTC session in ${seconds} s`);
+  s.rtcRetryTimer = setTimeout(() => {
+    s.rtcRetryTimer = 0;
+    if (session !== null && wantsWebrtc(s) && !s.rtc.peer) {
+      send(restartMessage(session));
+      refreshStatus(s);
+    }
+  }, seconds * 1000);
+  render();
+  refreshStatus(s);
+}
+
+/** Forgets a failure: a new session is up, or none is wanted any more. */
+function clearWebrtcFailure(s) {
+  clearTimeout(s.rtcRetryTimer);
+  s.rtcRetryTimer = 0;
+  s.rtcFailure = null;
+}
+
+/** Whether the capture client sends this window its media over WebRTC now. */
+function wantsWebrtc(s) {
+  return session === s && s.state !== null && s.state.streaming.state !== 'stopped' && s.state.video.mode === 'h264';
+}
+
 async function acceptOffer(s, offer) {
   closePeer(s);
+  clearTimeout(s.rtcRetryTimer); // the new session is the retry
+  s.rtcRetryTimer = 0;
 
   const peer = new RTCPeerConnection();
+  const number = offer.session;
   s.rtc.peer = peer;
+  s.rtc.session = number;
   s.rateMemory = {};
   const sourceByMid = new Map(Object.entries(offer.sources ?? {}));
-  log(`Offer received (${sourceByMid.size} video stream${sourceByMid.size === 1 ? '' : 's'}${/^m=audio/m.test(offer.sdp) ? ' and audio' : ''})`);
+  log(`Offer received for WebRTC session ${number} (${sourceByMid.size} video stream${sourceByMid.size === 1 ? '' : 's'}${/^m=audio/m.test(offer.sdp) ? ' and audio' : ''})`);
 
   peer.onicecandidate = (event) => {
     if (event.candidate && s.rtc.peer === peer) {
-      send(event.candidate);
+      send({ ...event.candidate.toJSON(), session: number });
     }
   };
 
@@ -1308,8 +1388,20 @@ async function acceptOffer(s, offer) {
     }
     const state = peer.connectionState;
     log(`WebRTC ${state}`, state === 'connected' ? 'good' : state === 'failed' ? 'error' : 'info');
+    clearTimeout(s.rtc.disconnectedTimer);
     if (state === 'connected') {
       s.rtc.connectedAt = performance.now();
+      s.rtcAttempts = 0;
+      clearWebrtcFailure(s);
+    } else if (state === 'failed') {
+      webrtcFailed(s, 'the connection was lost', number);
+    } else if (state === 'disconnected') {
+      // Often only a moment's loss of packets: give it a chance to come back by itself.
+      s.rtc.disconnectedTimer = setTimeout(() => {
+        if (s.rtc.peer === peer && peer.connectionState === 'disconnected') {
+          webrtcFailed(s, 'the connection was lost', number);
+        }
+      }, RTC_DISCONNECTED_GRACE_MS);
     }
     refreshStatus(s);
   };
@@ -1339,25 +1431,23 @@ async function acceptOffer(s, offer) {
 
     await peer.setLocalDescription(await peer.createAnswer());
   } catch (error) {
-    // A connection that cannot answer its offer is no use: close it, and say why there is no
-    // picture until the capture client makes a new offer.
+    // A connection that cannot answer its offer is no use: close it, say why there is no
+    // picture, and ask for another one in a while.
     if (s.rtc.peer === peer) {
-      closePeer(s);
-      s.rtc.failure = error.message;
-      render();
-      refreshStatus(s);
+      webrtcFailed(s, `this browser could not answer the offer (${error.message})`, number);
     }
     throw error; // handleMessage logs it
   }
 
   if (s.rtc.peer === peer) {
-    send(peer.localDescription);
+    send({ ...peer.localDescription.toJSON(), session: number });
   }
 }
 
 /** Closes the WebRTC connection, if there is one, and forgets everything about it. */
 function closePeer(s) {
   const peer = s.rtc.peer;
+  clearTimeout(s.rtc.disconnectedTimer);
   s.rtc = Session.noRtc();
   if (!peer) {
     return;
@@ -1601,6 +1691,7 @@ function showTileInfo(perSource) {
  * @property {number} level              the audio level, 0 to 1
  * @property {ConnectionStats} connection
  * @property {string} [state]            the WebRTC connection's state, when there is one
+} [state]            the WebRTC connection's state, when there is one
  *
  * @typedef {object} StreamStats
  * @property {number} [width]
@@ -1636,6 +1727,7 @@ function showTileInfo(perSource) {
  * @property {string|null} streaming     the streaming state
  * @property {string|null} recording     the recording state
  * @property {string|null} layout
+ * @property {number|null} webrtcSession the number of the WebRTC session this window has, if any
  * @property {string[]} tiles            the streams shown in this window
  * @property {string[]} popouts          the streams in windows of their own
  * @property {Object<string, number>} zoom   each tile's zoom, by stream id
@@ -1673,6 +1765,7 @@ async function pollStats(s) {
       streaming: state?.streaming.state ?? null,
       recording: state?.recording.state ?? null,
       layout: state?.layout ?? null,
+      webrtcSession: s.rtc.session || null,
       tiles: [...tiles.keys()],
       popouts: [...popouts.keys()],
       zoom: Object.fromEntries([...tiles].map(([id, tile]) => [id, Math.round(tile.zoom.scale * 100) / 100])),
@@ -1909,6 +2002,12 @@ window.captureViewer = {
   },
   get state() {
     return session?.state ?? null;
+  },
+  /** For tests: ends the WebRTC session as if the connection had failed. */
+  breakWebrtc() {
+    if (session?.rtc.peer) {
+      webrtcFailed(session, 'it was broken on purpose', session.rtc.session);
+    }
   },
 };
 

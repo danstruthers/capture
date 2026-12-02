@@ -45,4 +45,15 @@ public sealed class LogTests
         Assert.InRange(numbers.Length, 100, 2999);
         Assert.Contains(written, line => line.Contains("log lines were dropped"));
     }
+
+    [Fact]
+    public void Text_from_a_viewer_cannot_pass_for_log_lines_of_its_own()
+    {
+        Assert.Equal("a?[31mred?", Log.Printable("a\u001b[31mred\u0007"));
+        Assert.Equal("first\n    12:00:00.000 info  forged", Log.Printable("first\r\n12:00:00.000 info  forged"));
+        Assert.Equal("tab\tkept", Log.Printable("tab\tkept"));
+
+        string cut = Log.Printable(new string('x', 9000));
+        Assert.StartsWith(new string('x', 8000) + " ... (1000 more characters)", cut);
+    }
 }

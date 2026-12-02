@@ -239,6 +239,15 @@ try {
         Write-Skipped 'the audio checks: the capture client has no audio'
     }
 
+    Write-Host 'WebRTC recovery'
+    Assert-Eventually 'the WebRTC session has a number' "${stats}?.webrtcSession > 0"
+    $broken = [int](Get-Js "$stats.webrtcSession")
+    Get-Js 'captureViewer.breakWebrtc()' | Out-Null
+    Assert-That 'the page says the stream stopped and is coming back' ((Get-Js "document.getElementById('status').dataset.state === 'error' && document.getElementById('status').textContent.includes('Trying again')") -eq $true) (Get-Js "document.getElementById('status').textContent")
+    Assert-Eventually 'a new WebRTC session replaces the broken one' "${stats}?.webrtcSession > $broken && $stats.state === 'connected'" 30
+    Assert-Eventually 'every screen plays again' "$stats.tiles.length === $($sources.Count) && $stats.tiles.every(id => $stats.sources[id]?.framesPerSecond > 5)" 30
+    Assert-That 'the status line says live again' ((Get-Js "document.getElementById('status').dataset.state") -eq 'live') (Get-Js "document.getElementById('status').textContent")
+
     $first = $sources[0]
     if ($sources.Count -ge 2) {
         $second = $sources[1]
@@ -395,9 +404,30 @@ try {
         Assert-That 'the camera is off at first, and every camera can be chosen' ((Get-Js "$state.camera.selected === null && document.getElementById('camera').options.length === $cameras + 1") -eq $true)
         Set-Field 'camera-rate' '15'
         Assert-Eventually 'the camera has a frame rate of its own' "$state.camera.frameRate === 15 && $state.video.frameRate === 30"
+        # A pop-out of a screen does not show the camera, so the camera coming does not concern it.
+        Invoke-Click ".tile[data-source='$first'] .tile-popout"
+        $popoutSession = $null
+        if (Connect-Page 'popout2' "*popout=$first*") {
+            Assert-Eventually "the pop-out window plays $first" "${stats}?.sources?.['$first']?.framesDecoded > 20 && $stats.webrtcSession > 0" 30
+            $popoutSession = [int](Get-Js "$stats.webrtcSession")
+        }
+        else {
+            Write-Result $false 'the pop-out window opens' 'no page with popout= appeared'
+        }
+        Use-Page 'main'
+
         Select-Option 'camera' 1
         Assert-Eventually 'the camera becomes a stream of its own' "$state.camera.selected === $state.camera.devices[0].id && $state.sources.some(s => s.id === 'camera' && s.kind === 'camera')" 20
         Assert-Eventually 'the camera has a tile and plays' "${stats}?.tiles?.includes('camera') && $stats.sources?.camera?.framesDecoded > 20" 40
+
+        if ($null -ne $popoutSession) {
+            Use-Page 'popout2'
+            Assert-That 'the pop-out keeps its WebRTC session when the camera comes' ([int](Get-Js "$stats.webrtcSession") -eq $popoutSession) "session $popoutSession -> $(Get-Js "$stats.webrtcSession")"
+            Assert-Eventually "and goes on playing $first" "$stats.sources['$first']?.framesPerSecond > 5" 15
+            Invoke-Click '.tile-popout' # "Close"
+            Use-Page 'main'
+            Assert-Eventually "closing the pop-out brings $first back" "!$stats.popouts.includes('$first') && $stats.tiles.includes('$first')" 10
+        }
         Assert-That "the camera's video is H.264" ((Get-Js "$stats.sources.camera.codec") -like 'H.264*')
         Assert-Eventually 'the camera arrives at about 15 fps' "$stats.sources.camera.framesPerSecond >= 11 && $stats.sources.camera.framesPerSecond <= 18" 30
         Assert-That 'the screens keep their own frame rate' ((Get-Js "$state.sources.filter(s => s.kind !== 'camera').every(s => s.frameRate === 30) && $state.sources.find(s => s.kind === 'camera').frameRate === 15") -eq $true)

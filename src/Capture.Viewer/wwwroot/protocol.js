@@ -3,9 +3,18 @@
 //
 // Text messages are JSON:
 //   capture -> viewer   {"type":"state", remoteControl, layout, recording, streaming, video, sources, audio, camera}
-//                       {"type":"error","message":...,"request":<id of the refused request, if it had one>}
-//                       {"type":"offer","sdp":...,"sources":{"<mid>":"<stream id>",...}}  and ICE candidates
-//   viewer -> capture   select, command and configure requests (built below), the WebRTC answer and ICE candidates
+//                       {"type":"error","message":...,"request":<id of the refused request, if it had one>,
+//                        "code":<for an error that answers no request: "webrtc" or "invalid">}
+//                       {"type":"offer","session":n,"sdp":...,"sources":{"<mid>":"<stream id>",...}}
+//                       ICE candidates, each with the "session" of its offer
+//                       {"type":"close","session":n,"reason":...,"failed":true|false}
+//   viewer -> capture   select, command, configure and restart requests (built below), the WebRTC
+//                       answer and ICE candidates, each with the "session" of the offer they answer
+//
+// WebRTC sessions are numbered. Only the offer and the close start and end one, never the state:
+// a state can be older than the offer that follows it. Signaling for any session but the current
+// one is ignored on both sides. When a session fails, on either side, the viewer asks for a new
+// one with {"type":"restart","session":n}; that needs no remote control.
 //
 // The state's audio.devices lists every audio device the capture client can record: recording
 // devices ("input") and playback devices ("output", recorded as what they play), each with its id,
@@ -55,6 +64,11 @@ export function pcmSamples(payload) {
 /** What a viewer window wants to be sent: these streams (ids), and the sound or not. */
 export function selectMessage(sources, audio) {
   return { type: 'select', sources, audio };
+}
+
+/** Asks for a new WebRTC session in place of the one numbered <session>, which failed. */
+export function restartMessage(session) {
+  return { type: 'restart', session };
 }
 
 /** Start, stop, pause or resume "recording" or "streaming". */

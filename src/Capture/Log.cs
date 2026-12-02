@@ -65,8 +65,42 @@ internal static class Log
         }
     }
 
+    /// <summary>
+    /// A message as it is written: control characters (which a viewer's text can carry) become
+    /// '?', the lines after the first are indented so that none of them passes for a log line of
+    /// its own, and a very long message is cut short.
+    /// </summary>
+    internal static string Printable(string message)
+    {
+        const int MaxLength = 8000;
+        var text = new System.Text.StringBuilder(Math.Min(message.Length, MaxLength) + 16);
+        foreach (char c in message.Length > MaxLength ? message.AsSpan(0, MaxLength) : message)
+        {
+            if (c == '\n')
+            {
+                text.Append("\n    ");
+            }
+            else if (c == '\r')
+            {
+                // Dropped: line breaks are written as '\n' above.
+            }
+            else
+            {
+                text.Append(char.IsControl(c) && c != '\t' ? '?' : c);
+            }
+        }
+
+        if (message.Length > MaxLength)
+        {
+            text.Append($" ... ({message.Length - MaxLength} more characters)");
+        }
+
+        return text.ToString();
+    }
+
     private static void Write(string level, string message, ConsoleColor? color)
     {
+        message = Printable(message);
         DateTime now = DateTime.Now;
         lock (Gate)
         {

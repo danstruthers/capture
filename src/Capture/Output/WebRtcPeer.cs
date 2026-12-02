@@ -28,6 +28,7 @@ internal sealed class WebRtcPeer
     private readonly bool _hasAudio;
     private readonly string _viewer;
     private readonly Action<string> _signal;
+    private readonly Action<string> _requestKeyFrame;
     private readonly object _sendLock = new();
     private readonly List<string> _earlyCandidates = [];
     private readonly uint _audioTimestampBase = (uint)Random.Shared.Next();
@@ -36,10 +37,25 @@ internal sealed class WebRtcPeer
     private volatile bool _connected;
     private int _ended;
 
+    /// <param name="session">The session's number among the viewer's (see <see cref="OfferMessage"/>).</param>
     /// <param name="viewer">Names the viewer in the log.</param>
     /// <param name="signal">Sends a text message (the offer, an ICE candidate) to the viewer.</param>
-    public WebRtcPeer(IReadOnlyList<StreamSource> sources, bool hasAudio, RTCConfiguration configuration, string h264Parameters, string viewer, Action<string> signal)
+    /// <param name="requestKeyFrame">
+    /// Asks the stream with this id for a key frame. Looked up when asked rather than kept: a stream
+    /// can be replaced while this session goes on, when this viewer does not watch it.
+    /// </param>
+    public WebRtcPeer(
+        int session,
+        IReadOnlyList<StreamSource> sources,
+        bool hasAudio,
+        RTCConfiguration configuration,
+        string h264Parameters,
+        string viewer,
+        Action<string> signal,
+        Action<string> requestKeyFrame)
     {
+        Session = session;
+        _requestKeyFrame = requestKeyFrame;
         _hasAudio = hasAudio;
         _viewer = viewer;
         _signal = signal;
@@ -72,6 +88,12 @@ internal sealed class WebRtcPeer
     public event Action<WebRtcPeer, bool>? Ended;
 
     public bool IsConnected => _connected;
+
+    /// <summary>The session's number among the viewer's.</summary>
+    public int Session { get; }
+
+    /// <summary>Whether this session has a track for exactly this stream: the same one, not one since put in its place.</summary>
+    public bool Carries(StreamSource source) => _videos.TryGetValue(source.Id, out VideoTrack? video) && video.Source == source;
 
     /// <summary>The H.264 payload type of each video section of an SDP description, by the section's media id (mid).</summary>
     internal static Dictionary<string, int> VideoPayloadTypesByMid(string sdp)
@@ -149,7 +171,7 @@ internal sealed class WebRtcPeer
         // A browser rejects a candidate that arrives ahead of the offer it belongs to.
         lock (_earlyCandidates)
         {
-            _signal(ViewerProtocol.Serialize(new OfferMessage(offer.sdp, sourceByMid)));
+            _signal(ViewerProtocol.Serialize(new OfferMessage(Session, offer.sdp, sourceByMid)));
             _offerSent = true;
             _earlyCandidates.ForEach(_signal);
             _earlyCandidates.Clear();
@@ -271,11 +293,11 @@ internal sealed class WebRtcPeer
         {
             if (_offerSent)
             {
-                _signal(candidate.toJSON());
+                _signal(ViewerProtocol.Candidate(candidate.toJSON(), Session));
             }
             else
             {
-                _earlyCandidates.Add(candidate.toJSON());
+                _earlyCandidates.Add(ViewerProtocol.Candidate(candidate.toJSON(), Session));
             }
         }
     }
@@ -324,7 +346,7 @@ internal sealed class WebRtcPeer
         foreach (VideoTrack video in matched.Length > 0 ? matched : videos)
         {
             Log.Debug($"Client {_viewer} requested a key frame of {video.Source.Id}.");
-            video.Source.RequestKeyFrame();
+            _requestKeyFrame(video.Source.Id);
         }
     }
 

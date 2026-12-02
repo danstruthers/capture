@@ -130,15 +130,22 @@ internal sealed class StreamServer : IDisposable
     }
 
     /// <summary>
-    /// Sets the video streams on offer. WebRTC sessions are set up again with one track per new
-    /// stream; viewers keep watching the streams they selected that still exist.
+    /// Sets the video streams on offer. A viewer watching a stream that is new, or that was put in
+    /// place of one with the same id, gets a new WebRTC session with a track for it; the others keep
+    /// theirs (a pop-out of one screen goes on when the camera is switched on, say). Viewers keep
+    /// watching the streams they selected that still exist.
     /// </summary>
     public void SetSources(IReadOnlyList<StreamSource> sources)
     {
+        StreamSource[] before = _sources;
         _sources = [.. sources];
+        HashSet<string> changed = [.. sources.Where(source => !before.Contains(source)).Select(source => source.Id)];
         foreach (ViewerConnection connection in _connections.Keys)
         {
-            connection.RestartPeer();
+            if (connection.WatchesAnyOf(changed))
+            {
+                connection.RestartPeer("the video streams changed");
+            }
         }
 
         Changed?.Invoke();
@@ -323,7 +330,7 @@ internal sealed class StreamServer : IDisposable
     internal void NotifyChanged() => Changed?.Invoke();
 
     /// <summary>A WebRTC session for a viewer, with a track for each of the current streams.</summary>
-    internal WebRtcPeer CreatePeer(string viewer, Action<string> signal)
+    internal WebRtcPeer CreatePeer(int session, string viewer, Action<string> signal)
     {
         var configuration = new RTCConfiguration { X_UseRtpFeedbackProfile = true };
         if (Settings.StunServer is { } stun)
@@ -341,7 +348,15 @@ internal sealed class StreamServer : IDisposable
             _ => "42e01f",
         };
 
-        return new WebRtcPeer(_sources, HasAudio, configuration, $"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id={profile}", viewer, signal);
+        return new WebRtcPeer(
+            session,
+            _sources,
+            HasAudio,
+            configuration,
+            $"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id={profile}",
+            viewer,
+            signal,
+            id => Find(id)?.RequestKeyFrame());
     }
 
     private StreamSource? Find(string sourceId) => Array.Find(_sources, source => source.Id == sourceId);

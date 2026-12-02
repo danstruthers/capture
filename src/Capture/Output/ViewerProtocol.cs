@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Capture.Audio;
 using Capture.Video;
@@ -29,10 +30,21 @@ internal enum VideoMode
 /// src/Capture.Viewer/wwwroot/viewer.js is the other side.
 /// <para>
 /// From the capture client: "state" (<see cref="StateMessage"/>, on connect, on every change and
-/// once a second), "error" (<see cref="ErrorMessage"/>), "offer" (<see cref="OfferMessage"/>) and
-/// ICE candidates. From a viewer: "select" (<see cref="SelectRequest"/>), "command"
-/// (<see cref="CommandRequest"/>), "configure" (<see cref="ConfigureRequest"/>), and the WebRTC
+/// once a second), "error" (<see cref="ErrorMessage"/>), "offer" (<see cref="OfferMessage"/>),
+/// "close" (<see cref="CloseMessage"/>) and ICE candidates. From a viewer: "select"
+/// (<see cref="SelectRequest"/>), "command" (<see cref="CommandRequest"/>), "configure"
+/// (<see cref="ConfigureRequest"/>), "restart" (<see cref="RestartRequest"/>), and the WebRTC
 /// answer and ICE candidates. JSON names are camelCase, and so are enum values ("h264").
+/// </para>
+/// <para>
+/// A WebRTC session is numbered: its offer, its ICE candidates and its close carry the number as
+/// "session", and so must the viewer's answer and candidates. Either side ignores signaling for a
+/// session other than its current one, so that nothing meant for a session that has been replaced
+/// reaches the new one. Only these messages end or start a session; the state does not.
+/// </para>
+/// <para>
+/// Both sides ignore fields they do not know. A message of a type the capture client does not
+/// know gets an error with code "invalid".
 /// </para>
 /// </summary>
 internal static class ViewerProtocol
@@ -55,7 +67,20 @@ internal static class ViewerProtocol
     public static string Serialize<T>(T message) => JsonSerializer.Serialize(message, Json);
 
     /// <param name="request">The "id" of the request this refuses, when the viewer gave one.</param>
-    public static string Error(string message, JsonElement? request = null) => Serialize(new ErrorMessage(message, request));
+    /// <param name="code">For an error that answers no request: what it is about (<see cref="ErrorCodes"/>).</param>
+    public static string Error(string message, JsonElement? request = null, string? code = null) => Serialize(new ErrorMessage(message, request, code));
+
+    /// <summary>An ICE candidate of the WebRTC session with this number: the browser's candidate JSON, with "session" added.</summary>
+    public static string Candidate(string candidateJson, int session)
+    {
+        JsonObject candidate = JsonNode.Parse(candidateJson)?.AsObject() ?? throw new ArgumentException("An ICE candidate has to be a JSON object.", nameof(candidateJson));
+        candidate["session"] = session;
+        return candidate.ToJsonString();
+    }
+
+    /// <summary>The "session" of a WebRTC answer or ICE candidate from a viewer; null if it has none.</summary>
+    public static int? SessionOf(JsonElement message) =>
+        message.TryGetProperty("session", out JsonElement value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int session) ? session : null;
 
     /// <summary>A binary media message: the header, then <paramref name="payload"/>.</summary>
     /// <param name="number">The stream number (screen number, 0 for the desktop); 0 for audio.</param>
@@ -209,20 +234,44 @@ internal sealed record AudioDeviceEntry(
     string? Problem,
     string? Format);
 
-/// <summary>A request was refused or failed.</summary>
+/// <summary>A request was refused or failed, or something went wrong that the viewer should know about.</summary>
 /// <param name="Request">The "id" the viewer gave the request, if it gave one.</param>
-internal sealed record ErrorMessage(string Message, JsonElement? Request)
+/// <param name="Code">For an error that answers no request, what it is about (<see cref="ErrorCodes"/>); null otherwise.</param>
+internal sealed record ErrorMessage(string Message, JsonElement? Request, string? Code)
 {
     [JsonPropertyOrder(-1)]
     public string Type => "error";
 }
 
+/// <summary>The "code" of an error that answers no request.</summary>
+internal static class ErrorCodes
+{
+    /// <summary>A WebRTC session could not be set up; the viewer may ask for another ("restart").</summary>
+    public const string WebRtc = "webrtc";
+
+    /// <summary>A message from the viewer that this capture client does not understand.</summary>
+    public const string Invalid = "invalid";
+}
+
 /// <summary>A WebRTC offer (H.264 mode).</summary>
+/// <param name="Session">
+/// Numbers this viewer's WebRTC sessions, counting up from 1. The answer and ICE candidates echo
+/// it, so that ones meant for an earlier session are told apart and ignored.
+/// </param>
 /// <param name="Sources">Which stream each video section carries, by the section's media id (mid).</param>
-internal sealed record OfferMessage(string Sdp, IReadOnlyDictionary<string, string> Sources)
+internal sealed record OfferMessage(int Session, string Sdp, IReadOnlyDictionary<string, string> Sources)
 {
     [JsonPropertyOrder(-1)]
     public string Type => "offer";
+}
+
+/// <summary>The capture client ended a WebRTC session: the viewer closes its side of it.</summary>
+/// <param name="Reason">For people: "streaming stopped", "the connection failed".</param>
+/// <param name="Failed">Whether it ended because it failed; the viewer may then ask for another ("restart").</param>
+internal sealed record CloseMessage(int Session, string Reason, bool Failed)
+{
+    [JsonPropertyOrder(-1)]
+    public string Type => "close";
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -230,17 +279,45 @@ internal sealed record OfferMessage(string Sdp, IReadOnlyDictionary<string, stri
 // ---------------------------------------------------------------------------------------------
 
 /// <summary>{"type":"select","sources":["screen1",...],"audio":true}: what one viewer wants to be sent.</summary>
-/// <param name="Sources">Stream ids; null means every stream.</param>
+/// <param name="Sources">Stream ids; null (no "sources") means every stream.</param>
+/// <param name="Audio">Whether to send the sound; without "audio", it is sent.</param>
 internal sealed record SelectRequest(IReadOnlySet<string>? Sources, bool Audio)
 {
+    /// <summary>Throws <see cref="RefusedException"/> if "sources" is not a list of stream ids, or "audio" not true or false.</summary>
     public static SelectRequest Parse(JsonElement message)
     {
-        HashSet<string>? sources = message.TryGetProperty("sources", out JsonElement list) && list.ValueKind == JsonValueKind.Array
-            ? [.. list.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String).Select(item => item.GetString()!)]
-            : null;
-        bool audio = !message.TryGetProperty("audio", out JsonElement value) || value.ValueKind != JsonValueKind.False;
+        HashSet<string>? sources = null;
+        if (message.TryGetProperty("sources", out JsonElement list))
+        {
+            sources = list.ValueKind == JsonValueKind.Array && list.EnumerateArray().All(item => item.ValueKind == JsonValueKind.String)
+                ? [.. list.EnumerateArray().Select(item => item.GetString()!)]
+                : throw new RefusedException("select: sources has to be a list of the state's stream ids.");
+        }
+
+        bool audio = true;
+        if (message.TryGetProperty("audio", out JsonElement value))
+        {
+            audio = value.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                _ => throw new RefusedException("select: audio has to be true or false."),
+            };
+        }
+
         return new SelectRequest(sources, audio);
     }
+}
+
+/// <summary>
+/// {"type":"restart","session":3}: the viewer's WebRTC session failed on its side, or the capture
+/// client said it ended because it failed; the viewer asks for a new one. Allowed without remote
+/// control: it only concerns this viewer.
+/// </summary>
+/// <param name="Session">The session that failed. A request about an earlier session than the current one is ignored: the new one is already on its way.</param>
+internal sealed record RestartRequest(int? Session)
+{
+    public static RestartRequest Parse(JsonElement message) => new(ViewerProtocol.SessionOf(message));
 }
 
 internal enum CommandTarget

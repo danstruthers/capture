@@ -73,6 +73,36 @@ public sealed class ViewerProtocolTests
         SelectRequest some = SelectRequest.Parse(Json("""{"type":"select","sources":["screen2"],"audio":false}"""));
         Assert.Equal(["screen2"], some.Sources!);
         Assert.False(some.Audio);
+        Assert.Empty(SelectRequest.Parse(Json("""{"type":"select","sources":[]}""")).Sources!);
+    }
+
+    [Theory]
+    [InlineData("""{"type":"select","sources":"screen1"}""", "sources")]
+    [InlineData("""{"type":"select","sources":["screen1",2]}""", "sources")]
+    [InlineData("""{"type":"select","sources":null}""", "sources")]
+    [InlineData("""{"type":"select","audio":"no"}""", "audio")]
+    [InlineData("""{"type":"select","audio":0}""", "audio")]
+    public void A_select_request_that_says_something_else_is_refused_rather_than_read_as_every_stream(string message, string setting)
+    {
+        Assert.Contains(setting, Assert.Throws<RefusedException>(() => SelectRequest.Parse(Json(message))).Message);
+    }
+
+    [Fact]
+    public void WebRTC_signaling_carries_the_session_it_belongs_to()
+    {
+        JsonElement offer = Json(ViewerProtocol.Serialize(new OfferMessage(3, "v=0", new Dictionary<string, string> { ["0"] = "screen1" })));
+        Assert.Equal(["type", "session", "sdp", "sources"], offer.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(3, offer.GetProperty("session").GetInt32());
+
+        JsonElement candidate = Json(ViewerProtocol.Candidate("""{"candidate":"candidate:1 1 udp 1 10.0.0.1 5000 typ host","sdpMid":"0","sdpMLineIndex":0}""", 3));
+        Assert.Equal("candidate:1 1 udp 1 10.0.0.1 5000 typ host", candidate.GetProperty("candidate").GetString());
+        Assert.Equal(3, ViewerProtocol.SessionOf(candidate));
+
+        JsonElement close = Json(ViewerProtocol.Serialize(new CloseMessage(3, "the connection failed", true)));
+        Assert.Equal(("close", 3, true), (close.GetProperty("type").GetString(), close.GetProperty("session").GetInt32(), close.GetProperty("failed").GetBoolean()));
+
+        Assert.Equal(4, RestartRequest.Parse(Json("""{"type":"restart","session":4}""")).Session);
+        Assert.Null(ViewerProtocol.SessionOf(Json("""{"type":"answer","sdp":"v=0","session":"4"}""")));
     }
 
     [Fact]
@@ -135,6 +165,10 @@ public sealed class ViewerProtocolTests
 
         Assert.Equal(("error", "No.", 42), (json.GetProperty("type").GetString(), json.GetProperty("message").GetString(), json.GetProperty("request").GetInt32()));
         Assert.Equal(JsonValueKind.Null, Json(ViewerProtocol.Error("No.")).GetProperty("request").ValueKind);
+        Assert.Equal(JsonValueKind.Null, json.GetProperty("code").ValueKind);
+
+        // One that answers no request says what it is about instead.
+        Assert.Equal("webrtc", Json(ViewerProtocol.Error("It failed.", code: ErrorCodes.WebRtc)).GetProperty("code").GetString());
     }
 
     [Fact]
