@@ -20,6 +20,7 @@ export class PcmPlayer {
     this.gain = this.context.createGain();
     this.gain.connect(this.context.destination);
     this.nextTime = 0;
+    this.draining = false;
     this.setMuted(muted);
   }
 
@@ -42,10 +43,22 @@ export class PcmPlayer {
     }
 
     const now = this.context.currentTime;
-    if (this.nextTime < now + 0.02) {
+    const ahead = this.nextTime - now;
+    if (ahead < 0.02) {
       this.nextTime = now + 0.1; // starting, or caught up with the data: put 100 ms in hand
-    } else if (this.nextTime > now + 0.6) {
-      return; // far too much queued (the tab was throttled, or clocks differ): drop to catch up
+      this.draining = false;
+    } else if (ahead > 0.6) {
+      // Far too much queued (a burst after a stall, a throttled tab, a slower clock here). Blocks
+      // arrive as fast as they play, so dropping only the ones above 0.6 s would keep the sound
+      // that far behind for good: drop until it is back to a normal margin.
+      this.draining = true;
+    }
+
+    if (this.draining) {
+      if (ahead > 0.15) {
+        return;
+      }
+      this.draining = false;
     }
 
     const source = this.context.createBufferSource();

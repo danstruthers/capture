@@ -84,6 +84,22 @@ public sealed class RecorderTests
     }
 
     [Fact]
+    public void The_key_frame_asked_for_starts_the_next_segment_even_if_it_lands_a_little_short()
+    {
+        var files = new FakeRecordingFiles();
+        Mp4Recorder recorder = files.NewRecorder(segmentLength: TimeSpan.FromSeconds(1));
+        Stream screen = Attach(recorder, "screen1")[0];
+        recorder.Start();
+
+        screen.Frames(from: 0, count: 10);           // the last one asks for a key frame
+        screen.Frame(Ms(1000) - 10, key: true);      // captured 1 µs early
+        recorder.Dispose();
+
+        Assert.Equal(["take-001.mp4", "take-002.mp4"], files.Created.Select(file => Path.GetFileName(file.Path)));
+        Assert.Equal(10, files.Named("take-001.mp4").Video.Count);
+    }
+
+    [Fact]
     public void A_write_error_stops_the_recording_and_finishes_the_file()
     {
         var files = new FakeRecordingFiles();

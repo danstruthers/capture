@@ -344,6 +344,12 @@ try {
         else {
             Write-Skipped "ticking devices needs a playback device and the default audio source; selected: $selectedAtStart"
         }
+
+        # Nothing else uses the audio now (no recording, no other viewer): muting lets it close.
+        Invoke-Click '#mute'
+        Assert-Eventually 'muting the page lets the capture client close its audio devices' "$state.audio.devices.filter(d => $state.audio.selected.includes(d.id)).every(d => d.status === 'idle')" 10
+        Invoke-Click '#mute'
+        Assert-Eventually 'unmuting opens them again and the sound comes back' "$state.audio.devices.filter(d => $state.audio.selected.includes(d.id)).some(d => d.status === 'capturing')" 20
     }
 
     Write-Host 'Streaming control'

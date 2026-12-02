@@ -318,7 +318,7 @@ internal sealed class Mp4Recorder : IDisposable
                         track.ResumePending = false;
                     }
 
-                    if (track.Segment is null || ShouldStartNewFile(track.Segment, frame))
+                    if (track.Segment is null || ShouldStartNewFile(track, track.Segment, frame))
                     {
                         StartNextFileLocked(track, frame);
                     }
@@ -442,7 +442,7 @@ internal sealed class Mp4Recorder : IDisposable
         }
     }
 
-    private bool ShouldStartNewFile(Segment segment, EncodedVideoFrame keyFrame)
+    private bool ShouldStartNewFile(Track track, Segment segment, EncodedVideoFrame keyFrame)
     {
         // A different SPS/PPS means a different encoder configuration (a new frame rate, or a fall
         // back from hardware to software); one MP4 video track cannot hold both.
@@ -451,7 +451,11 @@ internal sealed class Mp4Recorder : IDisposable
             return true;
         }
 
-        return _segmentLength is { } length && segment.FileTime(keyFrame.Timestamp) >= length;
+        // The key frame asked for at the end of a segment starts the next one, even if it lands a
+        // little short of the length (frame times are when each frame was captured, not exact
+        // multiples of the frame duration); otherwise the segment would run on to the next
+        // scheduled key frame.
+        return _segmentLength is { } length && (track.SegmentKeyFrameRequested || segment.FileTime(keyFrame.Timestamp) >= length);
     }
 
     /// <summary>Finishes the track's file, if it has one, and starts its next file with this key frame.</summary>

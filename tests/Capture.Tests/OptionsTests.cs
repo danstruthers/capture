@@ -257,4 +257,32 @@ public sealed class OptionsTests : IDisposable
     {
         Assert.Throws<ArgumentException>(() => Options.Load(["--config", Path.Combine(_directory, "missing.json")]));
     }
+
+    [Fact]
+    public void Help_is_shown_whatever_is_wrong_with_the_configuration_file()
+    {
+        string broken = Config("{ this is not JSON");
+
+        Assert.True(Options.Load(["--config", broken, "--help"]).Help);
+        Assert.True(Options.Load(["-?", "--config", broken]).Help);
+        Assert.Throws<ArgumentException>(() => Options.Load(["--config", broken]));
+    }
+
+    [Theory]
+    [InlineData("""{ "record": "false" }""", "\"record\" is on or off")]
+    [InlineData("""{ "verbose": 1 }""", "\"verbose\" is on or off")]
+    [InlineData("""{ "fps": true }""", "\"fps\" needs a value")]
+    public void A_value_of_the_wrong_kind_in_the_configuration_file_is_named(string json, string expected)
+    {
+        ArgumentException error = Assert.Throws<ArgumentException>(() => Options.Load(["--config", Config(json)]));
+
+        Assert.Contains(expected, error.Message);
+    }
+
+    [Fact]
+    public void A_duration_longer_than_can_be_waited_for_is_refused_before_anything_starts()
+    {
+        Assert.Equal(Options.MaxDurationSeconds, Load("--duration", "2000000").DurationSeconds);
+        Assert.Throws<ArgumentException>(() => Load("--duration", "31536000"));
+    }
 }

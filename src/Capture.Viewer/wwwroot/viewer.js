@@ -453,7 +453,8 @@ function syncSelection() {
   if (!s?.state || s.socket.readyState !== WebSocket.OPEN) {
     return;
   }
-  const message = selectMessage([...tiles.keys()].sort(), role.playsAudio);
+  // A muted page asks for no audio, so that the capture client can close its audio devices.
+  const message = selectMessage([...tiles.keys()].sort(), role.playsAudio && !muted);
   const key = JSON.stringify(message);
   if (key !== s.lastSelection) {
     s.lastSelection = key;
@@ -1857,6 +1858,7 @@ function setMuted(value) {
   }
   el.unmute.hidden = true;
   updatePlaybackControls();
+  syncSelection();
 }
 
 el.mute.addEventListener('click', () => setMuted(!muted));

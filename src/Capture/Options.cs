@@ -118,7 +118,7 @@ internal sealed class Options
             Value("--config", "<file>", "Configuration file to use instead of capture.json",
                 (_, _, _) => { }, commandLineOnly: true), // read before everything else, by FindConfigFile
             Value("--duration", "<seconds>", "Stop after this long (default: run until Ctrl+C)",
-                (o, name, value) => o.DurationSeconds = ParseDouble(name, value, 0.1, 31_536_000)),
+                (o, name, value) => o.DurationSeconds = ParseDouble(name, value, 0.1, MaxDurationSeconds)),
             Value("--stats", "<seconds>", "Status line interval; 0 turns it off (default: 5)",
                 (o, name, value) => o.StatsSeconds = ParseDouble(name, value, 0, 3600)),
             Switch("--list-devices", "List screens, cameras, audio devices and H.264 encoders", (o, on) => o.ListDevices = on, commandLineOnly: true),
@@ -203,6 +203,9 @@ internal sealed class Options
 
     public double? DurationSeconds { get; private set; }
 
+    /// <summary>About 23 days: waiting for longer than about 24.8 days (int.MaxValue milliseconds) is not possible.</summary>
+    internal const double MaxDurationSeconds = 2_000_000;
+
     public double StatsSeconds { get; private set; } = 5;
 
     public bool ListDevices { get; private set; }
@@ -220,7 +223,9 @@ internal sealed class Options
     /// </summary>
     public static Options Load(string[] args)
     {
-        string? configFile = FindConfigFile(args);
+        // Asking for help never depends on the configuration file, which might be what needs fixing.
+        bool help = args.Any(argument => ByName.TryGetValue(argument, out var known) && known.Option.Names.Contains("--help"));
+        string? configFile = help ? null : FindConfigFile(args);
         var options = new Options { ConfigFile = configFile };
 
         if (configFile is not null)
@@ -261,6 +266,18 @@ internal sealed class Options
             IEnumerable<JsonElement> values = property.Value.ValueKind == JsonValueKind.Array ? property.Value.EnumerateArray() : [property.Value];
             foreach (JsonElement value in values)
             {
+                // Said here, naming the key: as command-line arguments these would only give a puzzling error.
+                bool isSwitch = known.Option is { Kind: OptionKind.Switch };
+                if (isSwitch && value.ValueKind is JsonValueKind.String or JsonValueKind.Number)
+                {
+                    throw new ArgumentException($"\"{property.Name}\" is on or off: write true or false, without quotes.");
+                }
+
+                if (known.Option is { Kind: not OptionKind.Switch } && value.ValueKind == JsonValueKind.True)
+                {
+                    throw new ArgumentException($"\"{property.Name}\" needs a value, such as \"{property.Name}\": {known.Option.ValueName}.");
+                }
+
                 switch (value.ValueKind)
                 {
                     case JsonValueKind.True:

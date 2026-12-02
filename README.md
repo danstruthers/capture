@@ -154,8 +154,9 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
 ```
 
 - **Nothing runs unless it is needed.** A stream is only captured while it is recorded or while a
-  viewer is watching it, and audio devices are only open while something uses them. An idle
-  capture client uses no CPU and does not hold the microphone.
+  viewer is watching it, and audio devices are only open while something uses them (a viewer with
+  its sound muted does not count). An idle capture client uses no CPU and does not hold the
+  microphone.
 - **One clock.** Video frames are stamped when captured; audio is placed by the devices' own
   timestamps on the same clock, so sound and pictures line up across all streams, in the files and
   in the stream.

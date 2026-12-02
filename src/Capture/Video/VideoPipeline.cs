@@ -370,6 +370,14 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
                 long now = _clock.Now;
                 long wait = next - now;
+                long currentInterval = MediaClock.TicksPerSecond / _frameRate;
+                if (wait > currentInterval)
+                {
+                    // The frame rate just went up: the next frame is due sooner than the old schedule says.
+                    next = now + currentInterval;
+                    wait = currentInterval;
+                }
+
                 if (wait > 0)
                 {
                     if (wait > 20_000)
@@ -432,10 +440,10 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 Interlocked.Increment(ref _framesCaptured);
 
                 next += interval;
-                if (now - next > interval || next - now > interval)
+                if (now - next > interval)
                 {
-                    // More than a frame off schedule (a stall, or the frame rate just changed): restart
-                    // the schedule from here instead of bursting to catch up.
+                    // More than a frame behind schedule (a stall): restart the schedule from here
+                    // instead of bursting to catch up.
                     next = now + interval;
                 }
             }

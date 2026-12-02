@@ -20,7 +20,8 @@ internal sealed class StatusLine : IDisposable
     private readonly Timer _timer;
 
     // The figures at the last line, to report the change since. Only the timer thread uses them.
-    private readonly Dictionary<string, VideoStats> _lastStats = [];
+    // By pipeline, not by stream id: a stream that is rebuilt (a new camera, a new layout) keeps its id but starts counting again.
+    private readonly Dictionary<VideoPipeline, VideoStats> _lastStats = [];
     private long _lastAudioFrames;
     private long _lastTime;
     private bool _wasIdle;
@@ -53,22 +54,22 @@ internal sealed class StatusLine : IDisposable
             }
 
             var parts = new List<string>();
-            var current = new Dictionary<string, VideoStats>();
+            var current = new Dictionary<VideoPipeline, VideoStats>();
             foreach (VideoPipeline pipeline in _pipelines())
             {
                 string id = pipeline.Id;
                 VideoStats stats = pipeline.GetStats();
-                current[id] = stats;
-                if (DescribeStream(id, stats, _lastStats.GetValueOrDefault(id), seconds) is { } line)
+                current[pipeline] = stats;
+                if (DescribeStream(id, stats, _lastStats.GetValueOrDefault(pipeline), seconds) is { } line)
                 {
                     parts.Add(line);
                 }
             }
 
             _lastStats.Clear();
-            foreach ((string id, VideoStats stats) in current)
+            foreach ((VideoPipeline pipeline, VideoStats stats) in current)
             {
-                _lastStats[id] = stats;
+                _lastStats[pipeline] = stats;
             }
 
             // Read every time, so that the first line after an idle spell covers only its own interval.

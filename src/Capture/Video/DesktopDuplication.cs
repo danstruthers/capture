@@ -399,7 +399,10 @@ internal sealed unsafe class DesktopDuplication : IDisposable
             byte* source = (byte*)mapped.pData;
             byte* target = (byte*)destination;
 
-            if (mapped.RowPitch == destinationStride)
+            // One block only when the rows fill the destination's rows exactly: a screen narrower than
+            // the area it is copied into (the desktop layout) must not overwrite what lies beside it,
+            // nor run past the end of the area from its last row.
+            if (mapped.RowPitch == destinationStride && rowBytes == destinationStride)
             {
                 long total = (long)destinationStride * _height;
                 Buffer.MemoryCopy(source, target, total, total);
