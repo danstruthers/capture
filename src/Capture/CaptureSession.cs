@@ -252,16 +252,17 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     }
 
     /// <summary>
-    /// Applies the settings of a "configure" request, which were all checked when it was read.
-    /// (Applying one can still be refused by what it needs, such as an audio device or a camera that cannot be opened.)
+    /// Applies the settings of a "configure" request. Their values were checked when it was read;
+    /// here, before anything is applied, each is checked against what there is (audio on, the
+    /// devices and the camera connected, the screens there), so that a request that cannot be
+    /// carried out changes nothing. They are then applied in this order: frame rate, camera, video
+    /// mode, layout, audio. Only a device that fails as it is opened can still refuse a setting
+    /// after the ones before it have been applied.
     /// </summary>
     public void Configure(ConfigureRequest settings)
     {
         RefuseIfShuttingDown();
-        if (settings.VideoMode is not null && _server is null)
-        {
-            throw new RefusedException("The capture client was started without its server (--no-server).");
-        }
+        Check(settings);
 
         try
         {
@@ -303,6 +304,40 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             {
                 OnStateChanged();
             }
+        }
+    }
+
+    /// <summary>Refuses a "configure" request that could not be carried out, naming the setting, before anything is applied. Changes nothing.</summary>
+    private void Check(ConfigureRequest settings)
+    {
+        if (settings.VideoMode is not null && _server is null)
+        {
+            throw new RefusedException("videoMode: the capture client was started without its server (--no-server).");
+        }
+
+        if (settings.Camera is { } camera && camera != ConfigureRequest.NoCamera
+            && (_camera?.Source as CameraCapturer)?.Device.Id != camera
+            && !CameraDevices.Enumerate().Any(device => device.Id == camera))
+        {
+            throw new RefusedException("camera: that camera is not connected (any more).");
+        }
+
+        if (settings.Layout is not null)
+        {
+            try
+            {
+                DisplayInfo.Select(_options.Screens);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                throw new RefusedException($"layout: {ex.Message}", ex);
+            }
+        }
+
+        if (settings.AudioDevices is { } entries)
+        {
+            AudioDeviceSupervisor devices = _audio?.Devices ?? throw new RefusedException("audioDevices: audio is turned off on the capture client (--no-audio).");
+            devices.Check(entries);
         }
     }
 

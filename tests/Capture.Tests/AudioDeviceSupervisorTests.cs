@@ -97,6 +97,26 @@ public sealed class AudioDeviceSupervisorTests : IDisposable
     }
 
     [Fact]
+    public void A_selection_can_be_checked_without_opening_or_changing_anything()
+    {
+        _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true);
+        _endpoints.Add("busy", AudioDeviceKind.Input).FailsToOpen = true;
+        _endpoints.Add("unplugged", AudioDeviceKind.Output).Connected = false;
+        AudioDeviceSupervisor devices = Devices("mic");
+        devices.SetActive(true);
+        Settle();
+
+        devices.Check(["mic", "busy"]); // that it fails to open is only found out by opening it
+        Assert.Contains("not connected", Assert.Throws<RefusedException>(() => devices.Check(["mic", "unplugged"])).Message);
+        Assert.Throws<RefusedException>(() => devices.Check(["no-such-device"]));
+        Assert.Throws<RefusedException>(() => devices.Check([.. Enumerable.Range(0, AudioSelection.MaxEntries + 1).Select(i => $"device{i}")]));
+
+        Settle();
+        Assert.Equal(["mic"], devices.Selection);
+        Assert.Equal(["mic"], _endpoints.OpenIds);
+    }
+
+    [Fact]
     public void A_slow_device_does_not_hold_up_the_others()
     {
         _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true);

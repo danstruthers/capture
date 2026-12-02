@@ -123,17 +123,52 @@ internal sealed class AudioDeviceSupervisor : IDisposable
     }
 
     /// <summary>
+    /// Whether <see cref="SetSelection"/> would take this selection, as far as can be told without
+    /// opening anything: throws <see cref="RefusedException"/> as it would if there are too many
+    /// entries, or one that is new names no device or one that is not connected. Changes nothing.
+    /// </summary>
+    public void Check(IEnumerable<string> entries)
+    {
+        string[] selection = CheckCount(entries);
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            CheckAddedLocked(selection, [.. selection.Except(_selection, AudioDevices.IdComparer)]);
+        }
+    }
+
+    /// <summary>The selection as <see cref="SetSelection"/> keeps it; throws if it has too many entries.</summary>
+    private static string[] CheckCount(IEnumerable<string> entries)
+    {
+        string[] selection = AudioSelection.Normalize(entries);
+        return selection.Length > AudioSelection.MaxEntries
+            ? throw new RefusedException($"At most {AudioSelection.MaxEntries} audio devices can be selected.")
+            : selection;
+    }
+
+    /// <summary>Resolves the selection; throws if an entry that is new in it cannot be recorded.</summary>
+    private Dictionary<string, Resolution> CheckAddedLocked(string[] selection, string[] added)
+    {
+        Dictionary<string, Resolution> resolved = ResolveAll(selection);
+        foreach (string entry in added)
+        {
+            if (resolved[entry].Problem is { } problem)
+            {
+                throw new RefusedException($"{Label(entry, resolved[entry].Device)} cannot be recorded: {problem}.");
+            }
+        }
+
+        return resolved;
+    }
+
+    /// <summary>
     /// Selects what to record. Throws <see cref="RefusedException"/>, leaving the current
     /// selection in place, if a newly selected entry cannot be recorded: it names no device, its
     /// device is not connected, or (while active) the device cannot be opened.
     /// </summary>
     public void SetSelection(IEnumerable<string> entries)
     {
-        string[] selection = AudioSelection.Normalize(entries);
-        if (selection.Length > AudioSelection.MaxEntries)
-        {
-            throw new RefusedException($"At most {AudioSelection.MaxEntries} audio devices can be selected.");
-        }
+        string[] selection = CheckCount(entries);
 
         // Decided under the lock...
         Dictionary<string, Resolution> resolved;
@@ -147,14 +182,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
                 return;
             }
 
-            resolved = ResolveAll(selection);
-            foreach (string entry in added)
-            {
-                if (resolved[entry].Problem is { } problem)
-                {
-                    throw new RefusedException($"{Label(entry, resolved[entry].Device)} cannot be recorded: {problem}.");
-                }
-            }
+            resolved = CheckAddedLocked(selection, added);
 
             // While active, what was just selected is opened now: if it cannot be, the person is told and nothing changes.
             needed = _active
