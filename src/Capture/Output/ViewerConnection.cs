@@ -613,6 +613,12 @@ internal sealed class ViewerSocket : WebSocketBehavior, IViewerSocket
     // Set on the thread that opens the connection, read on the one that receives from it.
     private volatile ViewerConnection? _connection;
 
+    // An error made the connection unusable. WebSocketSharp reports a send that failed (the viewer
+    // dropped the connection) through OnError rather than by throwing, and a viewer that vanished
+    // without closing may never raise OnClose: without this, such a connection would be thought
+    // alive for ever, keeping its place among the clients and its streams captured.
+    private volatile bool _broken;
+
     public StreamServer Server { get; set; } = null!;
 
     public string RemoteEndPoint { get; private set; } = "client";
@@ -620,27 +626,23 @@ internal sealed class ViewerSocket : WebSocketBehavior, IViewerSocket
     public string? QueryValue(string name) => Context.QueryString[name];
 
     /// <summary>Sends now, on the calling thread; only the connection's sender thread calls this.</summary>
-    public bool SendText(string text)
-    {
-        try
-        {
-            Context.WebSocket.Send(text);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            AppLog.Debug($"Send to {RemoteEndPoint} failed: {ex.Message}");
-            return false;
-        }
-    }
+    public bool SendText(string text) => Send(() => Context.WebSocket.Send(text));
 
     /// <summary>Sends now, on the calling thread; only the connection's sender thread calls this.</summary>
-    public bool SendBytes(byte[] data)
+    public bool SendBytes(byte[] data) => Send(() => Context.WebSocket.Send(data));
+
+    /// <summary>False if the send failed: it threw, or it raised <see cref="OnError"/> (which happens on this thread, inside the send).</summary>
+    private bool Send(Action send)
     {
+        if (_broken)
+        {
+            return false;
+        }
+
         try
         {
-            Context.WebSocket.Send(data);
-            return true;
+            send();
+            return !_broken && Context.WebSocket.ReadyState == WebSocketState.Open;
         }
         catch (Exception ex)
         {
@@ -684,5 +686,10 @@ internal sealed class ViewerSocket : WebSocketBehavior, IViewerSocket
 
     protected override void OnClose(CloseEventArgs e) => _connection?.Close("client disconnected");
 
-    protected override void OnError(WebSocketSharp.ErrorEventArgs e) => AppLog.Debug($"WebSocket error for {RemoteEndPoint}: {e.Message}");
+    protected override void OnError(WebSocketSharp.ErrorEventArgs e)
+    {
+        // The next send reports the failure, and the connection's sender then closes it.
+        _broken = true;
+        AppLog.Debug($"WebSocket error for {RemoteEndPoint}: {e.Message}");
+    }
 }
