@@ -496,7 +496,9 @@ carrying on in new files; a layout that cannot be set up being refused with noth
 camera that fails being dropped while the screens carry on; screens that fail ending the capture,
 said once; and shutting down saving playable files and letting go of every source.
 
-Camera modes are chosen, and cameras found by number and name, in tests with made-up cameras;
+Camera modes are chosen, cameras found by number and name, and a camera's picture copied out of
+Media Foundation's buffers (top-down, bottom-up, padded rows, buffers too small to hold it), in
+tests that need no camera;
 with a real camera, tests check that it delivers pictures only while they are wanted and that its
 stream is encoded at its own frame rate.
 

@@ -352,12 +352,31 @@ internal sealed unsafe class CameraCapturer : ICameraSource
     }
 
     /// <summary>
-    /// Copies a picture the source reader delivered into the latest picture. The rows are read
-    /// through IMF2DBuffer where the buffer has it, as it knows which way up they are.
+    /// Copies a picture the source reader delivered into the latest picture.
     /// </summary>
     private void Store(IMFMediaBuffer* buffer, int defaultStride)
     {
-        int rowBytes = Width * 4;
+        lock (_frameLock)
+        {
+            CopyRows(buffer, defaultStride, Width, Height, (byte*)_latest);
+            _fresh = true;
+        }
+
+        Volatile.Write(ref _lastSign, Environment.TickCount64);
+        Interlocked.Increment(ref _framesReceived);
+    }
+
+    /// <summary>
+    /// Copies a <paramref name="width"/> x <paramref name="height"/> BGRX picture from a camera's
+    /// buffer to <paramref name="destination"/>, top row first, rows packed. The rows are read
+    /// through IMF2DBuffer where the buffer has it, as it knows which way up they are; otherwise
+    /// <paramref name="defaultStride"/> says (negative: the bottom row comes first). Throws, copying
+    /// nothing, when the buffer is too short or its rows too narrow for the picture: reading on
+    /// would go past its end.
+    /// </summary>
+    internal static void CopyRows(IMFMediaBuffer* buffer, int defaultStride, int width, int height, byte* destination)
+    {
+        int rowBytes = width * 4;
         byte* scan0 = null;
         int pitch = 0;
         IMF2DBuffer* buffer2D = Com.QueryInterface<IMF2DBuffer>((IUnknown*)buffer);
@@ -367,9 +386,9 @@ internal sealed unsafe class CameraCapturer : ICameraSource
             {
                 uint length = 0;
                 Mf.Check(buffer2D->GetContiguousLength(&length), "IMF2DBuffer.GetContiguousLength");
-                if (length < rowBytes * Height)
+                if (length < rowBytes * height)
                 {
-                    throw new InvalidOperationException($"The camera delivered a picture of {length} bytes where {rowBytes * Height} were expected.");
+                    throw new InvalidOperationException($"The camera delivered a picture of {length} bytes where {rowBytes * height} were expected.");
                 }
 
                 Mf.Check(buffer2D->Lock2D(&scan0, &pitch), "IMF2DBuffer.Lock2D");
@@ -380,14 +399,14 @@ internal sealed unsafe class CameraCapturer : ICameraSource
                 uint length = 0;
                 Mf.Check(buffer->Lock(&start, null, &length), "IMFMediaBuffer.Lock");
                 pitch = defaultStride;
-                int rows = Math.Abs(pitch) * Height;
+                int rows = Math.Abs(pitch) * height;
                 if (length < rows)
                 {
                     buffer->Unlock();
                     throw new InvalidOperationException($"The camera delivered {length} bytes where {rows} were expected.");
                 }
 
-                scan0 = pitch >= 0 ? start : start + (Height - 1) * -pitch; // a negative stride: bottom-up rows
+                scan0 = pitch >= 0 ? start : start + (height - 1) * -pitch; // a negative stride: bottom-up rows
             }
 
             try
@@ -398,18 +417,10 @@ internal sealed unsafe class CameraCapturer : ICameraSource
                     throw new InvalidOperationException($"The camera delivered rows of {Math.Abs(pitch)} bytes where {rowBytes} were expected.");
                 }
 
-                Volatile.Write(ref _lastSign, Environment.TickCount64);
-                lock (_frameLock)
+                for (int y = 0; y < height; y++)
                 {
-                    for (int y = 0; y < Height; y++)
-                    {
-                        Buffer.MemoryCopy(scan0 + y * pitch, (void*)(_latest + y * rowBytes), rowBytes, rowBytes);
-                    }
-
-                    _fresh = true;
+                    Buffer.MemoryCopy(scan0 + y * pitch, destination + y * rowBytes, rowBytes, rowBytes);
                 }
-
-                Interlocked.Increment(ref _framesReceived);
             }
             finally
             {
