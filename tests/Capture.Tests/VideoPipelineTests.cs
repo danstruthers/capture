@@ -33,6 +33,39 @@ public sealed unsafe class VideoPipelineTests
     }
 
     [FactNeeding(Needs.MediaFoundation)]
+    public void A_hardware_encoder_that_fails_mid_stream_is_replaced_and_the_video_goes_on_from_a_key_frame()
+    {
+        int faults = 0;
+        using var frames = new BlockingCollection<EncodedVideoFrame>();
+        using VideoPipeline pipeline = StartPipeline(
+            new FakeFrameSource(),
+            frames,
+            EncoderPreference.Auto,
+            (config, _) => new H264Encoder(new AsyncTransformSimulator { ErrorEventAfter = 20 }.AsTransform(), activate: null, "simulated hardware encoder", isHardware: true, config));
+        pipeline.Faulted += _ => Interlocked.Increment(ref faults);
+
+        // It works for a while (the device is lost after 20 frames), then the software encoder takes over.
+        for (int i = 0; i < 10; i++)
+        {
+            Assert.True(frames.TryTake(out _, Patience), "no video from the hardware encoder");
+        }
+
+        Assert.True(SpinWait.SpinUntil(() => !pipeline.EncoderIsHardware, Patience), "the failed encoder was not replaced");
+        Assert.Equal(H264Encoders.SoftwareEncoderName, pipeline.EncoderName);
+
+        // Frames the old encoder delivered before it failed may still be queued; then the new one's begin with a key frame.
+        EncodedVideoFrame? frame;
+        do
+        {
+            Assert.True(frames.TryTake(out frame, Patience), "no video after the switch");
+        }
+        while (!frame!.IsKeyFrame);
+
+        Assert.True(frames.TryTake(out _, Patience), "the video stopped after the switch");
+        Assert.Equal(0, faults);
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
     public void A_new_frame_rate_gets_a_new_encoder_whose_video_begins_with_a_key_frame()
     {
         using var frames = new BlockingCollection<EncodedVideoFrame>();

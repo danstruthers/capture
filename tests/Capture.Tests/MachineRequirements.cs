@@ -32,6 +32,9 @@ public enum Needs
 
     /// <summary>Media Foundation with its H.264 encoder (not on Windows Server without the Media Foundation feature, nor on N editions without the Media Feature Pack).</summary>
     MediaFoundation = 64,
+
+    /// <summary>A hardware H.264 encoder (a GPU's), which many PCs have and some do not.</summary>
+    HardwareEncoder = 128,
 }
 
 /// <summary>A test that is skipped, saying why, on a machine without what it <see cref="Needs"/>.</summary>
@@ -137,6 +140,28 @@ internal static unsafe class Machine
 
     public static IReadOnlyList<CameraDevice> Cameras => s_cameras.Value;
 
+    public static IReadOnlyList<string> HardwareEncoders => s_hardwareEncoders.Value;
+
+    private static readonly Lazy<IReadOnlyList<string>> s_hardwareEncoders = new(() =>
+    {
+        try
+        {
+            Mf.Startup();
+            try
+            {
+                return H264Encoders.ListHardware();
+            }
+            finally
+            {
+                Mf.Shutdown();
+            }
+        }
+        catch (Exception)
+        {
+            return [];
+        }
+    });
+
     public static bool HasMediaFoundation => s_mediaFoundation.Value;
 
     /// <summary>
@@ -191,6 +216,11 @@ internal static unsafe class Machine
         if (needs.HasFlag(Needs.Camera) && Cameras.Count == 0)
         {
             return "needs a camera";
+        }
+
+        if (needs.HasFlag(Needs.HardwareEncoder) && HardwareEncoders.Count == 0)
+        {
+            return "needs a hardware H.264 encoder";
         }
 
         return null;

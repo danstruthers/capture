@@ -31,6 +31,10 @@ param(
     # the WebRTC media go through that adapter, and that the page served at that address may connect.
     [string]$Bind = '127.0.0.1',
 
+    # The H.264 encoder the capture client uses (--encoder): hardware checks this PC's own encoder end to end.
+    [ValidateSet('auto', 'hardware', 'software')]
+    [string]$Encoder = 'auto',
+
     # Keep the recordings and logs (in a folder under the temp directory) instead of deleting them.
     [switch]$KeepOutput,
 
@@ -242,7 +246,7 @@ try {
     # The duration is a safety net: capture.exe ends by itself if this script dies without stopping it.
     function Start-Capture([string]$log) {
         Start-Process -FilePath $captureExe -WorkingDirectory $work -PassThru -WindowStyle Hidden `
-            -ArgumentList @('--config', $config, '--bind', $Bind, '--port', $CapturePort, '--layout', 'separate', '--no-record', '--output-dir', '.', '--stats', '0', '--duration', '600', '--token', $token) `
+            -ArgumentList @('--config', $config, '--bind', $Bind, '--port', $CapturePort, '--layout', 'separate', '--no-record', '--output-dir', '.', '--stats', '0', '--duration', '600', '--token', $token, '--encoder', $Encoder) `
             -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     }
     $capture = Start-Capture $captureLog

@@ -30,12 +30,15 @@ internal sealed unsafe class AsyncTransformSimulator
     private readonly IMFTransform* _inner;
     private readonly ICodecAPI* _innerCodecApi;
     private readonly IMFAttributes* _attributes;
-    private readonly BlockingCollection<uint> _events = [];
+    private readonly BlockingCollection<(uint Type, HRESULT Status)> _events = [];
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Queue<ComPtr<IMFSample>> _outputs = new();
     private readonly object _lock = new();
     private int _inputRequests;
     private uint _outputBufferSize;
+    private int _outputsGiven;
+    private bool _streamChangePending;
+    private bool _errorSent;
 
     public AsyncTransformSimulator()
     {
@@ -60,6 +63,28 @@ internal sealed unsafe class AsyncTransformSimulator
 
     /// <summary>When false the transform accepts input but never produces anything, like a hung driver.</summary>
     public bool ProducesOutput { get; set; } = true;
+
+    /// <summary>How many inputs it asks for at the start, before any comes; hardware encoders often ask for several.</summary>
+    public int InputRequestsAtStart { get; set; } = 1;
+
+    /// <summary>Once it has taken this many inputs it asks for no more, as a busy encoder that falls behind.</summary>
+    public int? StopRequestingInputAfter { get; set; }
+
+    /// <summary>Once it has taken this many inputs it sends an MEError event, as a device that was lost.</summary>
+    public int? ErrorEventAfter { get; set; }
+
+    /// <summary>Once it has taken this many inputs every further ProcessInput fails.</summary>
+    public int? FailProcessInputAfter { get; set; }
+
+    /// <summary>
+    /// Before handing out this output (counting from 0), ProcessOutput answers once with
+    /// MF_E_TRANSFORM_STREAM_CHANGE and announces the output again, as an encoder that changes its
+    /// output type mid-stream: the caller has to set the output type again.
+    /// </summary>
+    public int? StreamChangeBeforeOutput { get; set; }
+
+    /// <summary>How many times the output type was set after a stream change.</summary>
+    public int OutputTypeChanges { get; private set; }
 
     public int InputsAccepted { get; private set; }
 
@@ -92,6 +117,14 @@ internal sealed unsafe class AsyncTransformSimulator
             return MF_E_TRANSFORM_ASYNC_LOCKED;
         }
 
+        if (isOutput && _streamChangePending)
+        {
+            // The type the caller chose after the stream change; the wrapped encoder keeps its own.
+            _streamChangePending = false;
+            OutputTypeChanges++;
+            return S_OK;
+        }
+
         return isOutput ? _inner->SetOutputType(stream, type, flags) : _inner->SetInputType(stream, type, flags);
     }
 
@@ -109,12 +142,15 @@ internal sealed unsafe class AsyncTransformSimulator
 
         if (message == MFT_MESSAGE_NOTIFY_START_OF_STREAM)
         {
-            RequestInput();
+            for (int i = 0; i < InputRequestsAtStart; i++)
+            {
+                RequestInput();
+            }
         }
         else if (message == MFT_MESSAGE_COMMAND_DRAIN)
         {
             PullOutputs();
-            _events.Add(METransformDrainComplete);
+            _events.Add((METransformDrainComplete, S_OK));
         }
 
         return hr;
@@ -129,8 +165,20 @@ internal sealed unsafe class AsyncTransformSimulator
                 return MF_E_NOTACCEPTING; // input is only allowed in answer to a request
             }
 
+            if (InputsAccepted >= FailProcessInputAfter)
+            {
+                return E.E_FAIL;
+            }
+
             _inputRequests--;
             InputsAccepted++;
+        }
+
+        if (InputsAccepted >= ErrorEventAfter && !_errorSent)
+        {
+            _errorSent = true;
+            _events.Add((MEError, E.E_FAIL));
+            return S_OK;
         }
 
         if (ProducesOutput)
@@ -144,7 +192,11 @@ internal sealed unsafe class AsyncTransformSimulator
             PullOutputs();
         }
 
-        RequestInput();
+        if (StopRequestingInputAfter is null || InputsAccepted < StopRequestingInputAfter)
+        {
+            RequestInput();
+        }
+
         return S_OK;
     }
 
@@ -154,10 +206,19 @@ internal sealed unsafe class AsyncTransformSimulator
         ComPtr<IMFSample> sample;
         lock (_lock)
         {
+            if (_outputsGiven == StreamChangeBeforeOutput && OutputTypeChanges == 0 && !_streamChangePending)
+            {
+                _streamChangePending = true;
+                _events.Add((METransformHaveOutput, S_OK)); // the output is still there, to be asked for again
+                return MF_E_TRANSFORM_STREAM_CHANGE;
+            }
+
             if (!_outputs.TryDequeue(out sample))
             {
                 return E.E_UNEXPECTED; // output is only allowed in answer to an announcement
             }
+
+            _outputsGiven++;
         }
 
         // The caller takes over this reference, as it would from a real transform that provides samples.
@@ -170,9 +231,9 @@ internal sealed unsafe class AsyncTransformSimulator
         *mediaEvent = null;
         try
         {
-            uint type = _events.Take(_shutdown.Token);
+            (uint type, HRESULT status) = _events.Take(_shutdown.Token);
             Guid none = Guid.Empty;
-            return MFCreateMediaEvent(type, &none, S_OK, null, mediaEvent);
+            return MFCreateMediaEvent(type, &none, status, null, mediaEvent);
         }
         catch (OperationCanceledException)
         {
@@ -197,7 +258,7 @@ internal sealed unsafe class AsyncTransformSimulator
             _inputRequests++;
         }
 
-        _events.Add(METransformNeedInput);
+        _events.Add((METransformNeedInput, S_OK));
     }
 
     /// <summary>Moves whatever the software encoder has finished into the output queue and announces each sample.</summary>
@@ -221,7 +282,7 @@ internal sealed unsafe class AsyncTransformSimulator
                 _outputs.Enqueue(Com.Own(sample));
             }
 
-            _events.Add(METransformHaveOutput);
+            _events.Add((METransformHaveOutput, S_OK));
         }
     }
 

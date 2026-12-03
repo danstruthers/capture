@@ -11,10 +11,40 @@ public unsafe class H264EncoderTests
 {
     private const string SimulatedName = "simulated hardware encoder";
 
-    private static H264Encoder CreateSimulated(out AsyncTransformSimulator simulator, bool producesOutput = true)
+    private static H264Encoder CreateSimulated(out AsyncTransformSimulator simulator, bool producesOutput = true, Action<AsyncTransformSimulator>? configure = null)
     {
         simulator = new AsyncTransformSimulator { ProducesOutput = producesOutput };
+        configure?.Invoke(simulator);
         return new H264Encoder(simulator.AsTransform(), activate: null, SimulatedName, isHardware: true, TestFrames.Config);
+    }
+
+    /// <summary>A synthetic frame converted to NV12, as the pipeline hands it to the encoder.</summary>
+    private static IMFSample* Frame(VideoConverter converter, int index)
+    {
+        IMFSample* screen = TestFrames.Create(index);
+        IMFSample* nv12 = converter.Convert(screen, TestFrames.TimeOf(index), TestFrames.Config.FrameDuration);
+        Com.Release(screen);
+        return nv12;
+    }
+
+    private static VideoConverter Converter() =>
+        VideoConverter.ToNv12(TestFrames.Width, TestFrames.Height, TestFrames.Width, TestFrames.Height, bt709: false);
+
+    /// <summary>Encodes frames until the encoder refuses one, as it does once it has failed; returns what it threw.</summary>
+    private static Exception EncodeUntilRefused(H264Encoder encoder, int atMost = 60)
+    {
+        using VideoConverter converter = Converter();
+        for (int i = 0; i < atMost; i++)
+        {
+            if (Record.Exception(() => encoder.Encode(Frame(converter, i))) is { } refused)
+            {
+                return refused;
+            }
+
+            Thread.Sleep(20); // the failure arrives on the encoder's event thread
+        }
+
+        throw new Xunit.Sdk.XunitException($"the encoder took {atMost} frames without failing");
     }
 
     /// <summary>Converts and encodes synthetic frames 0..count-1; returns the frames the encoder delivered, including those flushed on dispose.</summary>
@@ -140,6 +170,109 @@ public unsafe class H264EncoderTests
 
         Assert.Equal(1, simulator.KeyFrameRequests);
         Assert.Equal([0, 7], Enumerable.Range(0, frames.Count).Where(i => frames[i].IsKeyFrame));
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void With_several_inputs_asked_for_at_once_every_frame_comes_out_in_order()
+    {
+        H264Encoder encoder = CreateSimulated(out AsyncTransformSimulator simulator, configure: s => s.InputRequestsAtStart = 3);
+
+        List<EncodedVideoFrame> frames = Encode(encoder, 20);
+
+        AssertWellFormedStream(frames, 20);
+        Assert.Equal(20, simulator.InputsAccepted);
+        Assert.Equal(0, encoder.DroppedInputs);
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void Frames_an_encoder_has_not_asked_for_wait_and_the_oldest_are_dropped()
+    {
+        H264Encoder encoder = CreateSimulated(out AsyncTransformSimulator simulator, configure: s => s.StopRequestingInputAfter = 5);
+        var delivered = new List<EncodedVideoFrame>();
+        encoder.FrameEncoded += frame =>
+        {
+            lock (delivered)
+            {
+                delivered.Add(frame);
+            }
+        };
+
+        using (VideoConverter converter = Converter())
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                encoder.Encode(Frame(converter, i));
+                int expected = i + 1;
+                Assert.True(SpinWait.SpinUntil(() => CountOf(delivered) >= expected, TimeSpan.FromSeconds(5)), $"frame {i} was never delivered");
+            }
+
+            // The encoder asks for nothing more: two frames wait, and each newer one pushes out the oldest.
+            for (int i = 5; i < 10; i++)
+            {
+                encoder.Encode(Frame(converter, i));
+            }
+        }
+
+        Assert.Equal(3, encoder.DroppedInputs);
+        Assert.Equal(5, simulator.InputsAccepted);
+        encoder.Dispose();
+        Assert.Equal(Enumerable.Range(0, 5).Select(TestFrames.TimeOf), delivered.Select(frame => frame.Timestamp));
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void An_error_event_fails_the_encoder_for_good()
+    {
+        using H264Encoder encoder = CreateSimulated(out _, configure: s => s.ErrorEventAfter = 5);
+
+        Exception refused = EncodeUntilRefused(encoder);
+
+        Assert.IsType<InvalidOperationException>(refused);
+        MfException cause = Assert.IsType<MfException>(refused.InnerException);
+        Assert.Contains("Encoder error event", cause.Message);
+
+        using VideoConverter converter = Converter();
+        Assert.Throws<InvalidOperationException>(() => encoder.Encode(Frame(converter, 99)));
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void An_input_the_encoder_will_not_take_fails_it_for_good()
+    {
+        using H264Encoder encoder = CreateSimulated(out AsyncTransformSimulator simulator, configure: s => s.FailProcessInputAfter = 5);
+
+        Exception refused = EncodeUntilRefused(encoder);
+
+        Assert.IsType<InvalidOperationException>(refused);
+        Assert.Contains("ProcessInput", Assert.IsType<MfException>(refused.InnerException).Message);
+        Assert.Equal(5, simulator.InputsAccepted);
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void A_change_of_output_type_mid_stream_is_followed_and_no_frame_is_lost()
+    {
+        H264Encoder encoder = CreateSimulated(out AsyncTransformSimulator simulator, configure: s => s.StreamChangeBeforeOutput = 5);
+
+        List<EncodedVideoFrame> frames = Encode(encoder, 20);
+
+        Assert.Equal(1, simulator.OutputTypeChanges);
+        AssertWellFormedStream(frames, 20);
+    }
+
+    [FactNeeding(Needs.HardwareEncoder | Needs.MediaFoundation)]
+    public void This_machines_hardware_encoder_makes_a_well_formed_stream_and_key_frames_on_request()
+    {
+        H264Encoder encoder = H264Encoders.Create(TestFrames.Config, EncoderPreference.Hardware);
+        Assert.True(encoder.IsHardware, $"{encoder.Name} is not a hardware encoder");
+
+        List<EncodedVideoFrame> frames = Encode(encoder, 30, beforeFrame: i =>
+        {
+            if (i == 15)
+            {
+                encoder.RequestKeyFrame();
+            }
+        });
+
+        AssertWellFormedStream(frames, 30);
+        Assert.True(frames[15].IsKeyFrame, "no key frame where one was asked for");
     }
 
     [FactNeeding(Needs.MediaFoundation)]

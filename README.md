@@ -460,7 +460,13 @@ pictures, on WARP (Windows' software rasterizer), so it is covered on any machin
 
 Hardware encoders cannot be tested on a machine without one, so the asynchronous encoder path is
 exercised with a simulated asynchronous transform wrapped around the software encoder
-(`AsyncTransformSimulator`).
+(`AsyncTransformSimulator`). It can behave as hardware encoders do when things go wrong: ask for
+several inputs at once or stop asking, send an error event, refuse an input, or change its output
+type mid-stream. The tests check that no frame is lost or reordered, that frames it has no room
+for are dropped oldest first, that a failure is final, and that the video pipeline then carries
+on with the software encoder from a key frame. On a PC with a hardware encoder its own stream is
+tested too (`HardwareEncoder` for `CAPTURE_TEST_REQUIRE`), and `./tests/EndToEnd.ps1 -Encoder
+hardware` runs the whole client on it.
 
 The audio mixer is tested with stand-in devices (which devices are open when, default-device
 entries, refusals, slow devices, devices that stop or will not open, the mix itself) and with
