@@ -66,7 +66,7 @@ public sealed class OptionsTests : IDisposable
     public void The_output_folder_can_use_environment_variables_and_is_made_a_full_path()
     {
         string config = Config("""{ "outputDir": "%TEMP%\\recordings\\" }""");
-        string temp = Environment.GetEnvironmentVariable("TEMP")!;
+        string temp = Path.GetFullPath(Environment.GetEnvironmentVariable("TEMP")!); // the long form, as on a PC whose TEMP is an 8.3 short name
 
         Assert.Equal(Path.Combine(temp, "recordings"), Options.Load(["--config", config]).OutputDirectory);
         Assert.Equal(Path.GetFullPath("relative"), Load("--output-dir", "relative").OutputDirectory);
@@ -76,7 +76,7 @@ public sealed class OptionsTests : IDisposable
     [Fact]
     public void The_log_file_is_a_full_path_and_not_a_folder()
     {
-        string temp = Environment.GetEnvironmentVariable("TEMP")!;
+        string temp = Path.GetFullPath(Environment.GetEnvironmentVariable("TEMP")!); // the long form, as on a PC whose TEMP is an 8.3 short name
 
         Assert.Equal(Path.Combine(temp, "capture.log"), Load("--log-file", @"%TEMP%\capture.log").LogFile);
         Assert.Equal(Path.GetFullPath("capture.log"), Options.Load(["--config", Config("""{ "logFile": "capture.log" }""")]).LogFile);
