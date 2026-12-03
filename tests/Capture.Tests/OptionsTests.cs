@@ -70,7 +70,7 @@ public sealed class OptionsTests : IDisposable
 
         Assert.Equal(Path.Combine(temp, "recordings"), Options.Load(["--config", config]).OutputDirectory);
         Assert.Equal(Path.GetFullPath("relative"), Load("--output-dir", "relative").OutputDirectory);
-        Assert.Equal(Path.Combine(temp, "x.mp4"), Load("-o", @"%TEMP%\x.mp4").Output);
+        Assert.Equal(Path.Combine(temp, "x.mp4"), Path.GetFullPath(Load("-o", @"%TEMP%\x.mp4").Output!)); // the same file, though a short name may stay short
     }
 
     [Fact]
