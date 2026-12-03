@@ -290,12 +290,16 @@ internal sealed record CloseMessage(int Session, string Reason, bool Failed)
 // From a viewer
 // ---------------------------------------------------------------------------------------------
 
-/// <summary>{"type":"select","sources":["screen1",...],"audio":true}: what one viewer wants to be sent.</summary>
+/// <summary>{"type":"select","sources":["screen1",...],"audio":true,"video":"jpeg"}: what one viewer wants to be sent.</summary>
 /// <param name="Sources">Stream ids; null (no "sources") means every stream.</param>
 /// <param name="Audio">Whether to send the sound; without "audio", it is sent.</param>
-internal sealed record SelectRequest(IReadOnlySet<string>? Sources, bool Audio)
+/// <param name="Video">
+/// How this viewer gets its video, whatever the others do: H.264 over WebRTC, or JPEG pictures over
+/// the WebSocket. Null (no "video", or null) follows the capture client's video mode.
+/// </param>
+internal sealed record SelectRequest(IReadOnlySet<string>? Sources, bool Audio, VideoMode? Video = null)
 {
-    /// <summary>Throws <see cref="RefusedException"/> if "sources" is not a list of stream ids, or "audio" not true or false.</summary>
+    /// <summary>Throws <see cref="RefusedException"/> if "sources" is not a list of stream ids, "audio" not true or false, or "video" not "h264", "jpeg" or null.</summary>
     public static SelectRequest Parse(JsonElement message)
     {
         HashSet<string>? sources = null;
@@ -317,8 +321,25 @@ internal sealed record SelectRequest(IReadOnlySet<string>? Sources, bool Audio)
             };
         }
 
-        return new SelectRequest(sources, audio);
+        VideoMode? video = message.TryGetProperty("video", out JsonElement mode) ? ParseVideoMode(mode) : null;
+        return new SelectRequest(sources, audio, video);
     }
+
+    /// <summary>"h264", "jpeg", or null for the capture client's own mode; also what ?video= says.</summary>
+    public static VideoMode? ParseVideoMode(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.Null => null,
+        JsonValueKind.String => ParseVideoMode(value.GetString()),
+        _ => throw new RefusedException("select: video has to be \"h264\", \"jpeg\" or null."),
+    };
+
+    public static VideoMode? ParseVideoMode(string? text) => text switch
+    {
+        null or "" => null,
+        "h264" => VideoMode.H264,
+        "jpeg" => VideoMode.Jpeg,
+        _ => throw new RefusedException("select: video has to be \"h264\", \"jpeg\" or null."),
+    };
 }
 
 /// <summary>

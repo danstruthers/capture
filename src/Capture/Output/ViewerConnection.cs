@@ -50,8 +50,10 @@ internal sealed class ViewerConnection
     private int _sessions; // WebRTC sessions offered so far; under _peerLock
     private IReadOnlySet<string>? _selection; // null: every stream
     private volatile bool _wantsAudio = true;
+    private volatile int _ownMode = -1; // a VideoMode this viewer chose for itself; -1: the server's
     private volatile bool _closed;
     private volatile bool _overflowed; // MaxQueuedTextMessages reached
+    private long _sendingSince;        // Environment.TickCount64 when the send in progress began; 0 when not sending
 
     public ViewerConnection(StreamServer server, IViewerSocket socket)
     {
@@ -69,12 +71,25 @@ internal sealed class ViewerConnection
             _wantsAudio = false;
         }
 
+        // ... and how it gets its video (?video=jpeg), whatever the other viewers do.
+        try
+        {
+            _ownMode = SelectRequest.ParseVideoMode(socket.QueryValue("video")) is { } mode ? (int)mode : -1;
+        }
+        catch (RefusedException)
+        {
+            // An address with a mistake in it: the viewer follows the capture client's mode.
+        }
+
         // Everything goes out on this connection's own thread, so that one slow viewer never holds
         // up another, nor the thread that wanted to send.
         new Thread(SendLoop) { IsBackground = true, Name = "websocket-sender" }.Start();
     }
 
     public string Name => _socket.RemoteEndPoint;
+
+    /// <summary>How this viewer gets its video: the mode it chose for itself, or else the capture client's.</summary>
+    public VideoMode Mode => _ownMode < 0 ? _server.Mode : (VideoMode)_ownMode;
 
     // Who receives what: these three decide both what the capture client has to produce (the
     // server's demand queries) and what is sent to this viewer (the Send and Queue methods below).
@@ -84,7 +99,7 @@ internal sealed class ViewerConnection
 
     /// <summary>Whether the viewer is being sent media at all: streaming, and in JPEG mode or with a WebRTC session up.</summary>
     private bool MediaFlowing =>
-        !_closed && _server.State == StreamingState.Streaming && (_server.Mode == VideoMode.Jpeg || _peer is { IsConnected: true });
+        !_closed && _server.State == StreamingState.Streaming && (Mode == VideoMode.Jpeg || _peer is { IsConnected: true });
 
     public bool Receives(string sourceId) => MediaFlowing && IsSelected(sourceId);
 
@@ -123,7 +138,7 @@ internal sealed class ViewerConnection
     /// <summary>Offers a picture. Only the newest one of each stream waits: a slow viewer gets fewer pictures, not older ones.</summary>
     public void QueuePicture(StreamSource source, byte[] message)
     {
-        if (Receives(source.Id))
+        if (Mode == VideoMode.Jpeg && Receives(source.Id))
         {
             _pictures[source.Number] = message;
             _sendPending.Set();
@@ -132,7 +147,7 @@ internal sealed class ViewerConnection
 
     public void QueueAudio(byte[] message)
     {
-        if (!ReceivesAudio)
+        if (Mode != VideoMode.Jpeg || !ReceivesAudio)
         {
             return;
         }
@@ -148,7 +163,7 @@ internal sealed class ViewerConnection
 
     public void SendVideo(string sourceId, EncodedVideoFrame frame)
     {
-        if (Receives(sourceId))
+        if (Mode == VideoMode.H264 && Receives(sourceId))
         {
             _peer?.SendVideo(sourceId, frame);
         }
@@ -156,7 +171,7 @@ internal sealed class ViewerConnection
 
     public void SendAudio(byte[] muLaw, long captureTime)
     {
-        if (ReceivesAudio)
+        if (Mode == VideoMode.H264 && ReceivesAudio)
         {
             _peer?.SendAudio(muLaw, captureTime);
         }
@@ -195,7 +210,7 @@ internal sealed class ViewerConnection
         lock (_peerLock)
         {
             // Decided under the lock, so that a Close in between cannot leave a new session behind on a closed connection.
-            bool wantPeer = !_closed && _server.State != StreamingState.Stopped && _server.Mode == VideoMode.H264;
+            bool wantPeer = !_closed && _server.State != StreamingState.Stopped && Mode == VideoMode.H264;
             if (wantPeer && _peer is null)
             {
                 StartPeerLocked();
@@ -288,7 +303,10 @@ internal sealed class ViewerConnection
         }
     }
 
-    public void Close(string reason)
+    public void Close(string reason) => Close(reason, stuck: false);
+
+    /// <param name="stuck">The sender thread is stuck in a send: the socket is closed without waiting for it.</param>
+    private void Close(string reason, bool stuck)
     {
         WebRtcPeer? peer;
         lock (_peerLock)
@@ -306,7 +324,7 @@ internal sealed class ViewerConnection
         _sendPending.Set(); // ends the sender thread
         _server.Remove(this);
         peer?.Close(reason);
-        _socket.Disconnect();
+        _socket.Disconnect(withoutWaiting: stuck);
         Log.Info($"Client {Name} left ({reason}). Clients: {_server.ClientCount}");
     }
 
@@ -438,7 +456,7 @@ internal sealed class ViewerConnection
             return;
         }
 
-        if (_server.State == StreamingState.Stopped || _server.Mode != VideoMode.H264)
+        if (_server.State == StreamingState.Stopped || Mode != VideoMode.H264)
         {
             return; // no session is wanted now; one is offered when it is
         }
@@ -461,6 +479,16 @@ internal sealed class ViewerConnection
 
         string streams = request.Sources is null ? "every stream" : request.Sources.Count == 0 ? "no streams" : string.Join(", ", request.Sources);
         Log.Debug($"Client {Name} selected {streams}{(request.Audio ? " with audio" : " without audio")}.");
+
+        // A viewer that changes how it gets its video gets a WebRTC session, or loses it, now.
+        int mode = request.Video is { } video ? (int)video : -1;
+        if (Interlocked.Exchange(ref _ownMode, mode) != mode)
+        {
+            Log.Info($"Client {Name} {(request.Video is null ? "follows the capture client's video method" : $"gets {(request.Video == VideoMode.Jpeg ? "JPEG pictures" : "H.264 over WebRTC")}, whatever the others get")}.");
+            TryReconcile();
+            _server.NotifyChanged();
+            return;
+        }
 
         // A stream that came after this viewer's WebRTC session was set up has no track in it, or
         // an old one: that takes a new session. (Streams it did not watch did not restart it.)
@@ -552,14 +580,14 @@ internal sealed class ViewerConnection
     /// <summary>One pass over the queues; false if a send failed.</summary>
     private bool SendQueued()
     {
-        if (Interlocked.Exchange(ref _pendingState, null) is { } state && !_socket.SendText(state))
+        if (Interlocked.Exchange(ref _pendingState, null) is { } state && !Timed(() => _socket.SendText(state)))
         {
             return false;
         }
 
         while (!_closed && _textMessages.TryDequeue(out string? text))
         {
-            if (!_socket.SendText(text))
+            if (!Timed(() => _socket.SendText(text)))
             {
                 return false;
             }
@@ -567,7 +595,7 @@ internal sealed class ViewerConnection
 
         while (!_closed && _audioMessages.TryDequeue(out byte[]? audio))
         {
-            if (!_socket.SendBytes(audio))
+            if (!Timed(() => _socket.SendBytes(audio)))
             {
                 return false;
             }
@@ -575,13 +603,43 @@ internal sealed class ViewerConnection
 
         foreach (int number in _pictures.Keys)
         {
-            if (!_closed && _pictures.TryRemove(number, out byte[]? picture) && !_socket.SendBytes(picture))
+            if (!_closed && _pictures.TryRemove(number, out byte[]? picture) && !Timed(() => _socket.SendBytes(picture)))
             {
                 return false;
             }
         }
 
         return true;
+    }
+
+    /// <summary>A send, with when it began kept for <see cref="CloseIfStuck"/>.</summary>
+    private bool Timed(Func<bool> send)
+    {
+        Volatile.Write(ref _sendingSince, Environment.TickCount64);
+        try
+        {
+            return send();
+        }
+        finally
+        {
+            Volatile.Write(ref _sendingSince, 0);
+        }
+    }
+
+    /// <summary>
+    /// Lets go of a viewer that has been in one send for longer than the server allows: its
+    /// connection is still there, but it has stopped reading (a suspended browser, a computer
+    /// asleep, a tab whose connection was not closed), so the send waits for room that will not
+    /// come, and nothing on the sender thread can notice. Called from outside it, every second.
+    /// </summary>
+    public void CloseIfStuck()
+    {
+        long since = Volatile.Read(ref _sendingSince);
+        if (since != 0 && !_closed && Environment.TickCount64 - since > _server.StuckSendLimit.TotalMilliseconds)
+        {
+            Log.Warn($"Client {Name} has not taken what was sent to it for {_server.StuckSendLimit.TotalSeconds:0.#} s.");
+            Close("it stopped reading", stuck: true);
+        }
     }
 }
 
@@ -603,8 +661,8 @@ internal interface IViewerSocket
     /// <summary>Sends now, on the calling thread; false if it failed. Only the connection's sender thread calls this.</summary>
     bool SendBytes(byte[] data);
 
-    /// <summary>Closes the WebSocket; never throws.</summary>
-    void Disconnect();
+    /// <summary>Closes the WebSocket; never throws. <paramref name="withoutWaiting"/>: for one stuck in a send, which the close would otherwise wait for.</summary>
+    void Disconnect(bool withoutWaiting = false);
 }
 
 /// <summary>The WebSocket of one viewer. WebSocketSharp makes one for each connection; it hands everything to its <see cref="ViewerConnection"/>.</summary>
@@ -651,11 +709,20 @@ internal sealed class ViewerSocket : WebSocketBehavior, IViewerSocket
         }
     }
 
-    public void Disconnect()
+    public void Disconnect(bool withoutWaiting = false)
     {
         try
         {
-            Context.WebSocket.Close();
+            // A close sends a close frame, which would wait behind a send that is stuck because
+            // the viewer stopped reading (ViewerConnection.CloseIfStuck): that close goes on by itself.
+            if (withoutWaiting)
+            {
+                Context.WebSocket.CloseAsync();
+            }
+            else
+            {
+                Context.WebSocket.Close();
+            }
         }
         catch (Exception ex)
         {

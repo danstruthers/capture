@@ -108,6 +108,21 @@ window.addEventListener('unhandledrejection', (event) => recordPageError(event.r
 /** Whether the person has asked for silence; applies to both playback paths. */
 let muted = false;
 
+/**
+ * How this window gets its video, whatever the capture client sends other viewers: "jpeg" or
+ * "h264", or null to follow the capture client's video method. Set by ?video=, and by the window
+ * itself when WebRTC does not work here (see webrtcFailed).
+ */
+let ownVideoMode = ['h264', 'jpeg'].includes(parameters.get('video')) ? parameters.get('video') : null;
+
+/** A WebRTC session that fails this many times in a row makes the window fall back to JPEG pictures. */
+const WEBRTC_FAILURES_BEFORE_JPEG = 3;
+
+/** How this window gets its video now: its own choice, or the capture client's method. */
+function videoMode(state) {
+  return ownVideoMode ?? state?.video.mode ?? null;
+}
+
 /** The tile of each stream shown in this window, by stream id. */
 const tiles = new Map();
 
@@ -415,7 +430,7 @@ function renderTiles() {
     }
   }
 
-  const jpeg = state?.video.mode === 'jpeg';
+  const jpeg = videoMode(state) === 'jpeg';
   for (const source of wanted) {
     let tile = tiles.get(source.id);
     if (tile) {
@@ -489,7 +504,7 @@ function syncSelection() {
     return;
   }
   // A muted page asks for no audio, so that the capture client can close its audio devices.
-  const message = selectMessage([...tiles.keys()].sort(), role.playsAudio && !muted);
+  const message = selectMessage([...tiles.keys()].sort(), role.playsAudio && !muted, ownVideoMode);
   const key = JSON.stringify(message);
   if (key !== s.lastSelection) {
     s.lastSelection = key;
@@ -601,6 +616,9 @@ function popOut(id) {
   url.searchParams.set('popout', id);
   url.searchParams.set('url', s.url);
   url.searchParams.set('autoconnect', '');
+  if (ownVideoMode) {
+    url.searchParams.set('video', ownVideoMode); // a window that fell back to JPEG opens its pop-outs that way too
+  }
 
   const win = window.open(url.href, `capture-${id}`, `popup,width=${width},height=${height}`);
   if (!win) {
@@ -750,7 +768,12 @@ function connect(url = el.url.value.trim()) {
 
   const s = new Session(url);
   try {
-    s.socket = new WebSocket(role.socketAddress(url));
+    // A window with a video method of its own says so as it connects, so that it is never offered the other.
+    const address = new URL(role.socketAddress(url));
+    if (ownVideoMode) {
+      address.searchParams.set('video', ownVideoMode);
+    }
+    s.socket = new WebSocket(address.href);
   } catch (error) {
     link.wanted = false;
     setStatus('error', `That address cannot be used: ${error.message}`);
@@ -972,7 +995,7 @@ function refreshStatus(s) {
     setStatus('idle', 'Connected · streaming is stopped');
   } else if (state.streaming.state === 'paused') {
     setStatus('idle', 'Connected · streaming is paused');
-  } else if (state.video.mode === 'jpeg') {
+  } else if (videoMode(state) === 'jpeg') {
     const live = [...s.media.pictures.values()].some((counters) => counters.shown > 0);
     setStatus(live ? 'live' : 'connecting', live ? 'Live · JPEG' : 'Waiting for pictures…');
   } else if (s.rtcFailure && s.rtc.peer?.connectionState !== 'connected') {
@@ -996,7 +1019,7 @@ function applyState(s, state) {
   link.attempts = 0;
 
   const streaming = state.streaming.state;
-  const mode = state.video.mode;
+  const mode = videoMode(state);
   const sourcesChanged = !previous || previous.sources.map((source) => source.id).join(',') !== state.sources.map((source) => source.id).join(',');
 
   if (!previous || previous.version !== state.version) {
@@ -1005,7 +1028,7 @@ function applyState(s, state) {
   if (!previous || previous.streaming.state !== streaming) {
     log(`Streaming is ${streaming}`);
   }
-  if (!previous || previous.video.mode !== mode) {
+  if (!previous || previous.video.mode !== state.video.mode) {
     log(`Video method: ${mode === 'jpeg' ? 'JPEG pictures over the WebSocket' : 'H.264 over WebRTC'}`);
   }
   if (sourcesChanged) {
@@ -1098,8 +1121,8 @@ function describeRecording(recording) {
 }
 
 function describeStreaming(state) {
-  const { streaming, video } = state;
-  const method = video.mode === 'jpeg' ? 'JPEG' : 'H.264';
+  const { streaming } = state;
+  const method = videoMode(state) === 'jpeg' ? 'JPEG' : 'H.264';
   if (streaming.state === 'stopped') {
     return `${streaming.clients} connected`;
   }
@@ -1424,6 +1447,14 @@ function webrtcFailed(s, reason, session) {
   if (session === s.rtc.session) {
     closePeer(s);
   }
+
+  // WebRTC that keeps failing here (a network that blocks it, a browser without H.264): this
+  // window carries on with JPEG pictures over the connection it has, whatever other viewers get.
+  if (s.rtcAttempts + 1 >= WEBRTC_FAILURES_BEFORE_JPEG && ownVideoMode === null) {
+    useJpeg(s, `the H.264 stream failed ${s.rtcAttempts + 1} times in a row (${reason})`);
+    return;
+  }
+
   s.rtcFailure = { reason, session };
   clearTimeout(s.rtcRetryTimer);
   const seconds = RTC_RETRY_SECONDS[Math.min(s.rtcAttempts, RTC_RETRY_SECONDS.length - 1)];
@@ -1440,6 +1471,17 @@ function webrtcFailed(s, reason, session) {
   refreshStatus(s);
 }
 
+/** This window gets JPEG pictures from now on, whatever the capture client's method; until the page is opened again, or a method is chosen. */
+function useJpeg(s, why) {
+  ownVideoMode = 'jpeg';
+  clearWebrtcFailure(s);
+  log(`Showing JPEG pictures in this window instead: ${why}. Choosing a video method, or opening the page again, tries H.264 again.`, 'error');
+  s.lastSelection = null;
+  syncSelection();
+  render();
+  refreshStatus(s);
+}
+
 /** Forgets a failure: a new session is up, or none is wanted any more. */
 function clearWebrtcFailure(s) {
   clearTimeout(s.rtcRetryTimer);
@@ -1449,7 +1491,7 @@ function clearWebrtcFailure(s) {
 
 /** Whether the capture client sends this window its media over WebRTC now. */
 function wantsWebrtc(s) {
-  return session === s && s.state !== null && s.state.streaming.state !== 'stopped' && s.state.video.mode === 'h264';
+  return session === s && s.state !== null && s.state.streaming.state !== 'stopped' && videoMode(s.state) === 'h264';
 }
 
 async function acceptOffer(s, offer) {
@@ -1569,7 +1611,7 @@ async function playAudio(track) {
 
 /** Whether pictures and PCM audio come over the WebSocket: in JPEG mode, unless streaming is stopped. */
 function socketMediaFlows(s) {
-  return s.state !== null && s.state.streaming.state !== 'stopped' && s.state.video.mode === 'jpeg';
+  return s.state !== null && s.state.streaming.state !== 'stopped' && videoMode(s.state) === 'jpeg';
 }
 
 function handleMedia(s, buffer) {
@@ -1850,7 +1892,7 @@ async function pollStats(s) {
     /** @type {StatsSnapshot} */
     s.snapshot = {
       state: found.state ?? (s.socketOpened ? 'connected' : 'connecting'),
-      mode: state?.video.mode ?? null,
+      mode: videoMode(state),
       streaming: state?.streaming.state ?? null,
       recording: state?.recording.state ?? null,
       layout: state?.layout ?? null,
@@ -2046,7 +2088,18 @@ for (const target of ['recording', 'streaming']) {
 el.camera.addEventListener('change', () => chooseCamera(el.camera.value));
 el.cameraRate.addEventListener('change', () => setCameraRate(Number(el.cameraRate.value)));
 el.layout.addEventListener('change', () => configure('layout', el.layout.value));
-el.videoMode.addEventListener('change', () => configure('videoMode', el.videoMode.value));
+el.videoMode.addEventListener('change', () => {
+  // Choosing a method for everyone also takes this window back to it.
+  if (ownVideoMode !== null) {
+    ownVideoMode = null;
+    if (session) {
+      session.lastSelection = null;
+      session.rtcAttempts = 0;
+    }
+    syncSelection();
+  }
+  configure('videoMode', el.videoMode.value);
+});
 el.frameRate.addEventListener('change', () => {
   const value = Number(el.frameRate.value);
   if (Number.isInteger(value) && value >= 1 && value <= 60) {
@@ -2093,9 +2146,9 @@ window.captureViewer = {
   get errors() {
     return [...pageErrors];
   },
-  /** For tests: ends the WebRTC session as if the connection had failed. */
+  /** For tests: ends the WebRTC session as if the connection had failed (or, with none up, counts one more failure). */
   breakWebrtc() {
-    if (session?.rtc.peer) {
+    if (session?.state) {
       webrtcFailed(session, 'it was broken on purpose', session.rtc.session);
     }
   },
@@ -2121,6 +2174,12 @@ function ownAddress() {
     address.searchParams.set('token', parameters.get('token'));
   }
   return address.href;
+}
+
+// A browser without WebRTC watches JPEG pictures from the start.
+if (typeof RTCPeerConnection === 'undefined' && ownVideoMode === null) {
+  ownVideoMode = 'jpeg';
+  log('This browser has no WebRTC: showing JPEG pictures.', 'error');
 }
 
 // The page connects to the capture client that served it, straight away. ?url=ws://host:port/

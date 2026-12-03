@@ -37,7 +37,14 @@ internal sealed class FakeViewerSocket(string query = "") : IViewerSocket
 
     public bool SendBytes(byte[] data) => Deliver(data);
 
-    public void Disconnect() => Interlocked.Increment(ref _disconnects);
+    public void Disconnect(bool withoutWaiting = false)
+    {
+        Interlocked.Increment(ref _disconnects);
+        DisconnectedWithoutWaiting |= withoutWaiting;
+    }
+
+    /// <summary>Whether a disconnect was asked not to wait for a send in progress.</summary>
+    public bool DisconnectedWithoutWaiting { get; private set; }
 
     /// <summary>The viewer stops reading: the next send waits until <see cref="Release"/>.</summary>
     public void Hold() => _reading.Reset();

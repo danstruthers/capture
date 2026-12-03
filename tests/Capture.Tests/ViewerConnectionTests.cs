@@ -152,6 +152,26 @@ public sealed class ViewerConnectionTests : IDisposable
     }
 
     [Fact]
+    public void A_viewer_that_stops_taking_what_is_sent_is_let_go_though_its_connection_is_still_there()
+    {
+        StreamServer server = Server(stuckSendLimit: TimeSpan.FromMilliseconds(300));
+        var socket = new FakeViewerSocket();
+        server.Open(socket);
+        socket.NextText(); // the state
+        socket.Hold();
+        socket.StickNextSend(server); // the send waits, as for a browser that stopped reading
+
+        server.BroadcastState();
+        Assert.Equal(1, server.ClientCount); // not after a moment
+
+        Thread.Sleep(500);
+        server.BroadcastState();
+        Assert.Equal(0, server.ClientCount);
+        Assert.True(socket.DisconnectedWithoutWaiting, "closing it would wait behind the stuck send");
+        socket.Release();
+    }
+
+    [Fact]
     public void A_send_that_fails_ends_the_connection()
     {
         StreamServer server = Server();
@@ -235,6 +255,75 @@ public sealed class ViewerConnectionTests : IDisposable
     }
 
     [Fact]
+    public void Each_viewer_gets_its_video_in_its_own_mode_whatever_the_others_do()
+    {
+        StreamServer server = Server(mode: VideoMode.H264, hasAudio: true);
+        var webrtc = new FakeViewerSocket();
+        var pictures = new FakeViewerSocket("video=jpeg");
+        ViewerConnection h264Viewer = server.Open(webrtc)!;
+        ViewerConnection jpegViewer = server.Open(pictures)!;
+
+        Assert.Equal(VideoMode.H264, h264Viewer.Mode);
+        Assert.Equal(VideoMode.Jpeg, jpegViewer.Mode);
+        webrtc.NextOfType("offer");
+
+        // The JPEG viewer gets pictures and PCM over the WebSocket, and no WebRTC session.
+        server.SendPicture("screen1", Picture(1));
+        server.SendAudio(new Capture.Audio.AudioFrame { Samples = new short[160], Timestamp = 0 });
+        List<object> sent = pictures.Drain();
+        Assert.Contains(sent, message => message is byte[] { Length: > 0 } bytes && bytes[0] == ViewerProtocol.PictureMessage);
+        Assert.Contains(sent, message => message is byte[] { Length: > 0 } bytes && bytes[0] == ViewerProtocol.AudioMessage);
+        Assert.DoesNotContain(sent, message => message is string text && text.Contains("\"offer\""));
+        Assert.DoesNotContain(webrtc.Drain(), message => message is byte[]); // nothing over the WebSocket for the WebRTC viewer
+
+        // Only the JPEG viewer's mode asks for pictures; the other's H.264 waits for its WebRTC session.
+        Assert.True(server.WantsJpeg("screen1"));
+        Assert.False(server.WantsH264("screen1"));
+    }
+
+    [Fact]
+    public void A_viewer_can_switch_its_own_mode_and_back_and_the_servers_mode_is_the_default()
+    {
+        StreamServer server = Server(mode: VideoMode.H264);
+        var socket = new FakeViewerSocket();
+        ViewerConnection connection = server.Open(socket)!;
+        JsonElement first = socket.NextOfType("offer");
+
+        connection.HandleMessage("""{"type":"select","sources":["screen1"],"audio":true,"video":"jpeg"}""");
+        Assert.Equal(VideoMode.Jpeg, connection.Mode);
+        Assert.Equal(first.GetProperty("session").GetInt32(), socket.NextOfType("close").GetProperty("session").GetInt32()); // its WebRTC session ends
+        Assert.True(server.WantsJpeg("screen1"));
+
+        // Back to following the capture client: a new WebRTC session.
+        connection.HandleMessage("""{"type":"select","sources":["screen1"],"audio":true,"video":null}""");
+        Assert.Equal(VideoMode.H264, connection.Mode);
+        Assert.Equal(first.GetProperty("session").GetInt32() + 1, socket.NextOfType("offer").GetProperty("session").GetInt32());
+        connection.Close("test");
+
+        // A viewer that says nothing follows the capture client's mode when it changes.
+        StreamServer jpegServer = Server(mode: VideoMode.Jpeg);
+        ViewerConnection follower = jpegServer.Open(new FakeViewerSocket())!;
+        Assert.Equal(VideoMode.Jpeg, follower.Mode);
+        jpegServer.SetMode(VideoMode.H264);
+        Assert.Equal(VideoMode.H264, follower.Mode);
+    }
+
+    [Theory]
+    [InlineData("""{"type":"select","video":"vp8"}""")]
+    [InlineData("""{"type":"select","video":1}""")]
+    public void A_video_mode_that_does_not_exist_is_refused(string message)
+    {
+        StreamServer server = Server();
+        var socket = new FakeViewerSocket();
+        ViewerConnection connection = server.Open(socket)!;
+
+        connection.HandleMessage(message);
+
+        Assert.Contains("video has to be", socket.NextOfType("error").GetProperty("message").GetString());
+        Assert.Equal(VideoMode.Jpeg, connection.Mode);
+    }
+
+    [Fact]
     public void The_webrtc_offer_names_the_stream_of_every_video_section()
     {
         StreamServer server = Server(mode: VideoMode.H264, hasAudio: true);
@@ -254,10 +343,13 @@ public sealed class ViewerConnectionTests : IDisposable
         Assert.Equal(1, offer.GetProperty("session").GetInt32());
     }
 
-    private StreamServer Server(string? token = null, bool remoteControl = true, VideoMode mode = VideoMode.Jpeg, bool hasAudio = false, FakeRemoteControl? control = null)
+    private StreamServer Server(string? token = null, bool remoteControl = true, VideoMode mode = VideoMode.Jpeg, bool hasAudio = false, FakeRemoteControl? control = null, TimeSpan? stuckSendLimit = null)
     {
         var settings = new StreamSettings(IPAddress.Loopback, 8081, [], null, H264Profile.Baseline, remoteControl, token);
-        var server = new StreamServer(settings, control ?? new FakeRemoteControl(), StreamingState.Streaming, mode, hasAudio);
+        var server = new StreamServer(settings, control ?? new FakeRemoteControl(), StreamingState.Streaming, mode, hasAudio)
+        {
+            StuckSendLimit = stuckSendLimit ?? TimeSpan.FromSeconds(10),
+        };
         server.SetSources([Source("screen1", 1), Source("screen2", 2)]);
         _servers.Add(server);
         return server;

@@ -260,7 +260,7 @@ try {
     Assert-That 'it exits with 0 when its time is up' ($run.ExitCode -eq 0 -and ($lines | Select-String -SimpleMatch 'Stopped.')) "exit code $($run.ExitCode)"
     Assert-That 'every segment is saved, and says so' ($files.Count -ge 2 -and $saved.Count -eq $files.Count -and -not ($files | Where-Object Length -lt 10KB)) "files: $(($files | ForEach-Object { "$($_.Name) $($_.Length) bytes" }) -join ', '); 'Saved' lines: $($saved.Count)"
     $negative = @($lines | Select-String '(?<![\w.])-\d+(\.\d+)? (fps|kbit/s|samples/s)')
-    Assert-That 'the status line shows its figures, and none of them negative' (($lines | Select-String ' fps, capture ') -and $negative.Count -eq 0) ($negative -join ' / ')
+    Assert-That 'the status line shows its figures, and none of them negative' (($lines | Select-String ' fps( \(\d+% unchanged\))?, capture ') -and $negative.Count -eq 0) ($negative -join ' / ')
 
     # Viewers have to give this: a check below also makes sure that one without it is turned away.
     $token = "end-to-end-$([guid]::NewGuid().ToString('N'))"
@@ -369,6 +369,33 @@ try {
     Assert-Eventually 'a new WebRTC session replaces the broken one' "${stats}?.webrtcSession > $broken && $stats.state === 'connected'" 30
     Assert-Eventually 'every screen plays again' "$stats.tiles.length === $($sources.Count) && $stats.tiles.every(id => $stats.sources[id]?.framesPerSecond > 5)" 30
     Assert-That 'the status line says live again' ((Get-Js "document.getElementById('status').dataset.state") -eq 'live') (Get-Js "document.getElementById('status').textContent")
+
+    Write-Host 'A viewer that cannot use WebRTC'
+    # One window asks for JPEG pictures itself; another finds WebRTC failing and falls back. The main
+    # window, and the capture client's method, stay H.264.
+    foreach ($case in @(@{ Name = 'jpeg-by-choice'; Query = 'video=jpeg' }, @{ Name = 'jpeg-by-fallback'; Query = 'fallback' })) {
+        $tab = Invoke-RestMethod -Method Put "http://127.0.0.1:$DebugPort/json/new?$([Uri]::EscapeDataString("$($pageRoot)?$($case.Query)&token=$token"))"
+        if (-not (Connect-Page $case.Name "$($pageRoot)?$($case.Query)*")) {
+            Assert-That "the $($case.Name) window opens" $false
+            continue
+        }
+
+        if ($case.Name -eq 'jpeg-by-fallback') {
+            Assert-Eventually 'a window that has not chosen gets H.264' "${stats}?.mode === 'h264' && $stats.webrtcSession > 0" 20
+            for ($i = 0; $i -lt 3; $i++) { Get-Js 'captureViewer.breakWebrtc()' | Out-Null }
+            Assert-Eventually 'after three WebRTC failures in a row it shows JPEG pictures instead, and says why' "${stats}?.mode === 'jpeg' && document.getElementById('log').textContent.includes('Showing JPEG pictures in this window instead')" 10
+        }
+
+        Assert-Eventually "the $($case.Name) window shows JPEG pictures of every screen" "${stats}?.mode === 'jpeg' && $stats.tiles.length > 0 && $stats.tiles.every(id => $stats.sources[id]?.codec === 'JPEG' && $stats.sources[id].framesDecoded > 1)" 20
+
+        Invoke-Click '#connect' # Disconnect, as a person would before closing the window
+        $script:pages[$case.Name].Dispose()
+        $script:pages.Remove($case.Name)
+        Invoke-RestMethod "http://127.0.0.1:$DebugPort/json/close/$($tab.id)" | Out-Null
+    }
+    Use-Page 'main'
+    Assert-Eventually 'the windows that closed are let go' "$state.streaming.clients === 1" 15
+    Assert-That 'the other window, and the capture client, stay with H.264' ((Get-Js "$state.video.mode === 'h264' && $stats.mode === 'h264' && $stats.tiles.every(id => $stats.sources[id]?.codec?.startsWith('H.264'))") -eq $true) (Get-Js "JSON.stringify({ server: $state.video.mode, page: $stats.mode })")
 
     $first = $sources[0]
     if ($sources.Count -ge 2) {
@@ -517,7 +544,10 @@ try {
     if ($duplicating) {
         # The new streams take the screens over from the old ones rather than falling back to GDI.
         $fallbacks = @(Select-String -Path $captureLog -Pattern 'capturing it with GDI')
-        Assert-That 'layout changes keep desktop duplication' ($fallbacks.Count -eq 0 -and (Get-Js "$state.sources.every(s => s.capture === 'DXGI desktop duplication')") -eq $true) (($fallbacks | ForEach-Object Line) -join '; ')
+        Assert-That 'layout changes keep desktop duplication' ($fallbacks.Count -eq 0) (($fallbacks | ForEach-Object Line) -join '; ')
+
+        # A new stream takes its screen over from the old one at its first capture: until then it may show as partly GDI.
+        Assert-Eventually 'and every screen is duplicated again' "$state.sources.every(s => s.capture === 'DXGI desktop duplication')" 10
     }
 
     Write-Host 'The camera'

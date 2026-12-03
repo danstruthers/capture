@@ -25,7 +25,8 @@
 // null) and at what frame rate, separate from the screens'. The camera captured is one more of the
 // sources, with kind "camera", id "camera" and number 100.
 //
-// Media arrives in one of two ways, chosen by the capture client's video mode:
+// Media arrives in one of two ways, chosen by the capture client's video mode, unless a window
+// chose its own ("video" in its select message, or ?video= in the address):
 //   h264  a WebRTC session offered by the capture client: one H.264 track per stream, G.711 audio
 //   jpeg  binary messages on the socket (see parseMediaMessage)
 
@@ -61,9 +62,12 @@ export function pcmSamples(payload) {
   return new Int16Array(payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength));
 }
 
-/** What a viewer window wants to be sent: these streams (ids), and the sound or not. */
-export function selectMessage(sources, audio) {
-  return { type: 'select', sources, audio };
+/**
+ * What a viewer window wants to be sent: these streams (ids), the sound or not, and how it gets
+ * its video ("h264", "jpeg", or null for the capture client's video method).
+ */
+export function selectMessage(sources, audio, video = null) {
+  return { type: 'select', sources, audio, video };
 }
 
 /** Asks for a new WebRTC session in place of the one numbered <session>, which failed. */

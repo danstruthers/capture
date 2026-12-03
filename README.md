@@ -339,6 +339,13 @@ upsampled to 48 kHz and encoded as AAC-LC.
 JPEG pictures are far larger than H.264 frames: a full-size 2560×1440 screen at 10 fps is around
 10–20 Mbit/s. Lower `--fps`, `--max-width` or `--jpeg-quality` to reduce it.
 
+`--video-mode` (or the viewer's Video method) sets the method every viewer gets unless it chose
+its own. A viewer window that cannot use WebRTC falls back to JPEG pictures by itself, whatever
+the others get: in a browser without WebRTC from the start, otherwise after its H.264 stream has
+failed three times in a row, saying so in its log. Choosing a video method, or opening the page
+again, tries H.264 again. `http://host:8081/?video=jpeg` opens a window that asks for JPEG
+pictures from the start; its pop-out windows do the same.
+
 ## WebSocket protocol
 
 A client connects to `ws://<host>:8081/`, or `ws://<host>:8081/?token=<token>` when the capture
@@ -381,7 +388,7 @@ To the capture client:
 
 | Message | Meaning |
 |---|---|
-| `{"type":"select","sources":["screen1"],"audio":true}` | Which streams this client wants, and whether it wants sound. Until a client says, it gets everything. Allowed even when remote control is off. |
+| `{"type":"select","sources":["screen1"],"audio":true,"video":"jpeg"}` | Which streams this client wants, whether it wants sound, and how it gets its video: `"h264"` (WebRTC) or `"jpeg"` (pictures over the WebSocket) for this client alone, or `null` (or no `video`) for the capture client's video mode. Until a client says, it gets everything, in the capture client's mode. Allowed even when remote control is off. |
 | `{"type":"command","target":"recording","action":"start","id":7}` | `target`: `recording` or `streaming`; `action`: `start`, `stop`, `pause`, `resume`. |
 | `{"type":"configure","frameRate":15,"id":8}` | Also `"layout":"separate"\|"desktop"`, `"videoMode":"h264"\|"jpeg"`, `"camera":"<id from camera.devices>"\|"none"`, `"cameraFrameRate":15`, `"audioDevices":["default-input","{0.0.0.00000000}.{…}"]` (exactly the devices to record) and `"audioSource":"microphone"\|"desktop"\|"both"\|"none"` (shorthand for the default devices). Every setting is checked before any is applied, against what there is too (audio on, the camera and audio devices connected, the screens there): a request that cannot be carried out changes nothing, and its error names the setting. They are applied in this order: frame rate, camera, video mode, layout, audio; only a device that fails as it is opened can leave the ones before it applied. |
 | `{"type":"answer","sdp":"…","session":1}` | WebRTC answer. |
@@ -390,7 +397,7 @@ To the capture client:
 
 `id` is optional; an `error` refusing the request carries it back, so a client can tell which of
 its requests failed. A client can also choose up front, in the address:
-`ws://host:8081/?select=screen2&audio=0`.
+`ws://host:8081/?select=screen2&audio=0&video=jpeg`.
 
 WebRTC sessions are numbered per connection, from 1. The answer and ICE candidates carry the
 `session` of the offer they belong to, and each side ignores signaling for any session but its
@@ -434,7 +441,9 @@ unknown fields and message types in JSON.
   token is needed unless one is set; setting one keeps out other users of the PC and other
   programs on it, which can otherwise connect like any client.
 - At most 16 clients are connected at once (a viewer page uses one per window). A client that
-  stops reading while its messages pile up is disconnected.
+  stops reading is disconnected: when its messages pile up, when its connection reports an
+  error, or when one send to it has waited for 10 seconds (a suspended browser, a computer gone to
+  sleep), so that it no longer keeps its screens captured.
 - At startup the capture client warns about each setting that lets others see more: listening
   beyond this PC, `--allow-origin *`, and recordings saved in a shared folder or on a network
   drive. It also says when `capture.json` was found in the current folder, since whoever can put

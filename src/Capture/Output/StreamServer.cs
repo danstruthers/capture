@@ -126,9 +126,12 @@ internal sealed class StreamServer : IDisposable
     /// <summary>Viewers receiving the given stream.</summary>
     public int ViewersOf(string sourceId) => _connections.Keys.Count(connection => connection.Receives(sourceId));
 
-    public bool WantsH264(string sourceId) => Mode == VideoMode.H264 && _connections.Keys.Any(connection => connection.Receives(sourceId));
+    // Each viewer gets its video in its own mode (ViewerConnection.Mode): the capture client's
+    // mode, unless the viewer chose another. So a stream may be wanted as H.264 and as JPEG at once.
 
-    public bool WantsJpeg(string sourceId) => Mode == VideoMode.Jpeg && _connections.Keys.Any(connection => connection.Receives(sourceId));
+    public bool WantsH264(string sourceId) => _connections.Keys.Any(connection => connection.Mode == VideoMode.H264 && connection.Receives(sourceId));
+
+    public bool WantsJpeg(string sourceId) => _connections.Keys.Any(connection => connection.Mode == VideoMode.Jpeg && connection.Receives(sourceId));
 
     public void Start()
     {
@@ -227,7 +230,7 @@ internal sealed class StreamServer : IDisposable
 
     public void SendVideo(string sourceId, EncodedVideoFrame frame)
     {
-        if (State != StreamingState.Streaming || Mode != VideoMode.H264)
+        if (State != StreamingState.Streaming)
         {
             return;
         }
@@ -240,7 +243,7 @@ internal sealed class StreamServer : IDisposable
 
     public void SendPicture(string sourceId, JpegFrame frame)
     {
-        if (State != StreamingState.Streaming || Mode != VideoMode.Jpeg || _connections.IsEmpty || Find(sourceId) is not { } source)
+        if (State != StreamingState.Streaming || _connections.IsEmpty || Find(sourceId) is not { } source)
         {
             return;
         }
@@ -259,27 +262,33 @@ internal sealed class StreamServer : IDisposable
             return;
         }
 
-        if (Mode == VideoMode.Jpeg)
-        {
-            byte[] message = ViewerProtocol.MediaMessage(ViewerProtocol.AudioMessage, 0, frame.Timestamp, MemoryMarshal.AsBytes(frame.Samples.AsSpan()));
-            foreach (ViewerConnection connection in _connections.Keys)
-            {
-                connection.QueueAudio(message);
-            }
-
-            return;
-        }
-
-        byte[] muLaw = new byte[frame.Samples.Length];
-        for (int i = 0; i < muLaw.Length; i++)
-        {
-            muLaw[i] = MuLawEncoder.LinearToMuLawSample(frame.Samples[i]);
-        }
-
+        // PCM over the WebSocket for viewers in JPEG mode, G.711 over WebRTC for the others; each made once, if anyone wants it.
+        byte[]? pcm = null;
+        byte[]? muLaw = null;
         foreach (ViewerConnection connection in _connections.Keys)
         {
-            connection.SendAudio(muLaw, frame.Timestamp);
+            if (connection.Mode == VideoMode.Jpeg)
+            {
+                pcm ??= ViewerProtocol.MediaMessage(ViewerProtocol.AudioMessage, 0, frame.Timestamp, MemoryMarshal.AsBytes(frame.Samples.AsSpan()));
+                connection.QueueAudio(pcm);
+            }
+            else
+            {
+                muLaw ??= MuLaw(frame.Samples);
+                connection.SendAudio(muLaw, frame.Timestamp);
+            }
         }
+    }
+
+    private static byte[] MuLaw(short[] samples)
+    {
+        byte[] muLaw = new byte[samples.Length];
+        for (int i = 0; i < muLaw.Length; i++)
+        {
+            muLaw[i] = MuLawEncoder.LinearToMuLawSample(samples[i]);
+        }
+
+        return muLaw;
     }
 
     /// <summary>Sends the current state to every viewer.</summary>
@@ -290,12 +299,21 @@ internal sealed class StreamServer : IDisposable
             return;
         }
 
+        // Once a second, as the state goes out: a viewer stuck in a send has stopped reading.
+        foreach (ViewerConnection connection in _connections.Keys)
+        {
+            connection.CloseIfStuck();
+        }
+
         string json = ViewerProtocol.Serialize(Control.GetState());
         foreach (ViewerConnection connection in _connections.Keys)
         {
             connection.SendState(json);
         }
     }
+
+    /// <summary>How long a viewer may take to take one message before it is let go (<see cref="ViewerConnection.CloseIfStuck"/>).</summary>
+    internal TimeSpan StuckSendLimit { get; init; } = TimeSpan.FromSeconds(10);
 
     /// <summary>
     /// Disconnects every viewer and stops listening, giving up after <see cref="StopTimeout"/>: a
