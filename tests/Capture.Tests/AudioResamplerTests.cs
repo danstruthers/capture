@@ -1,12 +1,14 @@
 using System.Runtime.InteropServices;
 using Capture.Audio;
 using Capture.Interop;
-using MediaFoundation;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.MF;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Tests;
 
 [Collection(MediaFoundationCollection.Name)]
-public class AudioResamplerTests
+public unsafe class AudioResamplerTests
 {
     [FactNeeding(Needs.MediaFoundation)]
     public void Converts_48_kHz_stereo_float_to_8_kHz_mono_16_bit()
@@ -14,16 +16,16 @@ public class AudioResamplerTests
         const int inputRate = 48000;
         const double amplitude = 0.5;
 
-        Mf.Check(MFExtern.MFCreateMediaType(out IMFMediaType inputType), "MFCreateMediaType");
-        inputType.SetGUID(MFAttributesClsid.MF_MT_MAJOR_TYPE, MFMediaType.Audio);
-        inputType.SetGUID(MFAttributesClsid.MF_MT_SUBTYPE, MFMediaType.Float);
-        inputType.SetUINT32(MFAttributesClsid.MF_MT_AUDIO_NUM_CHANNELS, 2);
-        inputType.SetUINT32(MFAttributesClsid.MF_MT_AUDIO_SAMPLES_PER_SECOND, inputRate);
-        inputType.SetUINT32(MFAttributesClsid.MF_MT_AUDIO_BITS_PER_SAMPLE, 32);
-        inputType.SetUINT32(MFAttributesClsid.MF_MT_AUDIO_BLOCK_ALIGNMENT, 8);
-        inputType.SetUINT32(MFAttributesClsid.MF_MT_AUDIO_AVG_BYTES_PER_SECOND, inputRate * 8);
-        inputType.SetUINT32(MFAttributesClsid.MF_MT_ALL_SAMPLES_INDEPENDENT, 1);
-        IMFMediaType outputType = Mf.CreatePcmType(PcmFormat.SampleRate, PcmFormat.Channels);
+        IMFMediaType* inputType = Mf.CreateMediaType();
+        Mf.SetGuid(inputType, MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+        Mf.SetGuid(inputType, MF_MT_SUBTYPE, MFAudioFormat.MFAudioFormat_Float);
+        Mf.SetUInt32(inputType, MF_MT_AUDIO_NUM_CHANNELS, 2);
+        Mf.SetUInt32(inputType, MF_MT_AUDIO_SAMPLES_PER_SECOND, (uint)inputRate);
+        Mf.SetUInt32(inputType, MF_MT_AUDIO_BITS_PER_SAMPLE, 32);
+        Mf.SetUInt32(inputType, MF_MT_AUDIO_BLOCK_ALIGNMENT, 8);
+        Mf.SetUInt32(inputType, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, (uint)(inputRate * 8));
+        Mf.SetUInt32(inputType, MF_MT_ALL_SAMPLES_INDEPENDENT, 1);
+        IMFMediaType* outputType = Mf.CreatePcmType(PcmFormat.SampleRate, PcmFormat.Channels);
 
         var output = new List<short>();
         using (var resampler = new AudioResampler(inputType, outputType))
@@ -42,8 +44,8 @@ public class AudioResamplerTests
             }
         }
 
-        Mf.Release(inputType);
-        Mf.Release(outputType);
+        Com.Release(inputType);
+        Com.Release(outputType);
 
         // Two seconds at 8 kHz, less whatever the filter is still holding.
         Assert.InRange(output.Count, 15800, 16000);

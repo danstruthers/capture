@@ -1,9 +1,13 @@
+using System.Collections;
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Capture.Interop;
-using MediaFoundation;
-using MediaFoundation.Misc;
-using MediaFoundation.Transform;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.MF;
+using static TerraFX.Interop.Windows.MFT_MESSAGE_TYPE;
+using static TerraFX.Interop.Windows.S;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Tests;
 
@@ -12,24 +16,46 @@ namespace Capture.Tests;
 /// software encoder but behaves the way hardware encoder MFTs do: it is asynchronous (has to be
 /// unlocked, asks for each input with an event, announces each output with an event), allocates
 /// its own output samples, and ends its event stream when shut down.
+/// <para>
+/// The encoder takes a native IMFTransform, so this object is made into a COM object with
+/// <see cref="ComWrappers"/>: <see cref="AsTransform"/> hands out an IMFTransform pointer that also
+/// answers for IMFMediaEventGenerator, IMFShutdown and ICodecAPI. The vtables are TerraFX's
+/// layouts, filled in by name; every method an encoder client never calls returns E_NOTIMPL.
+/// </para>
 /// </summary>
-internal sealed class AsyncTransformSimulator : IMFTransform, IMFMediaEventGenerator, IMFShutdown, ICodecAPI
+internal sealed unsafe class AsyncTransformSimulator
 {
-    private const int E_NOTIMPL = unchecked((int)0x80004001);
+    private static readonly SimulatorComWrappers s_comWrappers = new();
 
-    private readonly IMFTransform _inner = (IMFTransform)new MSH264EncoderMFT();
-    private readonly IMFAttributes _attributes;
-    private readonly BlockingCollection<MediaEventType> _events = [];
+    private readonly IMFTransform* _inner;
+    private readonly ICodecAPI* _innerCodecApi;
+    private readonly IMFAttributes* _attributes;
+    private readonly BlockingCollection<uint> _events = [];
     private readonly CancellationTokenSource _shutdown = new();
-    private readonly Queue<IMFSample> _outputs = new();
+    private readonly Queue<ComPtr<IMFSample>> _outputs = new();
     private readonly object _lock = new();
     private int _inputRequests;
-    private int _outputBufferSize;
+    private uint _outputBufferSize;
 
     public AsyncTransformSimulator()
     {
-        Mf.Check(MFExtern.MFCreateAttributes(out _attributes, 2), "MFCreateAttributes");
-        _attributes.SetUINT32(MFAttributesClsid.MF_TRANSFORM_ASYNC, 1);
+        _inner = Mf.CreateTransform(CLSID.CLSID_MSH264EncoderMFT, "software H.264 encoder");
+        _innerCodecApi = Com.QueryInterface<ICodecAPI>((IUnknown*)_inner);
+        _attributes = Mf.CreateAttributes(2);
+        Mf.SetUInt32(_attributes, MF_TRANSFORM_ASYNC, 1);
+    }
+
+    /// <summary>Lets go of the wrapped encoder once nothing holds the COM object any more.</summary>
+    ~AsyncTransformSimulator()
+    {
+        while (_outputs.TryDequeue(out ComPtr<IMFSample> sample))
+        {
+            sample.Dispose();
+        }
+
+        Com.Release(_innerCodecApi);
+        Com.Release(_inner);
+        Com.Release(_attributes);
     }
 
     /// <summary>When false the transform accepts input but never produces anything, like a hung driver.</summary>
@@ -41,64 +67,66 @@ internal sealed class AsyncTransformSimulator : IMFTransform, IMFMediaEventGener
 
     public bool WasShutDown => _shutdown.IsCancellationRequested;
 
-    public bool WasUnlocked =>
-        !Mf.Failed(_attributes.GetUINT32(MFAttributesClsid.MF_TRANSFORM_ASYNC_UNLOCK, out int unlocked)) && unlocked != 0;
+    public bool WasUnlocked => Mf.GetUInt32(_attributes, MF_TRANSFORM_ASYNC_UNLOCK, out uint unlocked).SUCCEEDED && unlocked != 0;
 
-    // ---- IMFTransform: the parts an encoder client uses ---------------------------------------
-
-    public HResult GetAttributes(out IMFAttributes pAttributes)
+    /// <summary>This simulator as an IMFTransform: a new reference, which the caller (the encoder) owns.</summary>
+    public IMFTransform* AsTransform()
     {
-        // A COM caller would receive its own reference, which it releases; hand out one that can be.
-        IntPtr unknown = Marshal.GetIUnknownForObject(_attributes);
-        pAttributes = (IMFAttributes)Marshal.GetObjectForIUnknown(unknown);
-        Marshal.Release(unknown);
-        return HResult.S_OK;
+        nint unknown = s_comWrappers.GetOrCreateComInterfaceForObject(this, CreateComInterfaceFlags.None);
+        try
+        {
+            return Com.QueryInterface<IMFTransform>((IUnknown*)unknown);
+        }
+        finally
+        {
+            Marshal.Release(unknown);
+        }
     }
 
-    public HResult SetInputType(int dwInputStreamID, IMFMediaType pType, MFTSetTypeFlags dwFlags) =>
-        WasUnlocked ? _inner.SetInputType(dwInputStreamID, pType, dwFlags) : HResult.MF_E_TRANSFORM_ASYNC_LOCKED;
+    // ---- What the COM methods below do ----------------------------------------------------------
 
-    public HResult SetOutputType(int dwOutputStreamID, IMFMediaType pType, MFTSetTypeFlags dwFlags) =>
-        WasUnlocked ? _inner.SetOutputType(dwOutputStreamID, pType, dwFlags) : HResult.MF_E_TRANSFORM_ASYNC_LOCKED;
-
-    public HResult GetOutputAvailableType(int dwOutputStreamID, int dwTypeIndex, out IMFMediaType ppType) =>
-        _inner.GetOutputAvailableType(dwOutputStreamID, dwTypeIndex, out ppType);
-
-    public HResult GetOutputCurrentType(int dwOutputStreamID, out IMFMediaType ppType) =>
-        _inner.GetOutputCurrentType(dwOutputStreamID, out ppType);
-
-    public HResult GetOutputStreamInfo(int dwOutputStreamID, out MFTOutputStreamInfo pStreamInfo)
+    private HRESULT SetType(uint stream, IMFMediaType* type, uint flags, bool isOutput)
     {
-        HResult hr = _inner.GetOutputStreamInfo(dwOutputStreamID, out pStreamInfo);
-        _outputBufferSize = pStreamInfo.cbSize;
-        pStreamInfo.dwFlags |= MFTOutputStreamInfoFlags.ProvidesSamples;
+        if (!WasUnlocked)
+        {
+            return MF_E_TRANSFORM_ASYNC_LOCKED;
+        }
+
+        return isOutput ? _inner->SetOutputType(stream, type, flags) : _inner->SetInputType(stream, type, flags);
+    }
+
+    private HRESULT GetOutputStreamInfo(uint stream, MFT_OUTPUT_STREAM_INFO* info)
+    {
+        HRESULT hr = _inner->GetOutputStreamInfo(stream, info);
+        _outputBufferSize = info->cbSize;
+        info->dwFlags |= (uint)_MFT_OUTPUT_STREAM_INFO_FLAGS.MFT_OUTPUT_STREAM_PROVIDES_SAMPLES;
         return hr;
     }
 
-    public HResult ProcessMessage(MFTMessageType eMessage, IntPtr ulParam)
+    private HRESULT ProcessMessage(MFT_MESSAGE_TYPE message, nuint parameter)
     {
-        HResult hr = _inner.ProcessMessage(eMessage, ulParam);
+        HRESULT hr = _inner->ProcessMessage(message, parameter);
 
-        if (eMessage == MFTMessageType.NotifyStartOfStream)
+        if (message == MFT_MESSAGE_NOTIFY_START_OF_STREAM)
         {
             RequestInput();
         }
-        else if (eMessage == MFTMessageType.CommandDrain)
+        else if (message == MFT_MESSAGE_COMMAND_DRAIN)
         {
             PullOutputs();
-            _events.Add(MediaEventType.METransformDrainComplete);
+            _events.Add(METransformDrainComplete);
         }
 
         return hr;
     }
 
-    public HResult ProcessInput(int dwInputStreamID, IMFSample pSample, int dwFlags)
+    private HRESULT ProcessInput(uint stream, IMFSample* sample, uint flags)
     {
         lock (_lock)
         {
             if (_inputRequests == 0)
             {
-                return HResult.MF_E_NOTACCEPTING; // input is only allowed in answer to a request
+                return MF_E_NOTACCEPTING; // input is only allowed in answer to a request
             }
 
             _inputRequests--;
@@ -107,8 +135,8 @@ internal sealed class AsyncTransformSimulator : IMFTransform, IMFMediaEventGener
 
         if (ProducesOutput)
         {
-            HResult hr = _inner.ProcessInput(dwInputStreamID, pSample, dwFlags);
-            if (Mf.Failed(hr))
+            HRESULT hr = _inner->ProcessInput(stream, sample, flags);
+            if (hr.FAILED)
             {
                 return hr;
             }
@@ -117,181 +145,50 @@ internal sealed class AsyncTransformSimulator : IMFTransform, IMFMediaEventGener
         }
 
         RequestInput();
-        return HResult.S_OK;
+        return S_OK;
     }
 
-    public HResult ProcessOutput(MFTProcessOutputFlags dwFlags, int cOutputBufferCount, MFTOutputDataBuffer[] pOutputSamples, out ProcessOutputStatus pdwStatus)
+    private HRESULT ProcessOutput(MFT_OUTPUT_DATA_BUFFER* buffers, uint* status)
     {
-        pdwStatus = ProcessOutputStatus.None;
-        IMFSample sample;
+        *status = 0;
+        ComPtr<IMFSample> sample;
         lock (_lock)
         {
-            if (_outputs.Count == 0)
+            if (!_outputs.TryDequeue(out sample))
             {
-                return HResult.E_UNEXPECTED; // output is only allowed in answer to an announcement
+                return E.E_UNEXPECTED; // output is only allowed in answer to an announcement
             }
-
-            sample = _outputs.Dequeue();
         }
 
         // The caller takes over this reference, as it would from a real transform that provides samples.
-        pOutputSamples[0].pSample = Marshal.GetComInterfaceForObject(sample, typeof(IMFSample));
-        Marshal.ReleaseComObject(sample);
-        return HResult.S_OK;
+        buffers[0].pSample = sample.Detach();
+        return S_OK;
     }
 
-    // ---- IMFMediaEventGenerator ---------------------------------------------------------------
-
-    public HResult GetEvent(MFEventFlag dwFlags, out IMFMediaEvent ppEvent)
+    private HRESULT GetEvent(IMFMediaEvent** mediaEvent)
     {
-        ppEvent = null!;
+        *mediaEvent = null;
         try
         {
-            MediaEventType type = _events.Take(_shutdown.Token);
-            return MFExtern.MFCreateMediaEvent(type, Guid.Empty, HResult.S_OK, null, out ppEvent);
+            uint type = _events.Take(_shutdown.Token);
+            Guid none = Guid.Empty;
+            return MFCreateMediaEvent(type, &none, S_OK, null, mediaEvent);
         }
         catch (OperationCanceledException)
         {
-            return HResult.MF_E_SHUTDOWN;
+            return MF_E_SHUTDOWN;
         }
     }
 
-    public HResult BeginGetEvent(IMFAsyncCallback pCallback, object o) => HResult.E_NOTIMPL;
-
-    public HResult EndGetEvent(IMFAsyncResult pResult, out IMFMediaEvent ppEvent)
+    private HRESULT SetCodecValue(Guid* api, VARIANT* value)
     {
-        ppEvent = null!;
-        return HResult.E_NOTIMPL;
-    }
-
-    public HResult QueueEvent(MediaEventType met, Guid guidExtendedType, HResult hrStatus, ConstPropVariant pvValue) => HResult.E_NOTIMPL;
-
-    // ---- IMFShutdown --------------------------------------------------------------------------
-
-    public HResult Shutdown()
-    {
-        _shutdown.Cancel();
-        return HResult.S_OK;
-    }
-
-    public HResult GetShutdownStatus(out MFShutdownStatus pStatus)
-    {
-        pStatus = default;
-        return HResult.E_NOTIMPL;
-    }
-
-    // ---- ICodecAPI: only SetValue is used -----------------------------------------------------
-
-    public int SetValue(ref Guid api, ref Variant value)
-    {
-        if (api == CodecApiProperty.AVEncVideoForceKeyFrame)
+        if (*api == CodecApi.Property<CODECAPI_AVEncVideoForceKeyFrame>())
         {
             KeyFrameRequests++;
         }
 
-        return ((ICodecAPI)_inner).SetValue(ref api, ref value);
+        return _innerCodecApi is null ? E.E_NOTIMPL : _innerCodecApi->SetValue(api, value);
     }
-
-    public int IsSupported(ref Guid api) => E_NOTIMPL;
-
-    public int IsModifiable(ref Guid api) => E_NOTIMPL;
-
-    public int GetParameterRange(ref Guid api, out Variant valueMin, out Variant valueMax, out Variant steppingDelta)
-    {
-        valueMin = valueMax = steppingDelta = default;
-        return E_NOTIMPL;
-    }
-
-    public int GetParameterValues(ref Guid api, out IntPtr values, out int valuesCount)
-    {
-        values = IntPtr.Zero;
-        valuesCount = 0;
-        return E_NOTIMPL;
-    }
-
-    public int GetDefaultValue(ref Guid api, out Variant value)
-    {
-        value = default;
-        return E_NOTIMPL;
-    }
-
-    public int GetValue(ref Guid api, out Variant value)
-    {
-        value = default;
-        return E_NOTIMPL;
-    }
-
-    public int RegisterForEvent(ref Guid api, IntPtr userData) => E_NOTIMPL;
-
-    public int UnregisterForEvent(ref Guid api) => E_NOTIMPL;
-
-    public int SetAllDefaults() => E_NOTIMPL;
-
-    public int SetValueWithNotify(ref Guid api, ref Variant value, out IntPtr changedParam, out int changedParamCount)
-    {
-        changedParam = IntPtr.Zero;
-        changedParamCount = 0;
-        return E_NOTIMPL;
-    }
-
-    public int SetAllDefaultsWithNotify(out IntPtr changedParam, out int changedParamCount)
-    {
-        changedParam = IntPtr.Zero;
-        changedParamCount = 0;
-        return E_NOTIMPL;
-    }
-
-    public int GetAllSettings(IntPtr stream) => E_NOTIMPL;
-
-    public int SetAllSettings(IntPtr stream) => E_NOTIMPL;
-
-    public int SetAllSettingsWithNotify(IntPtr stream, out IntPtr changedParam, out int changedParamCount)
-    {
-        changedParam = IntPtr.Zero;
-        changedParamCount = 0;
-        return E_NOTIMPL;
-    }
-
-    // ---- IMFTransform: everything a client of a fixed one-in, one-out encoder never calls ------
-
-    public HResult GetStreamLimits(MFInt pdwInputMinimum, MFInt pdwInputMaximum, MFInt pdwOutputMinimum, MFInt pdwOutputMaximum) => HResult.E_NOTIMPL;
-
-    public HResult GetStreamCount(MFInt pcInputStreams, MFInt pcOutputStreams) => HResult.E_NOTIMPL;
-
-    public HResult GetStreamIDs(int dwInputIDArraySize, int[] pdwInputIDs, int dwOutputIDArraySize, int[] pdwOutputIDs) => HResult.E_NOTIMPL;
-
-    public HResult GetInputStreamInfo(int dwInputStreamID, out MFTInputStreamInfo pStreamInfo) => _inner.GetInputStreamInfo(dwInputStreamID, out pStreamInfo);
-
-    public HResult GetInputStreamAttributes(int dwInputStreamID, out IMFAttributes pAttributes)
-    {
-        pAttributes = null!;
-        return HResult.E_NOTIMPL;
-    }
-
-    public HResult GetOutputStreamAttributes(int dwOutputStreamID, out IMFAttributes pAttributes)
-    {
-        pAttributes = null!;
-        return HResult.E_NOTIMPL;
-    }
-
-    public HResult DeleteInputStream(int dwStreamID) => HResult.E_NOTIMPL;
-
-    public HResult AddInputStreams(int cStreams, int[] adwStreamIDs) => HResult.E_NOTIMPL;
-
-    public HResult GetInputAvailableType(int dwInputStreamID, int dwTypeIndex, out IMFMediaType ppType) =>
-        _inner.GetInputAvailableType(dwInputStreamID, dwTypeIndex, out ppType);
-
-    public HResult GetInputCurrentType(int dwInputStreamID, out IMFMediaType ppType) => _inner.GetInputCurrentType(dwInputStreamID, out ppType);
-
-    public HResult GetInputStatus(int dwInputStreamID, out MFTInputStatusFlags pdwFlags) => _inner.GetInputStatus(dwInputStreamID, out pdwFlags);
-
-    public HResult GetOutputStatus(out MFTOutputStatusFlags pdwFlags) => _inner.GetOutputStatus(out pdwFlags);
-
-    public HResult SetOutputBounds(long hnsLowerBound, long hnsUpperBound) => HResult.E_NOTIMPL;
-
-    public HResult ProcessEvent(int dwInputStreamID, IMFMediaEvent pEvent) => HResult.E_NOTIMPL;
-
-    // --------------------------------------------------------------------------------------------
 
     private void RequestInput()
     {
@@ -300,7 +197,7 @@ internal sealed class AsyncTransformSimulator : IMFTransform, IMFMediaEventGener
             _inputRequests++;
         }
 
-        _events.Add(MediaEventType.METransformNeedInput);
+        _events.Add(METransformNeedInput);
     }
 
     /// <summary>Moves whatever the software encoder has finished into the output queue and announces each sample.</summary>
@@ -308,28 +205,194 @@ internal sealed class AsyncTransformSimulator : IMFTransform, IMFMediaEventGener
     {
         while (true)
         {
-            Mf.Check(MFExtern.MFCreateMemoryBuffer(_outputBufferSize, out IMFMediaBuffer buffer), "MFCreateMemoryBuffer");
-            IMFSample sample = Mf.CreateSample(buffer);
-            Marshal.ReleaseComObject(buffer);
+            IMFMediaBuffer* buffer = null;
+            Mf.Check(MFCreateMemoryBuffer(_outputBufferSize, &buffer), "MFCreateMemoryBuffer");
+            IMFSample* sample = Mf.CreateSample(buffer);
+            Com.Release(buffer);
 
-            IntPtr samplePointer = Marshal.GetComInterfaceForObject(sample, typeof(IMFSample));
-            var buffers = new MFTOutputDataBuffer[1];
-            buffers[0].pSample = samplePointer;
-            HResult hr = _inner.ProcessOutput(MFTProcessOutputFlags.None, 1, buffers, out _);
-            Marshal.Release(samplePointer);
-
-            if (Mf.Failed(hr))
+            if (Mf.ProcessOutput(_inner, sample, out _).FAILED)
             {
-                Marshal.ReleaseComObject(sample);
+                Com.Release(sample);
                 return; // MF_E_TRANSFORM_NEED_MORE_INPUT: nothing more for now
             }
 
             lock (_lock)
             {
-                _outputs.Enqueue(sample);
+                _outputs.Enqueue(Com.Own(sample));
             }
 
-            _events.Add(MediaEventType.METransformHaveOutput);
+            _events.Add(METransformHaveOutput);
+        }
+    }
+
+    // ---- The COM object -------------------------------------------------------------------------
+
+    private static AsyncTransformSimulator Instance(void* self) =>
+        ComWrappers.ComInterfaceDispatch.GetInstance<AsyncTransformSimulator>((ComWrappers.ComInterfaceDispatch*)self);
+
+    /// <summary>
+    /// Fills every slot after IUnknown's. It ignores its arguments, which is safe for any signature
+    /// on x64 and Arm64, where the caller cleans up the stack.
+    /// </summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int NotImplemented(void* self) => E.E_NOTIMPL;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int GetAttributes(IMFTransform* self, IMFAttributes** attributes)
+    {
+        // A COM caller receives its own reference, which it releases.
+        IMFAttributes* own = Instance(self)._attributes;
+        ((IUnknown*)own)->AddRef();
+        *attributes = own;
+        return S_OK;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int SetInputType(IMFTransform* self, uint stream, IMFMediaType* type, uint flags) =>
+        Guard(() => Instance(self).SetType(stream, type, flags, isOutput: false));
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int SetOutputType(IMFTransform* self, uint stream, IMFMediaType* type, uint flags) =>
+        Guard(() => Instance(self).SetType(stream, type, flags, isOutput: true));
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int GetInputStreamInfo(IMFTransform* self, uint stream, MFT_INPUT_STREAM_INFO* info) =>
+        Instance(self)._inner->GetInputStreamInfo(stream, info);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int GetOutputStreamInfo(IMFTransform* self, uint stream, MFT_OUTPUT_STREAM_INFO* info) =>
+        Instance(self).GetOutputStreamInfo(stream, info);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int GetInputAvailableType(IMFTransform* self, uint stream, uint index, IMFMediaType** type) =>
+        Instance(self)._inner->GetInputAvailableType(stream, index, type);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int GetOutputAvailableType(IMFTransform* self, uint stream, uint index, IMFMediaType** type) =>
+        Instance(self)._inner->GetOutputAvailableType(stream, index, type);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int GetInputCurrentType(IMFTransform* self, uint stream, IMFMediaType** type) =>
+        Instance(self)._inner->GetInputCurrentType(stream, type);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int GetOutputCurrentType(IMFTransform* self, uint stream, IMFMediaType** type) =>
+        Instance(self)._inner->GetOutputCurrentType(stream, type);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int GetInputStatus(IMFTransform* self, uint stream, uint* flags) =>
+        Instance(self)._inner->GetInputStatus(stream, flags);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int GetOutputStatus(IMFTransform* self, uint* flags) =>
+        Instance(self)._inner->GetOutputStatus(flags);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int ProcessMessage(IMFTransform* self, MFT_MESSAGE_TYPE message, nuint parameter) =>
+        Guard(() => Instance(self).ProcessMessage(message, parameter));
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int ProcessInput(IMFTransform* self, uint stream, IMFSample* sample, uint flags) =>
+        Guard(() => Instance(self).ProcessInput(stream, sample, flags));
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int ProcessOutput(IMFTransform* self, uint flags, uint count, MFT_OUTPUT_DATA_BUFFER* buffers, uint* status) =>
+        Guard(() => Instance(self).ProcessOutput(buffers, status));
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int GetEvent(IMFMediaEventGenerator* self, uint flags, IMFMediaEvent** mediaEvent) =>
+        Guard(() => Instance(self).GetEvent(mediaEvent));
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int Shutdown(IMFShutdown* self)
+    {
+        Instance(self)._shutdown.Cancel();
+        return S_OK;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int SetValue(ICodecAPI* self, Guid* api, VARIANT* value) =>
+        Guard(() => Instance(self).SetCodecValue(api, value));
+
+    /// <summary>No exception may cross into the native caller; it gets the exception's HRESULT instead.</summary>
+    private static int Guard(Func<HRESULT> call)
+    {
+        try
+        {
+            return call();
+        }
+        catch (Exception ex)
+        {
+            return ex.HResult;
+        }
+    }
+
+    private sealed class SimulatorComWrappers : ComWrappers
+    {
+        private static readonly ComInterfaceEntry* s_entries = CreateEntries();
+
+        protected override ComInterfaceEntry* ComputeVtables(object obj, CreateComInterfaceFlags flags, out int count)
+        {
+            count = 4;
+            return s_entries;
+        }
+
+        protected override object CreateObject(nint externalComObject, CreateObjectFlags flags) => throw new NotSupportedException();
+
+        protected override void ReleaseObjects(IEnumerable objects) => throw new NotSupportedException();
+
+        private static ComInterfaceEntry* CreateEntries()
+        {
+            GetIUnknownImpl(out nint queryInterface, out nint addRef, out nint release);
+
+            var transform = NewVtable<IMFTransform.Vtbl<IMFTransform>>(queryInterface, addRef, release);
+            transform->GetAttributes = &GetAttributes;
+            transform->SetInputType = &SetInputType;
+            transform->SetOutputType = &SetOutputType;
+            transform->GetInputStreamInfo = &GetInputStreamInfo;
+            transform->GetOutputStreamInfo = &GetOutputStreamInfo;
+            transform->GetInputAvailableType = &GetInputAvailableType;
+            transform->GetOutputAvailableType = &GetOutputAvailableType;
+            transform->GetInputCurrentType = &GetInputCurrentType;
+            transform->GetOutputCurrentType = &GetOutputCurrentType;
+            transform->GetInputStatus = &GetInputStatus;
+            transform->GetOutputStatus = &GetOutputStatus;
+            transform->ProcessMessage = &ProcessMessage;
+            transform->ProcessInput = &ProcessInput;
+            transform->ProcessOutput = &ProcessOutput;
+
+            var events = NewVtable<IMFMediaEventGenerator.Vtbl<IMFMediaEventGenerator>>(queryInterface, addRef, release);
+            events->GetEvent = &GetEvent;
+
+            var shutdown = NewVtable<IMFShutdown.Vtbl<IMFShutdown>>(queryInterface, addRef, release);
+            shutdown->Shutdown = &Shutdown;
+
+            var codecApi = NewVtable<ICodecAPI.Vtbl<ICodecAPI>>(queryInterface, addRef, release);
+            codecApi->SetValue = &SetValue;
+
+            var entries = (ComInterfaceEntry*)RuntimeHelpers.AllocateTypeAssociatedMemory(typeof(SimulatorComWrappers), sizeof(ComInterfaceEntry) * 4);
+            entries[0] = new ComInterfaceEntry { IID = IID.IID_IMFTransform, Vtable = (nint)transform };
+            entries[1] = new ComInterfaceEntry { IID = IID.IID_IMFMediaEventGenerator, Vtable = (nint)events };
+            entries[2] = new ComInterfaceEntry { IID = IID.IID_IMFShutdown, Vtable = (nint)shutdown };
+            entries[3] = new ComInterfaceEntry { IID = IID.IID_ICodecAPI, Vtable = (nint)codecApi };
+            return entries;
+        }
+
+        /// <summary>A vtable with IUnknown's three methods first and E_NOTIMPL in every other slot.</summary>
+        private static T* NewVtable<T>(nint queryInterface, nint addRef, nint release)
+            where T : unmanaged
+        {
+            int slots = sizeof(T) / sizeof(nint);
+            var table = (nint*)RuntimeHelpers.AllocateTypeAssociatedMemory(typeof(SimulatorComWrappers), sizeof(T));
+            table[0] = queryInterface;
+            table[1] = addRef;
+            table[2] = release;
+            for (int i = 3; i < slots; i++)
+            {
+                table[i] = (nint)(delegate* unmanaged[MemberFunction]<void*, int>)&NotImplemented;
+            }
+
+            return (T*)table;
         }
     }
 }

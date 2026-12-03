@@ -2,7 +2,9 @@ using Capture.Audio;
 using Capture.Interop;
 using Capture.Output;
 using Capture.Video;
-using MediaFoundation;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.MF;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Tests;
 
@@ -11,7 +13,7 @@ namespace Capture.Tests;
 /// then decodes the resulting MP4 files and checks what is in them.
 /// </summary>
 [Collection(MediaFoundationCollection.Name)]
-public sealed class RecordingRoundTripTests : IDisposable
+public sealed unsafe class RecordingRoundTripTests : IDisposable
 {
     private const double ToneFrequency = 440;
     private const double ToneAmplitude = 8000;
@@ -359,9 +361,9 @@ public sealed class RecordingRoundTripTests : IDisposable
 
             public void Encode(int index, long time)
             {
-                IMFSample screen = TestFrames.Create(index);
-                IMFSample nv12 = _converter.Convert(screen, time, TestFrames.Config.FrameDuration);
-                Mf.Release(screen);
+                IMFSample* screen = TestFrames.Create(index);
+                IMFSample* nv12 = _converter.Convert(screen, time, TestFrames.Config.FrameDuration);
+                Com.Release(screen);
                 Encoder.Encode(nv12);
             }
 

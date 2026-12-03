@@ -1,7 +1,9 @@
 using System.Runtime.InteropServices;
 using Capture.Interop;
-using MediaFoundation;
-using MediaFoundation.ReadWrite;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.MF;
+using static TerraFX.Interop.Windows.MF_SOURCE_READER_FLAG;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Video;
 
@@ -25,8 +27,7 @@ namespace Capture.Video;
 /// </summary>
 internal sealed unsafe class CameraCapturer : IFrameSource
 {
-    /// <summary>MF_SOURCE_READER_FIRST_VIDEO_STREAM.</summary>
-    private const int FirstVideoStream = unchecked((int)0xFFFFFFFC);
+    private const uint FirstVideoStream = unchecked((uint)MF_SOURCE_READER_FIRST_VIDEO_STREAM);
 
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(2);
 
@@ -348,81 +349,90 @@ internal sealed unsafe class CameraCapturer : IFrameSource
     /// Copies a picture the source reader delivered into the latest picture. The rows are read
     /// through IMF2DBuffer where the buffer has it, as it knows which way up they are.
     /// </summary>
-    private void Store(IMFMediaBuffer buffer, int defaultStride)
+    private void Store(IMFMediaBuffer* buffer, int defaultStride)
     {
         int rowBytes = Width * 4;
-        IntPtr scan0;
-        int pitch;
-        bool twoD = buffer is IMF2DBuffer;
-        if (twoD)
-        {
-            var buffer2D = (IMF2DBuffer)buffer;
-            Mf.Check(buffer2D.GetContiguousLength(out int length), "IMF2DBuffer.GetContiguousLength");
-            if (length < rowBytes * Height)
-            {
-                throw new InvalidOperationException($"The camera delivered a picture of {length} bytes where {rowBytes * Height} were expected.");
-            }
-
-            Mf.Check(buffer2D.Lock2D(out scan0, out pitch), "IMF2DBuffer.Lock2D");
-        }
-        else
-        {
-            Mf.Check(buffer.Lock(out IntPtr start, out _, out int length), "IMFMediaBuffer.Lock");
-            pitch = defaultStride;
-            int rows = Math.Abs(pitch) * Height;
-            if (length < rows)
-            {
-                buffer.Unlock();
-                throw new InvalidOperationException($"The camera delivered {length} bytes where {rows} were expected.");
-            }
-
-            scan0 = pitch >= 0 ? start : start + (Height - 1) * -pitch; // a negative stride: bottom-up rows
-        }
-
+        byte* scan0 = null;
+        int pitch = 0;
+        IMF2DBuffer* buffer2D = Com.QueryInterface<IMF2DBuffer>((IUnknown*)buffer);
         try
         {
-            // Rows narrower than the picture would mean reading past each one.
-            if (Math.Abs(pitch) < rowBytes)
+            if (buffer2D is not null)
             {
-                throw new InvalidOperationException($"The camera delivered rows of {Math.Abs(pitch)} bytes where {rowBytes} were expected.");
-            }
-
-            Volatile.Write(ref _lastSign, Environment.TickCount64);
-            lock (_frameLock)
-            {
-                for (int y = 0; y < Height; y++)
+                uint length = 0;
+                Mf.Check(buffer2D->GetContiguousLength(&length), "IMF2DBuffer.GetContiguousLength");
+                if (length < rowBytes * Height)
                 {
-                    Buffer.MemoryCopy((void*)(scan0 + y * pitch), (void*)(_latest + y * rowBytes), rowBytes, rowBytes);
+                    throw new InvalidOperationException($"The camera delivered a picture of {length} bytes where {rowBytes * Height} were expected.");
                 }
 
-                _fresh = true;
-            }
-
-            Interlocked.Increment(ref _framesReceived);
-        }
-        finally
-        {
-            if (twoD)
-            {
-                ((IMF2DBuffer)buffer).Unlock2D();
+                Mf.Check(buffer2D->Lock2D(&scan0, &pitch), "IMF2DBuffer.Lock2D");
             }
             else
             {
-                buffer.Unlock();
+                byte* start = null;
+                uint length = 0;
+                Mf.Check(buffer->Lock(&start, null, &length), "IMFMediaBuffer.Lock");
+                pitch = defaultStride;
+                int rows = Math.Abs(pitch) * Height;
+                if (length < rows)
+                {
+                    buffer->Unlock();
+                    throw new InvalidOperationException($"The camera delivered {length} bytes where {rows} were expected.");
+                }
+
+                scan0 = pitch >= 0 ? start : start + (Height - 1) * -pitch; // a negative stride: bottom-up rows
             }
+
+            try
+            {
+                // Rows narrower than the picture would mean reading past each one.
+                if (Math.Abs(pitch) < rowBytes)
+                {
+                    throw new InvalidOperationException($"The camera delivered rows of {Math.Abs(pitch)} bytes where {rowBytes} were expected.");
+                }
+
+                Volatile.Write(ref _lastSign, Environment.TickCount64);
+                lock (_frameLock)
+                {
+                    for (int y = 0; y < Height; y++)
+                    {
+                        Buffer.MemoryCopy(scan0 + y * pitch, (void*)(_latest + y * rowBytes), rowBytes, rowBytes);
+                    }
+
+                    _fresh = true;
+                }
+
+                Interlocked.Increment(ref _framesReceived);
+            }
+            finally
+            {
+                if (buffer2D is not null)
+                {
+                    buffer2D->Unlock2D();
+                }
+                else
+                {
+                    buffer->Unlock();
+                }
+            }
+        }
+        finally
+        {
+            Com.Release(buffer2D);
         }
     }
 
     /// <summary>One opening of the camera: its media source and a source reader on it.</summary>
     private sealed class CameraReader : IDisposable
     {
-        private readonly IMFMediaSource _source;
-        private readonly IMFSourceReader _reader;
+        private readonly IMFMediaSource* _source;
+        private readonly IMFSourceReader* _reader;
         private int _defaultStride;
         private int _width;
         private int _height;
 
-        private CameraReader(IMFMediaSource source, IMFSourceReader reader)
+        private CameraReader(IMFMediaSource* source, IMFSourceReader* reader)
         {
             _source = source;
             _reader = reader;
@@ -430,49 +440,51 @@ internal sealed unsafe class CameraCapturer : IFrameSource
 
         public static CameraReader Open(CameraDevice device)
         {
-            IMFAttributes attributes = Mf.CreateAttributes(2);
-            IMFMediaSource? source = null;
+            IMFAttributes* attributes = Mf.CreateAttributes(2);
+            IMFMediaSource* source = null;
             try
             {
-                Mf.Check(attributes.SetGUID(MFAttributesClsid.MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, CLSID.MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID), "Set MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE");
-                Mf.Check(attributes.SetString(MFAttributesClsid.MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, device.Id), "Set MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK");
-                Mf.Check(MFExtern.MFCreateDeviceSource(attributes, out source), "MFCreateDeviceSource");
+                Mf.Check(Mf.SetGuid(attributes, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID), "Set MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE");
+                Mf.Check(Mf.SetString(attributes, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, device.Id), "Set MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK");
+                Mf.Check(MFCreateDeviceSource(attributes, &source), "MFCreateDeviceSource");
 
-                IMFAttributes readerAttributes = Mf.CreateAttributes(1);
+                IMFAttributes* readerAttributes = Mf.CreateAttributes(1);
                 try
                 {
                     // Lets the reader decode MJPG and convert the camera's YUV to RGB32, at any size.
-                    Mf.Check(readerAttributes.SetUINT32(MFAttributesClsid.MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1), "Set MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING");
-                    Mf.Check(MFExtern.MFCreateSourceReaderFromMediaSource(source, readerAttributes, out IMFSourceReader reader), "MFCreateSourceReaderFromMediaSource");
+                    Mf.Check(Mf.SetUInt32(readerAttributes, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1), "Set MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING");
+                    IMFSourceReader* reader = null;
+                    Mf.Check(MFCreateSourceReaderFromMediaSource(source, readerAttributes, &reader), "MFCreateSourceReaderFromMediaSource");
                     return new CameraReader(source, reader);
                 }
                 finally
                 {
-                    Mf.Release(readerAttributes);
+                    Com.Release(readerAttributes);
                 }
             }
             catch
             {
                 if (source is not null)
                 {
-                    source.Shutdown();
-                    Mf.Release(source);
+                    source->Shutdown();
+                    Com.Release(source);
                 }
 
                 throw;
             }
             finally
             {
-                Mf.Release(attributes);
+                Com.Release(attributes);
             }
         }
 
         public IReadOnlyList<CameraMode> ListModes()
         {
             var modes = new List<CameraMode>();
-            for (int index = 0; ; index++)
+            for (uint index = 0; ; index++)
             {
-                if (Mf.Failed(_reader.GetNativeMediaType(FirstVideoStream, index, out IMFMediaType type)) || type is null)
+                IMFMediaType* type = null;
+                if (_reader->GetNativeMediaType(FirstVideoStream, index, &type).FAILED || type is null)
                 {
                     break; // MF_E_NO_MORE_TYPES
                 }
@@ -486,7 +498,7 @@ internal sealed unsafe class CameraCapturer : IFrameSource
                 }
                 finally
                 {
-                    Mf.Release(type);
+                    Com.Release(type);
                 }
             }
 
@@ -497,9 +509,10 @@ internal sealed unsafe class CameraCapturer : IFrameSource
         public void Start(CameraMode mode, int width, int height)
         {
             // The camera's own mode first; if it no longer offers it, the reader picks one and scales.
-            for (int index = 0; ; index++)
+            for (uint index = 0; ; index++)
             {
-                if (Mf.Failed(_reader.GetNativeMediaType(FirstVideoStream, index, out IMFMediaType native)) || native is null)
+                IMFMediaType* native = null;
+                if (_reader->GetNativeMediaType(FirstVideoStream, index, &native).FAILED || native is null)
                 {
                     break;
                 }
@@ -508,24 +521,24 @@ internal sealed unsafe class CameraCapturer : IFrameSource
                 {
                     if (Describe(native) == mode)
                     {
-                        Mf.Check(_reader.SetCurrentMediaType(FirstVideoStream, null, native), "Setting the camera's mode");
+                        Mf.Check(_reader->SetCurrentMediaType(FirstVideoStream, null, native), "Setting the camera's mode");
                         break;
                     }
                 }
                 finally
                 {
-                    Mf.Release(native);
+                    Com.Release(native);
                 }
             }
 
-            IMFMediaType rgb = Mf.CreateVideoType(MFMediaType.RGB32, width, height, Math.Max(1, (int)Math.Round(mode.Fps)));
+            IMFMediaType* rgb = Mf.CreateVideoType(MFVideoFormat.MFVideoFormat_RGB32, width, height, Math.Max(1, (int)Math.Round(mode.Fps)));
             try
             {
-                Mf.Check(_reader.SetCurrentMediaType(FirstVideoStream, null, rgb), "Asking the camera for RGB32 pictures");
+                Mf.Check(_reader->SetCurrentMediaType(FirstVideoStream, null, rgb), "Asking the camera for RGB32 pictures");
             }
             finally
             {
-                Mf.Release(rgb);
+                Com.Release(rgb);
             }
 
             _width = width;
@@ -539,36 +552,39 @@ internal sealed unsafe class CameraCapturer : IFrameSource
         /// </summary>
         private void ReadFormat()
         {
-            Mf.Check(_reader.GetCurrentMediaType(FirstVideoStream, out IMFMediaType current), "Reading the camera's picture format");
+            IMFMediaType* current = null;
+            Mf.Check(_reader->GetCurrentMediaType(FirstVideoStream, &current), "Reading the camera's picture format");
             try
             {
-                Mf.Check(current.GetGUID(MFAttributesClsid.MF_MT_SUBTYPE, out Guid subtype), "Reading the camera's picture type");
-                Mf.Check(MFExtern.MFGetAttributeSize(current, MFAttributesClsid.MF_MT_FRAME_SIZE, out int width, out int height), "Reading the camera's picture size");
-                if (subtype != MFMediaType.RGB32 || width != _width || height != _height)
+                Mf.Check(Mf.GetGuid(current, MF_MT_SUBTYPE, out Guid subtype), "Reading the camera's picture type");
+                Mf.Check(Mf.GetSize(current, MF_MT_FRAME_SIZE, out int width, out int height), "Reading the camera's picture size");
+                if (subtype != MFVideoFormat.MFVideoFormat_RGB32 || width != _width || height != _height)
                 {
                     throw new InvalidOperationException($"the camera's pictures changed to {width}x{height}");
                 }
 
-                _defaultStride = Mf.Failed(current.GetUINT32(MFAttributesClsid.MF_MT_DEFAULT_STRIDE, out int stride)) ? width * 4 : stride;
+                _defaultStride = Mf.GetUInt32(current, MF_MT_DEFAULT_STRIDE, out uint stride).FAILED ? width * 4 : (int)stride;
             }
             finally
             {
-                Mf.Release(current);
+                Com.Release(current);
             }
         }
 
         /// <summary>Waits for the camera's next picture and stores it. False when the reader had none to give (a gap in the stream).</summary>
         public bool Read(CameraCapturer capturer)
         {
-            Mf.Check(_reader.ReadSample(FirstVideoStream, 0, out _, out MF_SOURCE_READER_FLAG flags, out _, out IMFSample sample), "Reading from the camera");
+            uint flags = 0;
+            IMFSample* sample = null;
+            Mf.Check(_reader->ReadSample(FirstVideoStream, 0, null, &flags, null, &sample), "Reading from the camera");
             try
             {
-                if ((flags & (MF_SOURCE_READER_FLAG.Error | MF_SOURCE_READER_FLAG.EndOfStream)) != 0)
+                if ((flags & (uint)(MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_ENDOFSTREAM)) != 0)
                 {
                     throw new InvalidOperationException("the camera ended its stream");
                 }
 
-                if ((flags & (MF_SOURCE_READER_FLAG.NativeMediaTypeChanged | MF_SOURCE_READER_FLAG.CurrentMediaTypeChanged)) != 0)
+                if ((flags & (uint)(MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED | MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)) != 0)
                 {
                     // The reader converts whatever the camera now sends; what matters is that its
                     // pictures still have the size and layout Store expects. If not, this throws,
@@ -581,39 +597,40 @@ internal sealed unsafe class CameraCapturer : IFrameSource
                     return false;
                 }
 
-                Mf.Check(sample.ConvertToContiguousBuffer(out IMFMediaBuffer buffer), "IMFSample.ConvertToContiguousBuffer");
+                IMFMediaBuffer* buffer = null;
+                Mf.Check(sample->ConvertToContiguousBuffer(&buffer), "IMFSample.ConvertToContiguousBuffer");
                 try
                 {
                     capturer.Store(buffer, _defaultStride);
                 }
                 finally
                 {
-                    Mf.Release(buffer);
+                    Com.Release(buffer);
                 }
 
                 return true;
             }
             finally
             {
-                Mf.Release(sample);
+                Com.Release(sample);
             }
         }
 
         /// <summary>Shuts the camera's source down, from another thread: a read blocked in it returns with an error.</summary>
-        public void Abort() => _source.Shutdown();
+        public void Abort() => _source->Shutdown();
 
         public void Dispose()
         {
-            Mf.Release(_reader);
-            _source.Shutdown(); // lets go of the camera
-            Mf.Release(_source);
+            Com.Release(_reader);
+            _source->Shutdown(); // lets go of the camera
+            Com.Release(_source);
         }
 
-        private static CameraMode? Describe(IMFMediaType type)
+        private static CameraMode? Describe(IMFMediaType* type)
         {
-            if (Mf.Failed(type.GetGUID(MFAttributesClsid.MF_MT_SUBTYPE, out Guid subtype))
-                || Mf.Failed(MFExtern.MFGetAttributeSize(type, MFAttributesClsid.MF_MT_FRAME_SIZE, out int width, out int height))
-                || Mf.Failed(MFExtern.MFGetAttributeRatio(type, MFAttributesClsid.MF_MT_FRAME_RATE, out int numerator, out int denominator))
+            if (Mf.GetGuid(type, MF_MT_SUBTYPE, out Guid subtype).FAILED
+                || Mf.GetSize(type, MF_MT_FRAME_SIZE, out int width, out int height).FAILED
+                || Mf.GetRatio(type, MF_MT_FRAME_RATE, out int numerator, out int denominator).FAILED
                 || width < 64 || height < 64 || numerator <= 0 || denominator <= 0)
             {
                 return null;

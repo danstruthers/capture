@@ -2,6 +2,9 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Capture.Interop;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.ERROR;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Video;
 
@@ -23,7 +26,7 @@ internal enum CaptureMethod
 /// screen: slower, but it works everywhere.
 /// </para>
 /// </summary>
-internal sealed class ScreenCapturer : IFrameSource
+internal sealed unsafe class ScreenCapturer : IFrameSource
 {
     // Desktop duplication that failed is tried again after 1 s, 2 s, 4 s, ... up to 30 s: each try
     // makes a Direct3D device on the capture thread.
@@ -34,12 +37,12 @@ internal sealed class ScreenCapturer : IFrameSource
     private readonly bool _drawCursor;
     private readonly bool _useDuplication;
     private readonly Output[] _outputs;
-    private readonly IntPtr _screenDc;
-    private readonly IntPtr _memoryDc;
-    private readonly IntPtr _bitmap;
-    private readonly IntPtr _previousBitmap;
+    private readonly HDC _screenDc;
+    private readonly HDC _memoryDc;
+    private readonly HBITMAP _bitmap;
+    private readonly HGDIOBJ _previousBitmap;
 
-    private IntPtr _hotspotCursor;
+    private HCURSOR _hotspotCursor;
     private int _hotspotX;
     private int _hotspotY;
     private bool _disposed;
@@ -53,35 +56,37 @@ internal sealed class ScreenCapturer : IFrameSource
         Height = area.Height;
         _outputs = [.. area.Displays.Select(display => new Output(display, display.Left - area.Left, display.Top - area.Top))];
 
-        _screenDc = NativeMethods.GetDC(IntPtr.Zero);
-        if (_screenDc == IntPtr.Zero)
+        _screenDc = GetDC(HWND.NULL);
+        if (_screenDc == HDC.NULL)
         {
             throw new InvalidOperationException("Could not open the desktop device context.");
         }
 
-        _memoryDc = NativeMethods.CreateCompatibleDC(_screenDc);
+        _memoryDc = CreateCompatibleDC(_screenDc);
 
-        var header = new NativeMethods.BITMAPINFOHEADER
+        BITMAPINFO header = default;
+        header.bmiHeader = new BITMAPINFOHEADER
         {
-            biSize = (uint)Marshal.SizeOf<NativeMethods.BITMAPINFOHEADER>(),
+            biSize = (uint)sizeof(BITMAPINFOHEADER),
             biWidth = Width,
             biHeight = -Height, // negative height = top-down rows
             biPlanes = 1,
             biBitCount = 32,
-            biCompression = NativeMethods.BI_RGB,
+            biCompression = BI.BI_RGB,
         };
 
         // A DIB section is plain memory that also has a device context, which is what lets GDI
         // draw the pointer onto a frame that came from Direct3D. It starts out all black.
-        _bitmap = NativeMethods.CreateDIBSection(_memoryDc, ref header, NativeMethods.DIB_RGB_COLORS, out IntPtr bits, IntPtr.Zero, 0);
-        if (_bitmap == IntPtr.Zero || bits == IntPtr.Zero)
+        void* bits = null;
+        _bitmap = CreateDIBSection(_memoryDc, &header, DIB_RGB_COLORS, &bits, HANDLE.NULL, 0);
+        if (_bitmap == HBITMAP.NULL || bits is null)
         {
             Dispose();
             throw new InvalidOperationException($"Could not allocate a {Width}x{Height} capture bitmap.");
         }
 
-        Pixels = bits;
-        _previousBitmap = NativeMethods.SelectObject(_memoryDc, _bitmap);
+        Pixels = (IntPtr)bits;
+        _previousBitmap = SelectObject(_memoryDc, _bitmap);
         ClipToScreens();
 
         if (_useDuplication)
@@ -170,11 +175,11 @@ internal sealed class ScreenCapturer : IFrameSource
                 LoseDuplication(output, now);
             }
 
-            const int rop = NativeMethods.SRCCOPY | NativeMethods.CAPTUREBLT;
+            const uint rop = SRCCOPY | CAPTUREBLT;
             DisplayInfo display = output.Display;
-            if (!NativeMethods.BitBlt(_memoryDc, output.X, output.Y, display.Width, display.Height, _screenDc, display.Left, display.Top, rop))
+            if (!Win32.BitBlt(_memoryDc, output.X, output.Y, display.Width, display.Height, _screenDc, display.Left, display.Top, rop))
             {
-                errorCode = Marshal.GetLastWin32Error();
+                errorCode = Marshal.GetLastPInvokeError();
                 captured = false;
             }
         }
@@ -186,7 +191,7 @@ internal sealed class ScreenCapturer : IFrameSource
         }
 
         // GDI batches drawing calls; flush before the pixels are read directly.
-        NativeMethods.GdiFlush();
+        GdiFlush();
         return captured;
     }
 
@@ -208,7 +213,7 @@ internal sealed class ScreenCapturer : IFrameSource
             .FirstOrDefault(problem => problem is not null);
 
     /// <summary>Why a GDI copy of the screen failed, for people.</summary>
-    public static string DescribeError(int errorCode) => errorCode == NativeMethods.ERROR_ACCESS_DENIED
+    public static string DescribeError(int errorCode) => errorCode == ERROR_ACCESS_DENIED
         ? "the PC is locked or showing a secure prompt"
         : new Win32Exception(errorCode).Message;
 
@@ -225,24 +230,24 @@ internal sealed class ScreenCapturer : IFrameSource
             output.Duplication?.Dispose();
         }
 
-        if (_memoryDc != IntPtr.Zero)
+        if (_memoryDc != HDC.NULL)
         {
-            if (_previousBitmap != IntPtr.Zero)
+            if (_previousBitmap != HGDIOBJ.NULL)
             {
-                NativeMethods.SelectObject(_memoryDc, _previousBitmap);
+                SelectObject(_memoryDc, _previousBitmap);
             }
 
-            NativeMethods.DeleteDC(_memoryDc);
+            DeleteDC(_memoryDc);
         }
 
-        if (_bitmap != IntPtr.Zero)
+        if (_bitmap != HBITMAP.NULL)
         {
-            NativeMethods.DeleteObject(_bitmap);
+            DeleteObject(_bitmap);
         }
 
-        if (_screenDc != IntPtr.Zero)
+        if (_screenDc != HDC.NULL)
         {
-            NativeMethods.ReleaseDC(IntPtr.Zero, _screenDc);
+            ReleaseDC(HWND.NULL, _screenDc);
         }
     }
 
@@ -252,16 +257,16 @@ internal sealed class ScreenCapturer : IFrameSource
     /// </summary>
     private void ClipToScreens()
     {
-        IntPtr region = NativeMethods.CreateRectRgn(0, 0, 0, 0);
+        HRGN region = CreateRectRgn(0, 0, 0, 0);
         foreach (Output output in _outputs)
         {
-            IntPtr rectangle = NativeMethods.CreateRectRgn(output.X, output.Y, output.X + output.Display.Width, output.Y + output.Display.Height);
-            NativeMethods.CombineRgn(region, region, rectangle, NativeMethods.RGN_OR);
-            NativeMethods.DeleteObject(rectangle);
+            HRGN rectangle = CreateRectRgn(output.X, output.Y, output.X + output.Display.Width, output.Y + output.Display.Height);
+            CombineRgn(region, region, rectangle, RGN_OR);
+            DeleteObject(rectangle);
         }
 
-        NativeMethods.SelectClipRgn(_memoryDc, region); // the DC keeps its own copy
-        NativeMethods.DeleteObject(region);
+        SelectClipRgn(_memoryDc, region); // the DC keeps its own copy
+        DeleteObject(region);
     }
 
     /// <summary>Returns true when the screen's duplicated image is ready to be read.</summary>
@@ -388,8 +393,8 @@ internal sealed class ScreenCapturer : IFrameSource
 
     private void DrawCursor()
     {
-        var info = new NativeMethods.CURSORINFO { cbSize = Marshal.SizeOf<NativeMethods.CURSORINFO>() };
-        if (!NativeMethods.GetCursorInfo(ref info) || (info.flags & NativeMethods.CURSOR_SHOWING) == 0 || info.hCursor == IntPtr.Zero)
+        var info = new CURSORINFO { cbSize = (uint)sizeof(CURSORINFO) };
+        if (!GetCursorInfo(&info) || (info.flags & CURSOR_SHOWING) == 0 || info.hCursor == HCURSOR.NULL)
         {
             return;
         }
@@ -397,29 +402,30 @@ internal sealed class ScreenCapturer : IFrameSource
         if (info.hCursor != _hotspotCursor)
         {
             // GetIconInfo hands back two bitmaps that must be freed, so only ask when the pointer shape changes.
-            if (!NativeMethods.GetIconInfo(info.hCursor, out NativeMethods.ICONINFO icon))
+            ICONINFO icon = default;
+            if (!GetIconInfo((HICON)info.hCursor, &icon))
             {
                 return;
             }
 
-            if (icon.hbmMask != IntPtr.Zero)
+            if (icon.hbmMask != HBITMAP.NULL)
             {
-                NativeMethods.DeleteObject(icon.hbmMask);
+                DeleteObject(icon.hbmMask);
             }
 
-            if (icon.hbmColor != IntPtr.Zero)
+            if (icon.hbmColor != HBITMAP.NULL)
             {
-                NativeMethods.DeleteObject(icon.hbmColor);
+                DeleteObject(icon.hbmColor);
             }
 
             _hotspotCursor = info.hCursor;
-            _hotspotX = icon.xHotspot;
-            _hotspotY = icon.yHotspot;
+            _hotspotX = (int)icon.xHotspot;
+            _hotspotY = (int)icon.yHotspot;
         }
 
-        int x = info.ptScreenPos.X - _area.Left - _hotspotX;
-        int y = info.ptScreenPos.Y - _area.Top - _hotspotY;
-        NativeMethods.DrawIconEx(_memoryDc, x, y, info.hCursor, 0, 0, 0, IntPtr.Zero, NativeMethods.DI_NORMAL);
+        int x = info.ptScreenPos.x - _area.Left - _hotspotX;
+        int y = info.ptScreenPos.y - _area.Top - _hotspotY;
+        DrawIconEx(_memoryDc, x, y, (HICON)info.hCursor, 0, 0, 0, HBRUSH.NULL, DI.DI_NORMAL);
     }
 
     /// <summary>One screen of the area and where its picture goes in the bitmap.</summary>

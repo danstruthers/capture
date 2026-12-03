@@ -1,8 +1,9 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using Capture.Interop;
-using MediaFoundation;
-using MediaFoundation.Transform;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.MF;
+using static TerraFX.Interop.Windows.MFT_MESSAGE_TYPE;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Video;
 
@@ -61,14 +62,14 @@ internal sealed unsafe class H264Encoder : IDisposable
 
     private readonly object _lock = new();
     private readonly H264EncoderConfig _config;
-    private readonly IMFTransform _transform;
-    private readonly IMFActivate? _activate;
+    private readonly IMFTransform* _transform;
+    private readonly IMFActivate* _activate;
     private readonly bool _ownsActivate;
-    private readonly ICodecAPI? _codecApi;
+    private readonly ICodecAPI* _codecApi;
     private readonly bool _isAsync;
     private readonly bool _transformAllocatesOutput;
-    private readonly IMFMediaBuffer? _outputBuffer;
-    private readonly Queue<IMFSample> _pendingInputs = new();
+    private readonly IMFMediaBuffer* _outputBuffer;
+    private readonly Queue<ComPtr<IMFSample>> _pendingInputs = new();
     private readonly ManualResetEventSlim _drainComplete = new(false);
     private readonly Thread? _eventThread;
     private readonly int _stallFrameLimit;
@@ -84,9 +85,10 @@ internal sealed unsafe class H264Encoder : IDisposable
     private volatile Exception? _failure;
     private volatile bool _disposed;
 
+    /// <param name="transform">The encoder MFT. The encoder takes it over, and releases it, even when construction fails.</param>
     /// <param name="activate">For a hardware encoder, the activation object it was created from; shut down when the encoder is.</param>
     /// <param name="ownsActivate">Whether the activation object is also released with the encoder.</param>
-    internal H264Encoder(IMFTransform transform, IMFActivate? activate, string name, bool isHardware, H264EncoderConfig config, bool ownsActivate = false)
+    internal H264Encoder(IMFTransform* transform, IMFActivate* activate, string name, bool isHardware, H264EncoderConfig config, bool ownsActivate = false)
     {
         _transform = transform;
         _activate = activate;
@@ -99,11 +101,11 @@ internal sealed unsafe class H264Encoder : IDisposable
         try
         {
             _isAsync = UnlockIfAsync();
-            _codecApi = transform as ICodecAPI;
+            _codecApi = Com.QueryInterface<ICodecAPI>((IUnknown*)transform);
 
             // Encoders disagree on whether properties must be set before or after the media types,
             // so try before, then retry whatever was refused once the types are in place.
-            (Guid Api, Variant Value, string Name)[] settings = BuildCodecSettings();
+            (Guid Api, VARIANT Value, string Name)[] settings = BuildCodecSettings();
             bool[] applied = new bool[settings.Length];
             ApplyCodecSettings(settings, applied);
             SetMediaTypes();
@@ -117,17 +119,19 @@ internal sealed unsafe class H264Encoder : IDisposable
                 }
             }
 
-            Mf.Check(_transform.GetOutputStreamInfo(0, out MFTOutputStreamInfo info), "Encoder GetOutputStreamInfo");
-            _transformAllocatesOutput = (info.dwFlags & (MFTOutputStreamInfoFlags.ProvidesSamples | MFTOutputStreamInfoFlags.CanProvideSamples)) != 0;
+            MFT_OUTPUT_STREAM_INFO info = default;
+            Mf.Check(_transform->GetOutputStreamInfo(0, &info), "Encoder GetOutputStreamInfo");
+            const uint allocates = (uint)(_MFT_OUTPUT_STREAM_INFO_FLAGS.MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | _MFT_OUTPUT_STREAM_INFO_FLAGS.MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES);
+            _transformAllocatesOutput = (info.dwFlags & allocates) != 0;
             if (!_transformAllocatesOutput)
             {
-                _outputBuffer = Mf.CreateBuffer(Math.Max(info.cbSize, config.Width * config.Height));
+                _outputBuffer = Mf.CreateBuffer(Math.Max((int)info.cbSize, config.Width * config.Height));
             }
 
             ReadSequenceHeaderFromOutputType();
 
-            Mf.Check(_transform.ProcessMessage(MFTMessageType.NotifyBeginStreaming, IntPtr.Zero), "Encoder begin streaming");
-            Mf.Check(_transform.ProcessMessage(MFTMessageType.NotifyStartOfStream, IntPtr.Zero), "Encoder start of stream");
+            Mf.Check(_transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0), "Encoder begin streaming");
+            Mf.Check(_transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0), "Encoder start of stream");
 
             if (_isAsync)
             {
@@ -165,11 +169,11 @@ internal sealed unsafe class H264Encoder : IDisposable
     /// Submits one NV12 frame and takes ownership of the sample. Throws if the encoder has failed,
     /// so that the caller can replace it.
     /// </summary>
-    public void Encode(IMFSample sample)
+    public void Encode(IMFSample* sample)
     {
         if (_failure is { } failure)
         {
-            Mf.Release(sample);
+            Com.Release(sample);
             throw new InvalidOperationException($"{Name} failed: {failure.Message}", failure);
         }
 
@@ -207,11 +211,11 @@ internal sealed unsafe class H264Encoder : IDisposable
                 {
                     while (_pendingInputs.Count > 0)
                     {
-                        Mf.Release(_pendingInputs.Dequeue());
+                        _pendingInputs.Dequeue().Dispose();
                     }
                 }
 
-                if (drain && _failure is null && !Mf.Failed(_transform.ProcessMessage(MFTMessageType.CommandDrain, IntPtr.Zero)))
+                if (drain && _failure is null && _transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).SUCCEEDED)
                 {
                     _drainComplete.Wait(TimeSpan.FromSeconds(1));
                 }
@@ -219,7 +223,13 @@ internal sealed unsafe class H264Encoder : IDisposable
                 _disposed = true;
 
                 // Shutting the transform down is what makes the blocking GetEvent call return.
-                (_transform as IMFShutdown)?.Shutdown();
+                IMFShutdown* shutdown = Com.QueryInterface<IMFShutdown>((IUnknown*)_transform);
+                if (shutdown is not null)
+                {
+                    shutdown->Shutdown();
+                    Com.Release(shutdown);
+                }
+
                 if (_eventThread is { } thread && !thread.Join(TimeSpan.FromSeconds(2)))
                 {
                     // Releasing the transform under a thread that is still calling it could crash
@@ -235,8 +245,8 @@ internal sealed unsafe class H264Encoder : IDisposable
                 {
                     if (drain && _failure is null)
                     {
-                        _transform.ProcessMessage(MFTMessageType.NotifyEndOfStream, IntPtr.Zero);
-                        if (!Mf.Failed(_transform.ProcessMessage(MFTMessageType.CommandDrain, IntPtr.Zero)))
+                        _transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+                        if (_transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).SUCCEEDED)
                         {
                             try
                             {
@@ -253,7 +263,7 @@ internal sealed unsafe class H264Encoder : IDisposable
                 }
 
                 Deliver(frames);
-                _transform.ProcessMessage(MFTMessageType.NotifyEndStreaming, IntPtr.Zero);
+                _transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
             }
         }
         finally
@@ -306,38 +316,39 @@ internal sealed unsafe class H264Encoder : IDisposable
 
     private bool UnlockIfAsync()
     {
-        if (Mf.Failed(_transform.GetAttributes(out IMFAttributes attributes)) || attributes is null)
+        IMFAttributes* attributes = null;
+        if (_transform->GetAttributes(&attributes).FAILED || attributes is null)
         {
             return false;
         }
 
         try
         {
-            bool isAsync = !Mf.Failed(attributes.GetUINT32(MFAttributesClsid.MF_TRANSFORM_ASYNC, out int value)) && value != 0;
+            bool isAsync = Mf.GetUInt32(attributes, MF_TRANSFORM_ASYNC, out uint value).SUCCEEDED && value != 0;
             if (isAsync)
             {
-                Mf.Check(attributes.SetUINT32(MFAttributesClsid.MF_TRANSFORM_ASYNC_UNLOCK, 1), "Unlock asynchronous encoder");
+                Mf.Check(Mf.SetUInt32(attributes, MF_TRANSFORM_ASYNC_UNLOCK, 1), "Unlock asynchronous encoder");
             }
 
-            attributes.SetUINT32(MFAttributesClsid.MF_LOW_LATENCY, 1);
+            Mf.SetUInt32(attributes, MF_LOW_LATENCY, 1);
             return isAsync;
         }
         finally
         {
-            Mf.Release(attributes);
+            Com.Release(attributes);
         }
     }
 
-    private (Guid Api, Variant Value, string Name)[] BuildCodecSettings() =>
+    private (Guid Api, VARIANT Value, string Name)[] BuildCodecSettings() =>
     [
-        (CodecApiProperty.AVEncCommonRateControlMode, Variant.FromUInt32(CodecApiProperty.RateControlModeCbr), "rate control mode (CBR)"),
-        (CodecApiProperty.AVEncCommonMeanBitRate, Variant.FromUInt32((uint)_config.BitrateBps), "mean bit rate"),
-        (CodecApiProperty.AVLowLatencyMode, Variant.FromBool(true), "low latency mode"),
-        (CodecApiProperty.AVEncMPVGOPSize, Variant.FromUInt32((uint)_config.GopFrames), "GOP size"),
-        (CodecApiProperty.AVEncMPVDefaultBPictureCount, Variant.FromUInt32(0), "B-frame count"),
+        (CodecApi.Property<CODECAPI_AVEncCommonRateControlMode>(), CodecApi.UInt32((uint)eAVEncCommonRateControlMode.eAVEncCommonRateControlMode_CBR), "rate control mode (CBR)"),
+        (CodecApi.Property<CODECAPI_AVEncCommonMeanBitRate>(), CodecApi.UInt32((uint)_config.BitrateBps), "mean bit rate"),
+        (CodecApi.Property<CODECAPI_AVLowLatencyMode>(), CodecApi.Bool(true), "low latency mode"),
+        (CodecApi.Property<CODECAPI_AVEncMPVGOPSize>(), CodecApi.UInt32((uint)_config.GopFrames), "GOP size"),
+        (CodecApi.Property<CODECAPI_AVEncMPVDefaultBPictureCount>(), CodecApi.UInt32(0), "B-frame count"),
     ];
 
-    private void ApplyCodecSettings((Guid Api, Variant Value, string Name)[] settings, bool[] applied)
+    private void ApplyCodecSettings((Guid Api, VARIANT Value, string Name)[] settings, bool[] applied)
     {
         if (_codecApi is null)
         {
@@ -348,9 +359,7 @@ internal sealed unsafe class H264Encoder : IDisposable
         {
             if (!applied[i])
             {
-                Guid api = settings[i].Api;
-                Variant value = settings[i].Value;
-                applied[i] = _codecApi.SetValue(ref api, ref value) >= 0;
+                applied[i] = CodecApi.SetValue(_codecApi, settings[i].Api, settings[i].Value).SUCCEEDED;
             }
         }
     }
@@ -360,71 +369,72 @@ internal sealed unsafe class H264Encoder : IDisposable
         string size = $"{_config.Width}x{_config.Height}@{_config.Fps}";
 
         // An encoder's output type has to be set first; its input types depend on it.
-        IMFMediaType outputType = Mf.CreateVideoType(MFMediaType.H264, _config.Width, _config.Height, _config.Fps);
+        IMFMediaType* outputType = Mf.CreateVideoType(MFVideoFormat.MFVideoFormat_H264, _config.Width, _config.Height, _config.Fps);
         try
         {
-            Mf.Check(outputType.SetUINT32(MFAttributesClsid.MF_MT_AVG_BITRATE, _config.BitrateBps), "Set MF_MT_AVG_BITRATE");
-            Mf.Check(outputType.SetUINT32(MFAttributesClsid.MF_MT_MPEG2_PROFILE, (int)_config.Profile), "Set MF_MT_MPEG2_PROFILE");
+            Mf.Check(Mf.SetUInt32(outputType, MF_MT_AVG_BITRATE, (uint)_config.BitrateBps), "Set MF_MT_AVG_BITRATE");
+            Mf.Check(Mf.SetUInt32(outputType, MF_MT_MPEG2_PROFILE, (uint)_config.Profile), "Set MF_MT_MPEG2_PROFILE");
             SetType(outputType, isOutput: true, $"Encoder SetOutputType(H264 {size} {_config.Profile})");
         }
         finally
         {
-            Mf.Release(outputType);
+            Com.Release(outputType);
         }
 
-        IMFMediaType inputType = Mf.CreateVideoType(MFMediaType.NV12, _config.Width, _config.Height, _config.Fps);
+        IMFMediaType* inputType = Mf.CreateVideoType(MFVideoFormat.MFVideoFormat_NV12, _config.Width, _config.Height, _config.Fps);
         try
         {
             SetType(inputType, isOutput: false, $"Encoder SetInputType(NV12 {size})");
         }
         finally
         {
-            Mf.Release(inputType);
+            Com.Release(inputType);
         }
     }
 
-    private void SetType(IMFMediaType type, bool isOutput, string operation)
+    private void SetType(IMFMediaType* type, bool isOutput, string operation)
     {
-        HResult Apply() => isOutput
-            ? _transform.SetOutputType(0, type, MFTSetTypeFlags.None)
-            : _transform.SetInputType(0, type, MFTSetTypeFlags.None);
-
         Mf.SetYuvColorInfo(type, _config.Bt709);
-        HResult hr = Apply();
-        if (Mf.Failed(hr))
+        HRESULT hr = ApplyType(type, isOutput);
+        if (hr.FAILED)
         {
             // The colour description is optional; some encoders refuse types that carry it.
-            type.DeleteItem(MFAttributesClsid.MF_MT_YUV_MATRIX);
-            type.DeleteItem(MFAttributesClsid.MF_MT_VIDEO_PRIMARIES);
-            type.DeleteItem(MFAttributesClsid.MF_MT_TRANSFER_FUNCTION);
-            type.DeleteItem(MFAttributesClsid.MF_MT_VIDEO_NOMINAL_RANGE);
-            hr = Apply();
+            Mf.DeleteItem(type, MF_MT_YUV_MATRIX);
+            Mf.DeleteItem(type, MF_MT_VIDEO_PRIMARIES);
+            Mf.DeleteItem(type, MF_MT_TRANSFER_FUNCTION);
+            Mf.DeleteItem(type, MF_MT_VIDEO_NOMINAL_RANGE);
+            hr = ApplyType(type, isOutput);
         }
 
         Mf.Check(hr, operation);
     }
 
+    private HRESULT ApplyType(IMFMediaType* type, bool isOutput) => isOutput
+        ? _transform->SetOutputType(0, type, 0)
+        : _transform->SetInputType(0, type, 0);
+
     private void ReadSequenceHeaderFromOutputType()
     {
-        if (Mf.Failed(_transform.GetOutputCurrentType(0, out IMFMediaType type)) || type is null)
+        IMFMediaType* type = null;
+        if (_transform->GetOutputCurrentType(0, &type).FAILED || type is null)
         {
             return;
         }
 
         try
         {
-            if (Mf.GetBlob(type, MFAttributesClsid.MF_MT_MPEG_SEQUENCE_HEADER) is { } header)
+            if (Mf.GetBlob(type, MF_MT_MPEG_SEQUENCE_HEADER) is { } header)
             {
                 _parameterSets.Remember(header);
             }
         }
         finally
         {
-            Mf.Release(type);
+            Com.Release(type);
         }
     }
 
-    private void EncodeSync(IMFSample sample)
+    private void EncodeSync(IMFSample* sample)
     {
         List<EncodedVideoFrame>? frames = null;
         lock (_lock)
@@ -432,11 +442,11 @@ internal sealed unsafe class H264Encoder : IDisposable
             try
             {
                 ApplyKeyFrameRequestLocked();
-                HResult hr = _transform.ProcessInput(0, sample, 0);
-                if (hr == HResult.MF_E_NOTACCEPTING)
+                HRESULT hr = _transform->ProcessInput(0, sample, 0);
+                if (hr == MF_E_NOTACCEPTING)
                 {
                     DrainSyncLocked(ref frames);
-                    hr = _transform.ProcessInput(0, sample, 0);
+                    hr = _transform->ProcessInput(0, sample, 0);
                 }
 
                 Mf.Check(hr, "Encoder ProcessInput");
@@ -449,7 +459,7 @@ internal sealed unsafe class H264Encoder : IDisposable
             }
             finally
             {
-                Mf.Release(sample);
+                Com.Release(sample);
             }
         }
 
@@ -473,24 +483,24 @@ internal sealed unsafe class H264Encoder : IDisposable
         }
     }
 
-    private void EncodeAsync(IMFSample sample)
+    private void EncodeAsync(IMFSample* sample)
     {
         lock (_lock)
         {
             if (Interlocked.Increment(ref _framesSinceOutput) > _stallFrameLimit)
             {
-                Mf.Release(sample);
+                Com.Release(sample);
                 _failure = new TimeoutException($"no output for {_stallFrameLimit} submitted frames");
                 throw new InvalidOperationException($"{Name} stalled: {_failure.Message}", _failure);
             }
 
             while (_pendingInputs.Count >= MaxPendingInputs)
             {
-                Mf.Release(_pendingInputs.Dequeue());
+                _pendingInputs.Dequeue().Dispose();
                 Interlocked.Increment(ref _droppedInputs);
             }
 
-            _pendingInputs.Enqueue(sample);
+            _pendingInputs.Enqueue(Com.Own(sample));
             FeedLocked();
         }
     }
@@ -500,12 +510,12 @@ internal sealed unsafe class H264Encoder : IDisposable
     {
         while (_needInputCount > 0 && _pendingInputs.Count > 0 && !_disposed)
         {
-            IMFSample sample = _pendingInputs.Dequeue();
+            ComPtr<IMFSample> sample = _pendingInputs.Dequeue();
             _needInputCount--;
             try
             {
                 ApplyKeyFrameRequestLocked();
-                Mf.Check(_transform.ProcessInput(0, sample, 0), "Encoder ProcessInput");
+                Mf.Check(_transform->ProcessInput(0, sample.Get(), 0), "Encoder ProcessInput");
             }
             catch (Exception ex)
             {
@@ -513,42 +523,49 @@ internal sealed unsafe class H264Encoder : IDisposable
             }
             finally
             {
-                Mf.Release(sample);
+                sample.Dispose();
             }
         }
     }
 
     private void EventLoop()
     {
+        IMFMediaEventGenerator* events = null;
         try
         {
-            var events = (IMFMediaEventGenerator)_transform;
+            events = Com.QueryInterface<IMFMediaEventGenerator>((IUnknown*)_transform);
+            if (events is null)
+            {
+                throw new InvalidOperationException("the asynchronous encoder has no event generator");
+            }
+
             while (true)
             {
-                HResult hr = events.GetEvent(MFEventFlag.None, out IMFMediaEvent mediaEvent);
-                if (hr == HResult.MF_E_SHUTDOWN || _disposed)
+                IMFMediaEvent* mediaEvent = null;
+                HRESULT hr = events->GetEvent(0, &mediaEvent);
+                if (hr == MF_E_SHUTDOWN || _disposed)
                 {
-                    Mf.Release(mediaEvent);
+                    Com.Release(mediaEvent);
                     return;
                 }
 
                 Mf.Check(hr, "Encoder GetEvent");
 
-                MediaEventType type;
-                HResult status;
+                uint type = 0;
+                HRESULT status = default;
                 try
                 {
-                    Mf.Check(mediaEvent.GetType(out type), "IMFMediaEvent.GetType");
-                    mediaEvent.GetStatus(out status);
+                    Mf.Check(mediaEvent->GetType(&type), "IMFMediaEvent.GetType");
+                    mediaEvent->GetStatus(&status);
                 }
                 finally
                 {
-                    Mf.Release(mediaEvent);
+                    Com.Release(mediaEvent);
                 }
 
-                switch (type)
+                switch ((int)type)
                 {
-                    case MediaEventType.METransformNeedInput:
+                    case METransformNeedInput:
                         lock (_lock)
                         {
                             _needInputCount++;
@@ -557,7 +574,7 @@ internal sealed unsafe class H264Encoder : IDisposable
 
                         break;
 
-                    case MediaEventType.METransformHaveOutput:
+                    case METransformHaveOutput:
                         EncodedVideoFrame? frame;
                         lock (_lock)
                         {
@@ -571,11 +588,11 @@ internal sealed unsafe class H264Encoder : IDisposable
 
                         break;
 
-                    case MediaEventType.METransformDrainComplete:
+                    case METransformDrainComplete:
                         _drainComplete.Set();
                         break;
 
-                    case MediaEventType.MEError:
+                    case MEError:
                         throw new MfException("Encoder error event", status);
                 }
             }
@@ -586,6 +603,10 @@ internal sealed unsafe class H264Encoder : IDisposable
             {
                 _failure ??= ex;
             }
+        }
+        finally
+        {
+            Com.Release(events);
         }
     }
 
@@ -602,13 +623,11 @@ internal sealed unsafe class H264Encoder : IDisposable
             return;
         }
 
-        Guid api = CodecApiProperty.AVEncVideoForceKeyFrame;
-        Variant value = Variant.FromUInt32(1);
-        int hr = _codecApi.SetValue(ref api, ref value);
-        if (hr < 0)
+        HRESULT hr = CodecApi.SetValue(_codecApi, CodecApi.Property<CODECAPI_AVEncVideoForceKeyFrame>(), CodecApi.UInt32(1));
+        if (hr.FAILED)
         {
             _forceKeyFrameUnsupported = true;
-            Log.Warn($"{Name} cannot produce key frames on request (0x{hr:X8}); new viewers and file segments wait for the next scheduled key frame.");
+            Log.Warn($"{Name} cannot produce key frames on request (0x{hr.Value:X8}); new viewers and file segments wait for the next scheduled key frame.");
         }
     }
 
@@ -622,80 +641,87 @@ internal sealed unsafe class H264Encoder : IDisposable
             return null;
         }
 
-        IMFSample? ownSample = null;
-        IMFSample? provided = null;
+        IMFSample* ownSample = null;
+        IMFSample* provided = null;
         try
         {
             if (!_transformAllocatesOutput)
             {
                 // A fresh sample every time (so no attributes leak from one frame to the next) around one reused buffer.
-                Mf.Check(_outputBuffer!.SetCurrentLength(0), "Reset encoder output buffer");
+                Mf.Check(_outputBuffer->SetCurrentLength(0), "Reset encoder output buffer");
                 ownSample = Mf.CreateSample(_outputBuffer);
             }
 
-            HResult hr = Mf.ProcessOutput(_transform, ownSample, out provided);
-            if (hr == HResult.MF_E_TRANSFORM_NEED_MORE_INPUT)
+            HRESULT hr = Mf.ProcessOutput(_transform, ownSample, out provided);
+            if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT)
             {
                 needMoreInput = true;
                 return null;
             }
 
-            if (hr == HResult.MF_E_TRANSFORM_STREAM_CHANGE)
+            if (hr == MF_E_TRANSFORM_STREAM_CHANGE)
             {
                 RenegotiateOutputType();
                 return null;
             }
 
             Mf.Check(hr, "Encoder ProcessOutput");
-            IMFSample? output = ownSample ?? provided; // a transform that provides samples may have had none
+            IMFSample* output = ownSample is not null ? ownSample : provided; // a transform that provides samples may have had none
             return output is null ? null : ReadFrame(output);
         }
         finally
         {
-            Mf.Release(ownSample);
-            Mf.Release(provided);
+            Com.Release(ownSample);
+            Com.Release(provided);
         }
     }
 
     private void RenegotiateOutputType()
     {
-        for (int index = 0; ; index++)
+        for (uint index = 0; ; index++)
         {
-            Mf.Check(_transform.GetOutputAvailableType(0, index, out IMFMediaType type), "Encoder GetOutputAvailableType after stream change");
+            IMFMediaType* type = null;
+            Mf.Check(_transform->GetOutputAvailableType(0, index, &type), "Encoder GetOutputAvailableType after stream change");
             try
             {
-                if (!Mf.Failed(type.GetGUID(MFAttributesClsid.MF_MT_SUBTYPE, out Guid subtype)) && subtype == MFMediaType.H264)
+                if (Mf.GetGuid(type, MF_MT_SUBTYPE, out Guid subtype).SUCCEEDED && subtype == MFVideoFormat.MFVideoFormat_H264)
                 {
-                    Mf.Check(_transform.SetOutputType(0, type, MFTSetTypeFlags.None), "Encoder SetOutputType after stream change");
+                    Mf.Check(_transform->SetOutputType(0, type, 0), "Encoder SetOutputType after stream change");
                     ReadSequenceHeaderFromOutputType();
                     return;
                 }
             }
             finally
             {
-                Mf.Release(type);
+                Com.Release(type);
             }
         }
     }
 
-    private EncodedVideoFrame? ReadFrame(IMFSample sample)
+    private EncodedVideoFrame? ReadFrame(IMFSample* sample)
     {
-        if (Mf.Failed(sample.GetTotalLength(out int totalLength)) || totalLength == 0)
+        uint totalLength = 0;
+        if (sample->GetTotalLength(&totalLength).FAILED || totalLength == 0)
         {
             return null;
         }
 
-        long timestamp = Mf.Failed(sample.GetSampleTime(out long sampleTime)) ? _lastTimestamp + _config.FrameDuration : sampleTime;
-        long duration = Mf.Failed(sample.GetSampleDuration(out long sampleDuration)) || sampleDuration <= 0 ? _config.FrameDuration : sampleDuration;
+        long sampleTime = 0;
+        long sampleDuration = 0;
+        long timestamp = sample->GetSampleTime(&sampleTime).FAILED ? _lastTimestamp + _config.FrameDuration : sampleTime;
+        long duration = sample->GetSampleDuration(&sampleDuration).FAILED || sampleDuration <= 0 ? _config.FrameDuration : sampleDuration;
 
-        Mf.Check(sample.ConvertToContiguousBuffer(out IMFMediaBuffer buffer), "IMFSample.ConvertToContiguousBuffer");
+        IMFMediaBuffer* buffer = null;
+        Mf.Check(sample->ConvertToContiguousBuffer(&buffer), "IMFSample.ConvertToContiguousBuffer");
         try
         {
-            Mf.Check(buffer.Lock(out IntPtr pointer, out _, out int length), "IMFMediaBuffer.Lock");
+            byte* pointer = null;
+            uint length = 0;
+            Mf.Check(buffer->Lock(&pointer, null, &length), "IMFMediaBuffer.Lock");
             try
             {
                 // Parameter sets on their own are remembered, and there is nothing to show yet.
-                if (_parameterSets.Complete(new ReadOnlySpan<byte>((void*)pointer, length)) is not { } unit)
+                if (_parameterSets.Complete(new ReadOnlySpan<byte>(pointer, (int)length)) is not { } unit)
                 {
                     return null;
                 }
@@ -712,12 +738,12 @@ internal sealed unsafe class H264Encoder : IDisposable
             }
             finally
             {
-                buffer.Unlock();
+                buffer->Unlock();
             }
         }
         finally
         {
-            Mf.Release(buffer);
+            Com.Release(buffer);
         }
     }
 
@@ -747,43 +773,48 @@ internal sealed unsafe class H264Encoder : IDisposable
         }
     }
 
-    private IMFSample CreateTestFrame(int index)
+    private IMFSample* CreateTestFrame(int index)
     {
         int lumaSize = _config.Width * _config.Height;
         int size = lumaSize * 3 / 2;
 
-        IMFMediaBuffer buffer = Mf.CreateBuffer(size);
+        IMFMediaBuffer* buffer = Mf.CreateBuffer(size);
         try
         {
-            Mf.Check(buffer.Lock(out IntPtr pointer, out _, out _), "IMFMediaBuffer.Lock");
-            var pixels = new Span<byte>((void*)pointer, size);
+            byte* pointer = null;
+            Mf.Check(buffer->Lock(&pointer, null, null), "IMFMediaBuffer.Lock");
+            var pixels = new Span<byte>(pointer, size);
             pixels[..lumaSize].Fill((byte)(64 + index * 16 % 128)); // a different grey each frame
             pixels[lumaSize..].Fill(128);
-            buffer.Unlock();
-            Mf.Check(buffer.SetCurrentLength(size), "IMFMediaBuffer.SetCurrentLength");
+            buffer->Unlock();
+            Mf.Check(buffer->SetCurrentLength((uint)size), "IMFMediaBuffer.SetCurrentLength");
 
-            IMFSample sample = Mf.CreateSample(buffer);
-            sample.SetSampleTime(index * _config.FrameDuration);
-            sample.SetSampleDuration(_config.FrameDuration);
+            IMFSample* sample = Mf.CreateSample(buffer);
+            sample->SetSampleTime(index * _config.FrameDuration);
+            sample->SetSampleDuration(_config.FrameDuration);
             return sample;
         }
         finally
         {
-            Mf.Release(buffer);
+            Com.Release(buffer);
         }
     }
 
     /// <param name="releaseActivate">Whether to release the activation object too: when this encoder owns it and was built.</param>
     private void ReleaseTransform(bool releaseActivate)
     {
-        Mf.Release(_outputBuffer);
-        Mf.Release(_transform);
+        Com.Release(_codecApi);
+        Com.Release(_outputBuffer);
+        Com.Release(_transform);
 
         // For an activated (hardware) MFT this also lets the activation object create a fresh instance later.
-        _activate?.ShutdownObject();
-        if (releaseActivate)
+        if (_activate is not null)
         {
-            Mf.Release(_activate);
+            _activate->ShutdownObject();
+            if (releaseActivate)
+            {
+                Com.Release(_activate);
+            }
         }
 
         _drainComplete.Dispose();

@@ -1,4 +1,7 @@
 using Capture.Interop;
+using TerraFX.Interop.DirectX;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.DirectX.DXGI_FORMAT;
 
 namespace Capture.Video;
 
@@ -49,19 +52,19 @@ internal sealed unsafe class HdrToSdrConverter : IDisposable
 
     private static readonly Lazy<byte[]> s_bytecode = new(() => Direct3D.CompileShader(ShaderSource, "main", "cs_5_0"));
 
-    private readonly IntPtr _context;
+    private readonly ID3D11DeviceContext* _context;
     private readonly int _width;
     private readonly int _height;
-    private IntPtr _desktop;
-    private IntPtr _desktopView;
-    private IntPtr _picture;
-    private IntPtr _pictureView;
-    private IntPtr _settings;
-    private IntPtr _shader;
+    private ID3D11Texture2D* _desktop;
+    private ID3D11ShaderResourceView* _desktopView;
+    private ID3D11Texture2D* _picture;
+    private ID3D11UnorderedAccessView* _pictureView;
+    private ID3D11Buffer* _settings;
+    private ID3D11ComputeShader* _shader;
     private double _whiteLevel;
 
     /// <summary>Sets up the conversion of <paramref name="width"/> x <paramref name="height"/> pictures on a device of feature level 11.0 or later.</summary>
-    public HdrToSdrConverter(IntPtr device, IntPtr context, int width, int height)
+    public HdrToSdrConverter(ID3D11Device* device, ID3D11DeviceContext* context, int width, int height)
     {
         _context = context;
         _width = width;
@@ -69,28 +72,54 @@ internal sealed unsafe class HdrToSdrConverter : IDisposable
 
         try
         {
-            Check(Direct3D.CreateComputeShader(device, s_bytecode.Value, out _shader), "create the conversion shader");
+            byte[] bytecode = s_bytecode.Value;
+            ID3D11ComputeShader* shader = null;
+            fixed (byte* code = bytecode)
+            {
+                Check(device->CreateComputeShader(code, (nuint)bytecode.Length, null, &shader), "create the conversion shader");
+            }
 
-            var desktop = new Direct3D.D3D11_TEXTURE2D_DESC
+            _shader = shader;
+
+            var desktop = new D3D11_TEXTURE2D_DESC
             {
                 Width = (uint)width,
                 Height = (uint)height,
                 MipLevels = 1,
                 ArraySize = 1,
-                Format = Direct3D.DXGI_FORMAT_R16G16B16A16_FLOAT,
-                SampleCount = 1,
-                Usage = Direct3D.D3D11_USAGE_DEFAULT,
-                BindFlags = Direct3D.D3D11_BIND_SHADER_RESOURCE,
+                Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+                SampleDesc = new DXGI_SAMPLE_DESC { Count = 1 },
+                Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
+                BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE,
             };
-            Check(Direct3D.CreateTexture2D(device, desktop, out _desktop), "create the HDR texture");
-            Check(Direct3D.CreateShaderResourceView(device, _desktop, out _desktopView), "create the HDR texture view");
+            ID3D11Texture2D* desktopTexture = null;
+            Check(device->CreateTexture2D(&desktop, null, &desktopTexture), "create the HDR texture");
+            _desktop = desktopTexture;
 
-            var picture = desktop with { Format = Direct3D.DXGI_FORMAT_R8G8B8A8_UNORM, BindFlags = Direct3D.D3D11_BIND_UNORDERED_ACCESS };
-            Check(Direct3D.CreateTexture2D(device, picture, out _picture), "create the SDR texture");
-            Check(Direct3D.CreateUnorderedAccessView(device, _picture, out _pictureView), "create the SDR texture view");
+            ID3D11ShaderResourceView* desktopView = null;
+            Check(device->CreateShaderResourceView((ID3D11Resource*)_desktop, null, &desktopView), "create the HDR texture view");
+            _desktopView = desktopView;
 
-            var settings = new Direct3D.D3D11_BUFFER_DESC { ByteWidth = 16, Usage = Direct3D.D3D11_USAGE_DEFAULT, BindFlags = Direct3D.D3D11_BIND_CONSTANT_BUFFER };
-            Check(Direct3D.CreateBuffer(device, settings, out _settings), "create the shader settings");
+            D3D11_TEXTURE2D_DESC picture = desktop;
+            picture.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            picture.BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_UNORDERED_ACCESS;
+            ID3D11Texture2D* pictureTexture = null;
+            Check(device->CreateTexture2D(&picture, null, &pictureTexture), "create the SDR texture");
+            _picture = pictureTexture;
+
+            ID3D11UnorderedAccessView* pictureView = null;
+            Check(device->CreateUnorderedAccessView((ID3D11Resource*)_picture, null, &pictureView), "create the SDR texture view");
+            _pictureView = pictureView;
+
+            var settings = new D3D11_BUFFER_DESC
+            {
+                ByteWidth = 16,
+                Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
+                BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_CONSTANT_BUFFER,
+            };
+            ID3D11Buffer* buffer = null;
+            Check(device->CreateBuffer(&settings, null, &buffer), "create the shader settings");
+            _settings = buffer;
         }
         catch
         {
@@ -103,10 +132,10 @@ internal sealed unsafe class HdrToSdrConverter : IDisposable
     /// The converted picture: an R8G8B8A8 texture whose bytes are in BGRA order. Copy it to a
     /// staging texture of the same format to read it.
     /// </summary>
-    public IntPtr Picture => _picture;
+    public ID3D11Texture2D* Picture => _picture;
 
     /// <summary>Copies a desktop image (R16G16B16A16 float, the converter's size) in, to be converted by <see cref="Convert"/>.</summary>
-    public void Load(IntPtr desktopTexture) => Direct3D.CopyResource(_context, _desktop, desktopTexture);
+    public void Load(ID3D11Texture2D* desktopTexture) => _context->CopyResource((ID3D11Resource*)_desktop, (ID3D11Resource*)desktopTexture);
 
     /// <summary>Converts the last loaded image into <see cref="Picture"/>, with SDR white at <paramref name="whiteLevel"/> nits.</summary>
     public void Convert(double whiteLevel)
@@ -114,36 +143,41 @@ internal sealed unsafe class HdrToSdrConverter : IDisposable
         if (whiteLevel != _whiteLevel)
         {
             float* settings = stackalloc float[4] { (float)(DisplayConfig.ScRgbWhiteNits / whiteLevel), 0, 0, 0 };
-            Direct3D.UpdateSubresource(_context, _settings, settings);
+            _context->UpdateSubresource((ID3D11Resource*)_settings, 0, null, settings, 0, 0);
             _whiteLevel = whiteLevel;
         }
 
-        Direct3D.CSSetShader(_context, _shader);
-        Direct3D.CSSetConstantBuffer(_context, _settings);
-        Direct3D.CSSetShaderResource(_context, _desktopView);
-        Direct3D.CSSetUnorderedAccessView(_context, _pictureView);
-        Direct3D.Dispatch(_context, (uint)((_width + ThreadGroupSize - 1) / ThreadGroupSize), (uint)((_height + ThreadGroupSize - 1) / ThreadGroupSize), 1);
+        ID3D11Buffer* constants = _settings;
+        ID3D11ShaderResourceView* input = _desktopView;
+        ID3D11UnorderedAccessView* output = _pictureView;
+        _context->CSSetShader(_shader, null, 0);
+        _context->CSSetConstantBuffers(0, 1, &constants);
+        _context->CSSetShaderResources(0, 1, &input);
+        _context->CSSetUnorderedAccessViews(0, 1, &output, null);
+        _context->Dispatch((uint)((_width + ThreadGroupSize - 1) / ThreadGroupSize), (uint)((_height + ThreadGroupSize - 1) / ThreadGroupSize), 1);
 
         // Unbound, the textures can be copied to and from freely.
-        Direct3D.CSSetUnorderedAccessView(_context, IntPtr.Zero);
-        Direct3D.CSSetShaderResource(_context, IntPtr.Zero);
+        input = null;
+        output = null;
+        _context->CSSetUnorderedAccessViews(0, 1, &output, null);
+        _context->CSSetShaderResources(0, 1, &input);
     }
 
     public void Dispose()
     {
-        Direct3D.Release(ref _settings);
-        Direct3D.Release(ref _pictureView);
-        Direct3D.Release(ref _picture);
-        Direct3D.Release(ref _desktopView);
-        Direct3D.Release(ref _desktop);
-        Direct3D.Release(ref _shader);
+        Com.Release(ref _settings);
+        Com.Release(ref _pictureView);
+        Com.Release(ref _picture);
+        Com.Release(ref _desktopView);
+        Com.Release(ref _desktop);
+        Com.Release(ref _shader);
     }
 
-    private static void Check(int hr, string action)
+    private static void Check(HRESULT hr, string action)
     {
-        if (hr < 0)
+        if (hr.FAILED)
         {
-            throw new InvalidOperationException($"Could not {action} (0x{hr:X8}).");
+            throw new InvalidOperationException($"Could not {action} (0x{hr.Value:X8}).");
         }
     }
 }

@@ -9,14 +9,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!--
-      MediaFoundation 3.1.0 is the MediaFoundation.NET wrapper, built for .NET Framework. It is plain
-      COM interop and P/Invoke, which .NET supports on Windows; NU1701 is the "restored using
-      .NET Framework" compatibility warning.
-    -->
-    <PackageReference Include="MediaFoundation" Version="3.1.0" NoWarn="NU1701" />
     <PackageReference Include="SIPSorcery" Version="10.0.17" />
     <PackageReference Include="System.Drawing.Common" Version="10.0.15" />
+    <PackageReference Include="TerraFX.Interop.Windows" Version="10.0.28000" />
   </ItemGroup>
 
   <ItemGroup>
@@ -25,9 +20,9 @@
 
   <PropertyGroup>
     <!--
-      dotnet publish: framework-dependent (it needs the .NET 10 runtime), not single-file and not
-      trimmed. MediaFoundation.NET is LGPL 2.1, so it stays a DLL of its own that can be replaced;
-      trimming would also remove what its COM interop finds only at run time.
+      dotnet publish: framework-dependent (it needs the .NET 10 runtime), as plain files. Trimming,
+      which would shrink the 29 MB TerraFX.Interop.Windows.dll to what is used, needs a
+      self-contained publish.
     -->
     <SelfContained>false</SelfContained>
     <PublishSingleFile>false</PublishSingleFile>

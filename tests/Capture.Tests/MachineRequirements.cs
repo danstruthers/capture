@@ -2,7 +2,9 @@ using System.Runtime.InteropServices;
 using Capture.Audio;
 using Capture.Interop;
 using Capture.Video;
-using MediaFoundation;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.MF;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Tests;
 
@@ -45,11 +47,11 @@ public sealed class TheoryNeedingAttribute : TheoryAttribute
 }
 
 /// <summary>What this machine has, found out once per test run.</summary>
-internal static class Machine
+internal static unsafe class Machine
 {
     private static readonly Lazy<IReadOnlyList<DisplayInfo>> s_displays = new(() =>
     {
-        NativeMethods.EnableDpiAwareness();
+        Win32.EnableDpiAwareness();
         try
         {
             return DisplayInfo.Enumerate();
@@ -97,7 +99,7 @@ internal static class Machine
             Mf.Startup();
             try
             {
-                Marshal.FinalReleaseComObject(new MSH264EncoderMFT());
+                Com.Release(Mf.CreateTransform(CLSID.CLSID_MSH264EncoderMFT, "software H.264 encoder"));
                 return true;
             }
             finally

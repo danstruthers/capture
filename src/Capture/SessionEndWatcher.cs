@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
-using static Capture.Interop.NativeMethods;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture;
 
@@ -13,7 +14,7 @@ namespace Capture;
 /// so this keeps a hidden window, with a thread of its own to receive them.
 /// </para>
 /// </summary>
-internal sealed class SessionEndWatcher : IDisposable
+internal sealed unsafe class SessionEndWatcher : IDisposable
 {
     private const string BlockReason = "Finishing the recording";
 
@@ -23,7 +24,7 @@ internal sealed class SessionEndWatcher : IDisposable
     private readonly Func<TimeSpan, bool> _stopAndWait;
     private readonly TimeSpan _patience;
     private readonly string _className = $"Capture.SessionEnd.{Environment.ProcessId}.{Interlocked.Increment(ref s_instances)}";
-    private readonly WndProc _windowProcedure; // kept referenced: the window calls it
+    private readonly WindowProcedureHandler _windowProcedure; // kept referenced: the window calls it
     private readonly Thread _thread;
     private readonly ManualResetEventSlim _ready = new(false);
 
@@ -42,14 +43,16 @@ internal sealed class SessionEndWatcher : IDisposable
         _ready.Wait();
     }
 
-    /// <summary>The hidden window, or zero if it could not be created (then nothing is heard).</summary>
-    internal IntPtr Window { get; private set; }
+    private delegate LRESULT WindowProcedureHandler(HWND window, uint message, WPARAM wParam, LPARAM lParam);
+
+    /// <summary>The hidden window, or null if it could not be created (then nothing is heard).</summary>
+    internal HWND Window { get; private set; }
 
     public void Dispose()
     {
-        if (Window != IntPtr.Zero)
+        if (Window != HWND.NULL)
         {
-            PostMessage(Window, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+            PostMessageW(Window, WM.WM_CLOSE, 0, 0);
             _thread.Join(TimeSpan.FromSeconds(2));
         }
 
@@ -58,60 +61,75 @@ internal sealed class SessionEndWatcher : IDisposable
 
     private void Run()
     {
-        IntPtr instance = GetModuleHandle(null);
-        try
+        HINSTANCE instance = (HINSTANCE)GetModuleHandleW(null);
+        fixed (char* className = _className)
         {
-            var windowClass = new WNDCLASSEX
+            try
             {
-                cbSize = Marshal.SizeOf<WNDCLASSEX>(),
-                lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_windowProcedure),
-                hInstance = instance,
-                lpszClassName = _className,
-            };
+                var windowClass = new WNDCLASSEXW
+                {
+                    cbSize = (uint)sizeof(WNDCLASSEXW),
+                    lpfnWndProc = (delegate* unmanaged<HWND, uint, WPARAM, LPARAM, LRESULT>)Marshal.GetFunctionPointerForDelegate(_windowProcedure),
+                    hInstance = instance,
+                    lpszClassName = className,
+                };
 
-            if (RegisterClassEx(ref windowClass) == 0)
+                if (RegisterClassExW(&windowClass) == 0)
+                {
+                    Log.Warn($"Signing out or shutting down will not finalize the recording: no window class ({LastError()}).");
+                    return;
+                }
+
+                // Top level, never shown. (A message-only window would not hear about the session ending.)
+                fixed (char* title = "capture")
+                {
+                    Window = CreateWindowExW(0, className, title, 0, 0, 0, 0, 0, HWND.NULL, HMENU.NULL, instance, null);
+                }
+
+                if (Window == HWND.NULL)
+                {
+                    Log.Warn($"Signing out or shutting down will not finalize the recording: no window ({LastError()}).");
+                    UnregisterClassW(className, instance);
+                    return;
+                }
+            }
+            finally
             {
-                Log.Warn($"Signing out or shutting down will not finalize the recording: no window class ({Marshal.GetLastPInvokeErrorMessage()}).");
-                return;
+                _ready.Set();
             }
 
-            // Top level, never shown. (A message-only window would not hear about the session ending.)
-            Window = CreateWindowEx(0, _className, "capture", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, instance, IntPtr.Zero);
-            if (Window == IntPtr.Zero)
+            MSG message = default;
+            while (GetMessageW(&message, HWND.NULL, 0, 0) > 0)
             {
-                Log.Warn($"Signing out or shutting down will not finalize the recording: no window ({Marshal.GetLastPInvokeErrorMessage()}).");
-                UnregisterClass(_className, instance);
-                return;
+                DispatchMessageW(&message);
             }
-        }
-        finally
-        {
-            _ready.Set();
-        }
 
-        while (GetMessage(out MSG message, IntPtr.Zero, 0, 0) > 0)
-        {
-            DispatchMessage(ref message);
+            UnregisterClassW(className, instance);
         }
-
-        UnregisterClass(_className, instance);
     }
 
-    private IntPtr WindowProcedure(IntPtr window, uint message, IntPtr wParam, IntPtr lParam)
+    /// <summary>Why the last Win32 call failed; TerraFX's declarations leave the error code where Windows put it.</summary>
+    private static string LastError() => Marshal.GetPInvokeErrorMessage(Marshal.GetLastSystemError());
+
+    private LRESULT WindowProcedure(HWND window, uint message, WPARAM wParam, LPARAM lParam)
     {
         switch (message)
         {
-            case WM_QUERYENDSESSION:
+            case WM.WM_QUERYENDSESSION:
                 // Let the session end, but say why it will take a moment, should Windows show the
                 // list of programs it is waiting for.
-                ShutdownBlockReasonCreate(window, BlockReason);
+                fixed (char* reason = BlockReason)
+                {
+                    ShutdownBlockReasonCreate(window, reason);
+                }
+
                 return 1;
 
-            case WM_ENDSESSION:
-                if (wParam != IntPtr.Zero)
+            case WM.WM_ENDSESSION:
+                if (wParam != 0)
                 {
                     // The session is ending: once this returns, the process can be ended at any moment.
-                    string what = ((uint)lParam & ENDSESSION_LOGOFF) != 0 ? "The user is signing out" : "Windows is shutting down";
+                    string what = ((nuint)(nint)lParam & ENDSESSION_LOGOFF) != 0 ? "The user is signing out" : "Windows is shutting down";
                     Log.Info($"{what}; stopping.");
                     if (!StopAndWait())
                     {
@@ -122,18 +140,18 @@ internal sealed class SessionEndWatcher : IDisposable
                 }
 
                 ShutdownBlockReasonDestroy(window);
-                return IntPtr.Zero;
+                return 0;
 
-            case WM_CLOSE:
+            case WM.WM_CLOSE:
                 DestroyWindow(window);
-                return IntPtr.Zero;
+                return 0;
 
-            case WM_DESTROY:
+            case WM.WM_DESTROY:
                 PostQuitMessage(0);
-                return IntPtr.Zero;
+                return 0;
 
             default:
-                return DefWindowProc(window, message, wParam, lParam);
+                return DefWindowProcW(window, message, wParam, lParam);
         }
     }
 

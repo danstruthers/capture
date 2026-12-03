@@ -1,15 +1,16 @@
-using System.Runtime.InteropServices;
 using Capture.Interop;
-using MediaFoundation;
-using MediaFoundation.ReadWrite;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.MF;
+using static TerraFX.Interop.Windows.MF_SOURCE_READER_FLAG;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Tests;
 
 /// <summary>What a recorded MP4 file contains, read back by decoding it with a Media Foundation source reader.</summary>
 internal sealed unsafe class Mp4File
 {
-    private const int VideoStream = (int)MF_SOURCE_READER.FirstVideoStream;
-    private const int AudioStream = (int)MF_SOURCE_READER.FirstAudioStream;
+    private const uint VideoStream = unchecked((uint)MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+    private const uint AudioStream = unchecked((uint)MF_SOURCE_READER_FIRST_AUDIO_STREAM);
 
     private byte[] _firstFrame = [];
     private int _firstFrameStride;
@@ -47,41 +48,55 @@ internal sealed unsafe class Mp4File
     {
         var file = new Mp4File();
 
-        IMFAttributes attributes = Mf.CreateAttributes(1);
-        attributes.SetUINT32(MFAttributesClsid.MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1); // lets the reader hand out RGB
-        Mf.Check(MFExtern.MFCreateSourceReaderFromURL(path, attributes, out IMFSourceReader reader), $"Open {path}");
+        IMFAttributes* attributes = Mf.CreateAttributes(1);
+        IMFSourceReader* reader = null;
         try
         {
+            Mf.SetUInt32(attributes, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1); // lets the reader hand out RGB
+            fixed (char* url = path)
+            {
+                Mf.Check(MFCreateSourceReaderFromURL(url, attributes, &reader), $"Open {path}");
+            }
+
             file.ReadVideo(reader);
             file.ReadAudio(reader);
         }
         finally
         {
-            Mf.Release(reader);
-            Mf.Release(attributes);
+            Com.Release(reader);
+            Com.Release(attributes);
         }
 
         return file;
     }
 
-    private void ReadVideo(IMFSourceReader reader)
+    private void ReadVideo(IMFSourceReader* reader)
     {
-        Mf.Check(MFExtern.MFCreateMediaType(out IMFMediaType rgb), "MFCreateMediaType");
-        rgb.SetGUID(MFAttributesClsid.MF_MT_MAJOR_TYPE, MFMediaType.Video);
-        rgb.SetGUID(MFAttributesClsid.MF_MT_SUBTYPE, MFMediaType.RGB32);
-        Mf.Check(reader.SetCurrentMediaType(VideoStream, null, rgb), "Decode video to RGB32");
-        Mf.Release(rgb);
+        IMFMediaType* rgb = Mf.CreateMediaType();
+        Mf.SetGuid(rgb, MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        Mf.SetGuid(rgb, MF_MT_SUBTYPE, MFVideoFormat.MFVideoFormat_RGB32);
+        HRESULT decode = reader->SetCurrentMediaType(VideoStream, null, rgb);
+        Com.Release(rgb);
+        Mf.Check(decode, "Decode video to RGB32");
 
-        Mf.Check(reader.GetCurrentMediaType(VideoStream, out IMFMediaType current), "Read video format");
-        MFExtern.MFGetAttributeSize(current, MFAttributesClsid.MF_MT_FRAME_SIZE, out int width, out int height);
+        IMFMediaType* current = null;
+        Mf.Check(reader->GetCurrentMediaType(VideoStream, &current), "Read video format");
+        Mf.GetSize(current, MF_MT_FRAME_SIZE, out int width, out int height);
 
         // The stride is how to get from one row to the next; negative means the buffer starts with the bottom row.
-        if (Mf.Failed(current.GetUINT32(MFAttributesClsid.MF_MT_DEFAULT_STRIDE, out int stride)))
+        int stride;
+        if (Mf.GetUInt32(current, MF_MT_DEFAULT_STRIDE, out uint defaultStride).SUCCEEDED)
         {
-            Mf.Check(MFExtern.MFGetStrideForBitmapInfoHeader(22 /* D3DFMT_X8R8G8B8, i.e. RGB32 */, width, out stride), "MFGetStrideForBitmapInfoHeader");
+            stride = (int)defaultStride;
+        }
+        else
+        {
+            int computed = 0;
+            Mf.Check(MFGetStrideForBitmapInfoHeader((uint)TerraFX.Interop.DirectX.D3DFORMAT.D3DFMT_X8R8G8B8, (uint)width, &computed), "MFGetStrideForBitmapInfoHeader");
+            stride = computed;
         }
 
-        Mf.Release(current);
+        Com.Release(current);
         Width = width;
         Height = height;
         _decodedStride = stride;
@@ -89,7 +104,10 @@ internal sealed unsafe class Mp4File
         long end = 0;
         while (true)
         {
-            Mf.Check(reader.ReadSample(VideoStream, MF_SOURCE_READER_CONTROL_FLAG.None, out _, out MF_SOURCE_READER_FLAG flags, out long time, out IMFSample sample), "Read video sample");
+            uint flags = 0;
+            long time = 0;
+            IMFSample* sample = null;
+            Mf.Check(reader->ReadSample(VideoStream, 0, null, &flags, &time, &sample), "Read video sample");
             if (sample is not null)
             {
                 if (VideoFrames == 0)
@@ -97,13 +115,14 @@ internal sealed unsafe class Mp4File
                     CopyFirstFrame(sample);
                 }
 
-                sample.GetSampleDuration(out long duration);
+                long duration = 0;
+                sample->GetSampleDuration(&duration);
                 end = Math.Max(end, time + duration);
                 VideoFrames++;
-                Mf.Release(sample);
+                Com.Release(sample);
             }
 
-            if ((flags & MF_SOURCE_READER_FLAG.EndOfStream) != 0)
+            if ((flags & (uint)MF_SOURCE_READERF_ENDOFSTREAM) != 0)
             {
                 break;
             }
@@ -112,76 +131,84 @@ internal sealed unsafe class Mp4File
         VideoSeconds = end / (double)MediaClock.TicksPerSecond;
     }
 
-    private void CopyFirstFrame(IMFSample sample)
+    private void CopyFirstFrame(IMFSample* sample)
     {
-        Mf.Check(sample.ConvertToContiguousBuffer(out IMFMediaBuffer buffer), "ConvertToContiguousBuffer");
+        IMFMediaBuffer* buffer = null;
+        Mf.Check(sample->ConvertToContiguousBuffer(&buffer), "ConvertToContiguousBuffer");
         try
         {
             _firstFrameStride = Width * 4;
             _firstFrame = new byte[_firstFrameStride * Height];
 
-            Mf.Check(buffer.Lock(out IntPtr memory, out _, out _), "Lock");
+            byte* memory = null;
+            Mf.Check(buffer->Lock(&memory, null, null), "Lock");
             try
             {
                 int rowBytes = Math.Abs(_decodedStride);
-                IntPtr topRow = _decodedStride < 0 ? memory + (Height - 1) * rowBytes : memory;
+                byte* topRow = _decodedStride < 0 ? memory + (Height - 1) * rowBytes : memory;
                 for (int y = 0; y < Height; y++)
                 {
-                    Marshal.Copy(topRow + y * _decodedStride, _firstFrame, y * _firstFrameStride, _firstFrameStride);
+                    new ReadOnlySpan<byte>(topRow + y * _decodedStride, _firstFrameStride).CopyTo(_firstFrame.AsSpan(y * _firstFrameStride));
                 }
             }
             finally
             {
-                buffer.Unlock();
+                buffer->Unlock();
             }
         }
         finally
         {
-            Mf.Release(buffer);
+            Com.Release(buffer);
         }
     }
 
-    private void ReadAudio(IMFSourceReader reader)
+    private void ReadAudio(IMFSourceReader* reader)
     {
-        Mf.Check(MFExtern.MFCreateMediaType(out IMFMediaType pcm), "MFCreateMediaType");
-        pcm.SetGUID(MFAttributesClsid.MF_MT_MAJOR_TYPE, MFMediaType.Audio);
-        pcm.SetGUID(MFAttributesClsid.MF_MT_SUBTYPE, MFMediaType.PCM);
-        HResult hr = reader.SetCurrentMediaType(AudioStream, null, pcm);
-        Mf.Release(pcm);
-        if (Mf.Failed(hr))
+        IMFMediaType* pcm = Mf.CreateMediaType();
+        Mf.SetGuid(pcm, MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+        Mf.SetGuid(pcm, MF_MT_SUBTYPE, MFAudioFormat.MFAudioFormat_PCM);
+        HRESULT hr = reader->SetCurrentMediaType(AudioStream, null, pcm);
+        Com.Release(pcm);
+        if (hr.FAILED)
         {
             return; // no audio stream
         }
 
         HasAudio = true;
-        Mf.Check(reader.GetCurrentMediaType(AudioStream, out IMFMediaType current), "Read audio format");
-        current.GetUINT32(MFAttributesClsid.MF_MT_AUDIO_SAMPLES_PER_SECOND, out int sampleRate);
-        current.GetUINT32(MFAttributesClsid.MF_MT_AUDIO_NUM_CHANNELS, out int channels);
-        Mf.Release(current);
-        AudioSampleRate = sampleRate;
+        IMFMediaType* current = null;
+        Mf.Check(reader->GetCurrentMediaType(AudioStream, &current), "Read audio format");
+        Mf.GetUInt32(current, MF_MT_AUDIO_SAMPLES_PER_SECOND, out uint sampleRate);
+        Mf.GetUInt32(current, MF_MT_AUDIO_NUM_CHANNELS, out uint channels);
+        Com.Release(current);
+        AudioSampleRate = (int)sampleRate;
 
         long sampleCount = 0;
         double sumOfSquares = 0;
         while (true)
         {
-            Mf.Check(reader.ReadSample(AudioStream, MF_SOURCE_READER_CONTROL_FLAG.None, out _, out MF_SOURCE_READER_FLAG flags, out _, out IMFSample sample), "Read audio sample");
+            uint flags = 0;
+            IMFSample* sample = null;
+            Mf.Check(reader->ReadSample(AudioStream, 0, null, &flags, null, &sample), "Read audio sample");
             if (sample is not null)
             {
-                Mf.Check(sample.ConvertToContiguousBuffer(out IMFMediaBuffer buffer), "ConvertToContiguousBuffer");
-                Mf.Check(buffer.Lock(out IntPtr pointer, out _, out int length), "Lock");
-                var samples = new ReadOnlySpan<short>((void*)pointer, length / 2);
+                IMFMediaBuffer* buffer = null;
+                Mf.Check(sample->ConvertToContiguousBuffer(&buffer), "ConvertToContiguousBuffer");
+                byte* pointer = null;
+                uint length = 0;
+                Mf.Check(buffer->Lock(&pointer, null, &length), "Lock");
+                var samples = new ReadOnlySpan<short>(pointer, (int)length / 2);
                 foreach (short value in samples)
                 {
                     sumOfSquares += (double)value * value;
                 }
 
                 sampleCount += samples.Length;
-                buffer.Unlock();
-                Mf.Release(buffer);
-                Mf.Release(sample);
+                buffer->Unlock();
+                Com.Release(buffer);
+                Com.Release(sample);
             }
 
-            if ((flags & MF_SOURCE_READER_FLAG.EndOfStream) != 0)
+            if ((flags & (uint)MF_SOURCE_READERF_ENDOFSTREAM) != 0)
             {
                 break;
             }

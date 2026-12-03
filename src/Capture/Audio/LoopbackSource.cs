@@ -1,6 +1,7 @@
-using System.Runtime.InteropServices;
 using Capture.Interop;
-using MediaFoundation;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.MF;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Audio;
 
@@ -16,7 +17,6 @@ internal sealed unsafe class LoopbackSource : IAudioSource
 {
     private const long DeviceBufferDuration = 2_000_000; // 200 ms, in 100 ns units
     private const int PollIntervalMs = 10;
-    private const uint TimestampError = 0x4;
 
     private readonly AudioDeviceInfo _device;
     private readonly MediaClock _clock;
@@ -33,7 +33,7 @@ internal sealed unsafe class LoopbackSource : IAudioSource
         _clock = clock;
 
         // Packet timestamps are performance-counter times, the same clock Media Foundation uses.
-        _systemTimeOffset = MFExtern.MFGetSystemTime() - clock.Now;
+        _systemTimeOffset = MFGetSystemTime() - clock.Now;
 
         // Everything, including opening the device, happens on one multithreaded-apartment thread.
         _thread = new Thread(Run) { IsBackground = true, Name = "loopback-capture" };
@@ -78,15 +78,15 @@ internal sealed unsafe class LoopbackSource : IAudioSource
         _started.Dispose();
     }
 
-    private static void Check(int hr, string operation)
+    private static void Check(HRESULT hr, string operation)
     {
-        if (hr < 0)
+        if (hr.FAILED)
         {
-            string detail = hr switch
+            string detail = hr.Value switch
             {
                 Wasapi.E_NOTFOUND => "the device is not there",
-                Wasapi.AUDCLNT_E_DEVICE_INVALIDATED => "the device was unplugged or turned off",
-                _ => $"error 0x{hr:X8}",
+                AUDCLNT.AUDCLNT_E_DEVICE_INVALIDATED => "the device was unplugged or turned off",
+                _ => $"error 0x{hr.Value:X8}",
             };
             throw new InvalidOperationException($"{operation} failed: {detail}.");
         }
@@ -94,46 +94,47 @@ internal sealed unsafe class LoopbackSource : IAudioSource
 
     private static AudioResampler CreateResampler(Wasapi.WaveFormat format)
     {
-        Mf.Check(MFExtern.MFCreateMediaType(out IMFMediaType inputType), "MFCreateMediaType");
-        IMFMediaType outputType = Mf.CreatePcmType(PcmFormat.SampleRate, PcmFormat.Channels);
+        IMFMediaType* inputType = Mf.CreateMediaType();
+        IMFMediaType* outputType = null;
         try
         {
-            Mf.Check(inputType.SetGUID(MFAttributesClsid.MF_MT_MAJOR_TYPE, MFMediaType.Audio), "Set MF_MT_MAJOR_TYPE");
-            Mf.Check(inputType.SetGUID(MFAttributesClsid.MF_MT_SUBTYPE, format.IsFloat ? MFMediaType.Float : MFMediaType.PCM), "Set MF_MT_SUBTYPE");
-            Mf.Check(inputType.SetUINT32(MFAttributesClsid.MF_MT_AUDIO_NUM_CHANNELS, format.Channels), "Set MF_MT_AUDIO_NUM_CHANNELS");
-            Mf.Check(inputType.SetUINT32(MFAttributesClsid.MF_MT_AUDIO_SAMPLES_PER_SECOND, format.SampleRate), "Set MF_MT_AUDIO_SAMPLES_PER_SECOND");
-            Mf.Check(inputType.SetUINT32(MFAttributesClsid.MF_MT_AUDIO_BITS_PER_SAMPLE, format.BitsPerSample), "Set MF_MT_AUDIO_BITS_PER_SAMPLE");
-            Mf.Check(inputType.SetUINT32(MFAttributesClsid.MF_MT_AUDIO_BLOCK_ALIGNMENT, format.BlockAlign), "Set MF_MT_AUDIO_BLOCK_ALIGNMENT");
-            Mf.Check(inputType.SetUINT32(MFAttributesClsid.MF_MT_AUDIO_AVG_BYTES_PER_SECOND, format.SampleRate * format.BlockAlign), "Set MF_MT_AUDIO_AVG_BYTES_PER_SECOND");
-            Mf.Check(inputType.SetUINT32(MFAttributesClsid.MF_MT_ALL_SAMPLES_INDEPENDENT, 1), "Set MF_MT_ALL_SAMPLES_INDEPENDENT");
+            outputType = Mf.CreatePcmType(PcmFormat.SampleRate, PcmFormat.Channels);
+            Mf.Check(Mf.SetGuid(inputType, MF_MT_MAJOR_TYPE, MFMediaType_Audio), "Set MF_MT_MAJOR_TYPE");
+            Mf.Check(Mf.SetGuid(inputType, MF_MT_SUBTYPE, format.IsFloat ? MFAudioFormat.MFAudioFormat_Float : MFAudioFormat.MFAudioFormat_PCM), "Set MF_MT_SUBTYPE");
+            Mf.Check(Mf.SetUInt32(inputType, MF_MT_AUDIO_NUM_CHANNELS, (uint)format.Channels), "Set MF_MT_AUDIO_NUM_CHANNELS");
+            Mf.Check(Mf.SetUInt32(inputType, MF_MT_AUDIO_SAMPLES_PER_SECOND, (uint)format.SampleRate), "Set MF_MT_AUDIO_SAMPLES_PER_SECOND");
+            Mf.Check(Mf.SetUInt32(inputType, MF_MT_AUDIO_BITS_PER_SAMPLE, (uint)format.BitsPerSample), "Set MF_MT_AUDIO_BITS_PER_SAMPLE");
+            Mf.Check(Mf.SetUInt32(inputType, MF_MT_AUDIO_BLOCK_ALIGNMENT, (uint)format.BlockAlign), "Set MF_MT_AUDIO_BLOCK_ALIGNMENT");
+            Mf.Check(Mf.SetUInt32(inputType, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, (uint)(format.SampleRate * format.BlockAlign)), "Set MF_MT_AUDIO_AVG_BYTES_PER_SECOND");
+            Mf.Check(Mf.SetUInt32(inputType, MF_MT_ALL_SAMPLES_INDEPENDENT, 1), "Set MF_MT_ALL_SAMPLES_INDEPENDENT");
 
             if (format.ValidBitsPerSample != format.BitsPerSample)
             {
-                Mf.Check(inputType.SetUINT32(MFAttributesClsid.MF_MT_AUDIO_VALID_BITS_PER_SAMPLE, format.ValidBitsPerSample), "Set MF_MT_AUDIO_VALID_BITS_PER_SAMPLE");
+                Mf.Check(Mf.SetUInt32(inputType, MF_MT_AUDIO_VALID_BITS_PER_SAMPLE, (uint)format.ValidBitsPerSample), "Set MF_MT_AUDIO_VALID_BITS_PER_SAMPLE");
             }
 
             if (format.ChannelMask != 0)
             {
                 // Tells the resampler which speaker each channel is, so surround layouts fold down to mono sensibly.
-                Mf.Check(inputType.SetUINT32(MFAttributesClsid.MF_MT_AUDIO_CHANNEL_MASK, unchecked((int)format.ChannelMask)), "Set MF_MT_AUDIO_CHANNEL_MASK");
+                Mf.Check(Mf.SetUInt32(inputType, MF_MT_AUDIO_CHANNEL_MASK, (uint)format.ChannelMask), "Set MF_MT_AUDIO_CHANNEL_MASK");
             }
 
             return new AudioResampler(inputType, outputType);
         }
         finally
         {
-            Mf.Release(inputType);
-            Mf.Release(outputType);
+            Com.Release(inputType);
+            Com.Release(outputType);
         }
     }
 
     private void Run()
     {
-        IntPtr enumerator = IntPtr.Zero;
-        IntPtr device = IntPtr.Zero;
-        IntPtr audioClient = IntPtr.Zero;
-        IntPtr captureClient = IntPtr.Zero;
-        IntPtr mixFormat = IntPtr.Zero;
+        IMMDeviceEnumerator* enumerator = null;
+        IMMDevice* device = null;
+        IAudioClient* audioClient = null;
+        IAudioCaptureClient* captureClient = null;
+        WAVEFORMATEX* mixFormat = null;
         AudioResampler? resampler = null;
 
         try
@@ -143,13 +144,15 @@ internal sealed unsafe class LoopbackSource : IAudioSource
             {
                 Check(Wasapi.CreateDeviceEnumerator(out enumerator), "Opening the audio device list");
                 Check(Wasapi.GetDevice(enumerator, _device.Id, out device), "Finding the playback device");
-                Check(Wasapi.ActivateAudioClient(device, out audioClient), "Opening the playback device");
-                Check(Wasapi.GetMixFormat(audioClient, out mixFormat), "Reading the playback format");
+                Check(device->Activate(__uuidof<IAudioClient>(), (uint)CLSCTX_ALL, null, (void**)&audioClient), "Opening the playback device");
+                Check(audioClient->GetMixFormat(&mixFormat), "Reading the playback format");
                 format = Wasapi.ReadFormat(mixFormat);
-                Check(Wasapi.InitializeLoopback(audioClient, DeviceBufferDuration, mixFormat), "Starting loopback capture");
-                Check(Wasapi.GetCaptureClient(audioClient, out captureClient), "Starting loopback capture");
+
+                // Shared mode, as a loopback stream of what the device plays.
+                Check(audioClient->Initialize(AUDCLNT_SHAREMODE.AUDCLNT_SHAREMODE_SHARED, AUDCLNT.AUDCLNT_STREAMFLAGS_LOOPBACK, DeviceBufferDuration, 0, mixFormat, null), "Starting loopback capture");
+                Check(audioClient->GetService(__uuidof<IAudioCaptureClient>(), (void**)&captureClient), "Starting loopback capture");
                 resampler = CreateResampler(format);
-                Check(Wasapi.Start(audioClient), "Starting loopback capture");
+                Check(audioClient->Start(), "Starting loopback capture");
                 Format = PcmFormat.Describe(format.SampleRate, format.Channels, format.BitsPerSample, format.IsFloat ? "float" : "PCM");
             }
             catch (Exception ex)
@@ -168,7 +171,7 @@ internal sealed unsafe class LoopbackSource : IAudioSource
                 Thread.Sleep(PollIntervalMs);
             }
 
-            Wasapi.Stop(audioClient);
+            audioClient->Stop();
         }
         catch (Exception ex)
         {
@@ -180,47 +183,48 @@ internal sealed unsafe class LoopbackSource : IAudioSource
         finally
         {
             resampler?.Dispose();
-            if (mixFormat != IntPtr.Zero)
-            {
-                Marshal.FreeCoTaskMem(mixFormat);
-            }
-
-            Wasapi.Release(ref captureClient);
-            Wasapi.Release(ref audioClient);
-            Wasapi.Release(ref device);
-            Wasapi.Release(ref enumerator);
+            CoTaskMemFree(mixFormat);
+            Com.Release(captureClient);
+            Com.Release(audioClient);
+            Com.Release(device);
+            Com.Release(enumerator);
         }
     }
 
-    private void ReadPackets(IntPtr captureClient, AudioResampler resampler, Wasapi.WaveFormat format)
+    private void ReadPackets(IAudioCaptureClient* captureClient, AudioResampler resampler, Wasapi.WaveFormat format)
     {
         while (true)
         {
-            Check(Wasapi.GetNextPacketSize(captureClient, out uint pending), "Reading the playback device");
+            uint pending = 0;
+            Check(captureClient->GetNextPacketSize(&pending), "Reading the playback device");
             if (pending == 0)
             {
                 return;
             }
 
-            Check(Wasapi.GetBuffer(captureClient, out IntPtr data, out uint frames, out uint flags, out ulong qpcPosition), "Reading the playback device");
+            byte* data = null;
+            uint frames = 0;
+            uint flags = 0;
+            ulong qpcPosition = 0;
+            Check(captureClient->GetBuffer(&data, &frames, &flags, null, &qpcPosition), "Reading the playback device");
             try
             {
                 // A packet flagged silent carries no usable data; leaving it out reads back as silence anyway.
-                if (frames == 0 || (flags & Wasapi.AUDCLNT_BUFFERFLAGS_SILENT) != 0)
+                if (frames == 0 || (flags & (uint)_AUDCLNT_BUFFERFLAGS.AUDCLNT_BUFFERFLAGS_SILENT) != 0)
                 {
                     continue;
                 }
 
                 long duration = (long)frames * MediaClock.TicksPerSecond / format.SampleRate;
-                long captureTime = (flags & TimestampError) != 0 || qpcPosition == 0
+                long captureTime = (flags & (uint)_AUDCLNT_BUFFERFLAGS.AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) != 0 || qpcPosition == 0
                     ? _clock.Now - duration
                     : (long)qpcPosition - _systemTimeOffset;
 
-                resampler.Process(new ReadOnlySpan<byte>((void*)data, (int)frames * format.BlockAlign), Timeline.WriterFrom(captureTime));
+                resampler.Process(new ReadOnlySpan<byte>(data, (int)frames * format.BlockAlign), Timeline.WriterFrom(captureTime));
             }
             finally
             {
-                Wasapi.ReleaseBuffer(captureClient, frames);
+                captureClient->ReleaseBuffer(frames);
             }
         }
     }

@@ -1,6 +1,8 @@
 using Capture.Interop;
 using Capture.Video;
-using MediaFoundation;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.MF;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Tests;
 
@@ -14,7 +16,7 @@ internal static unsafe class TestFrames
     public static readonly H264EncoderConfig Config = new(Width, Height, Fps, BitrateBps: 1_000_000, GopFrames: Fps * 2, H264Profile.Baseline);
 
     /// <summary>Top-left red, top-right green, bottom-left blue, bottom-right white; bytes are B, G, R, X.</summary>
-    public static IMFSample Create(int index)
+    public static IMFSample* Create(int index)
     {
         byte[] pixels = new byte[Width * Height * 4];
         fixed (byte* start = pixels)

@@ -1,7 +1,7 @@
 using System.Drawing;
 using System.Drawing.Imaging;
 using Capture.Interop;
-using MediaFoundation;
+using TerraFX.Interop.Windows;
 
 namespace Capture.Video;
 
@@ -18,7 +18,7 @@ internal sealed class JpegFrame
 /// take the H.264 stream. Encoding is GDI+'s; scaling, when the output is smaller than the screen,
 /// is the Media Foundation video processor's.
 /// </summary>
-internal sealed class JpegEncoder : IDisposable
+internal sealed unsafe class JpegEncoder : IDisposable
 {
     private readonly int _width;
     private readonly int _height;
@@ -42,38 +42,40 @@ internal sealed class JpegEncoder : IDisposable
     }
 
     /// <summary>Encodes one top-down BGRX frame of the source size. The caller keeps ownership of the sample.</summary>
-    public JpegFrame Encode(IMFSample frame, long timestamp)
+    public JpegFrame Encode(IMFSample* frame, long timestamp)
     {
-        IMFSample? scaled = _scaler?.Convert(frame, timestamp, 0);
+        IMFSample* scaled = _scaler is null ? null : _scaler.Convert(frame, timestamp, 0);
         try
         {
-            IMFSample picture = scaled ?? frame;
-            Mf.Check(picture.ConvertToContiguousBuffer(out IMFMediaBuffer buffer), "IMFSample.ConvertToContiguousBuffer");
+            IMFSample* picture = scaled is not null ? scaled : frame;
+            IMFMediaBuffer* buffer = null;
+            Mf.Check(picture->ConvertToContiguousBuffer(&buffer), "IMFSample.ConvertToContiguousBuffer");
             try
             {
-                Mf.Check(buffer.Lock(out IntPtr pixels, out _, out _), "IMFMediaBuffer.Lock");
+                byte* pixels = null;
+                Mf.Check(buffer->Lock(&pixels, null, null), "IMFMediaBuffer.Lock");
                 try
                 {
                     // The bitmap wraps the frame's memory; nothing is copied before compression.
-                    using var bitmap = new Bitmap(_width, _height, _width * 4, PixelFormat.Format32bppRgb, pixels);
+                    using var bitmap = new Bitmap(_width, _height, _width * 4, PixelFormat.Format32bppRgb, (IntPtr)pixels);
                     _stream.SetLength(0);
                     bitmap.Save(_stream, _codec, _parameters);
                 }
                 finally
                 {
-                    buffer.Unlock();
+                    buffer->Unlock();
                 }
             }
             finally
             {
-                Mf.Release(buffer);
+                Com.Release(buffer);
             }
 
             return new JpegFrame { Data = _stream.ToArray(), Timestamp = timestamp };
         }
         finally
         {
-            Mf.Release(scaled);
+            Com.Release(scaled);
         }
     }
 

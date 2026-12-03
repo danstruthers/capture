@@ -77,7 +77,7 @@ internal sealed class Mp4Recorder : IDisposable
     /// <param name="outputPath">File to record to (relative to <paramref name="directory"/> unless it is a full path), or null for capture-&lt;date&gt;-&lt;time&gt;.mp4.</param>
     /// <param name="createFile">Creates each file: <see cref="Mp4FileWriter.Create"/>, unless a test puts a stand-in here.</param>
     /// <param name="exists">Whether a file of that name exists already: <see cref="File.Exists"/>, unless a test says otherwise.</param>
-    /// <param name="freeSpace">The free space where the files go, or null if unknown: <see cref="NativeMethods.FreeSpace"/>, unless a test says otherwise.</param>
+    /// <param name="freeSpace">The free space where the files go, or null if unknown: <see cref="Win32.FreeSpace"/>, unless a test says otherwise.</param>
     /// <param name="createFolder">Creates the folder the files go to, or throws: <see cref="Directory.CreateDirectory(string)"/>, unless a test says otherwise.</param>
     public Mp4Recorder(
         string directory,
@@ -95,7 +95,7 @@ internal sealed class Mp4Recorder : IDisposable
         _hasAudio = hasAudio;
         _createFile = createFile ?? Mp4FileWriter.Create;
         _exists = exists ?? File.Exists;
-        _freeSpace = freeSpace ?? NativeMethods.FreeSpace;
+        _freeSpace = freeSpace ?? Win32.FreeSpace;
         _createFolder = createFolder ?? (folder => Directory.CreateDirectory(folder));
         _timer = new Timer(_ => OnTimer(), null, TimerInterval, TimerInterval);
     }

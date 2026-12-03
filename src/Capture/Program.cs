@@ -28,7 +28,7 @@ internal static class Program
     private static int Launch(string[] args)
     {
         // Must happen before anything asks Windows for monitor sizes.
-        NativeMethods.EnableDpiAwareness();
+        Win32.EnableDpiAwareness();
 
         Options options;
         try

@@ -1,4 +1,3 @@
-using Capture.Interop;
 
 namespace Capture.Audio;
 
@@ -119,7 +118,7 @@ internal sealed class AudioMixer : IDisposable
                 // Sleeping in 5 ms steps needs the 1 ms system timer; only ask for it while mixing.
                 if (active != highResolutionTimer)
                 {
-                    _ = active ? NativeMethods.timeBeginPeriod(1) : NativeMethods.timeEndPeriod(1);
+                    _ = active ? TerraFX.Interop.Windows.Windows.timeBeginPeriod(1) : TerraFX.Interop.Windows.Windows.timeEndPeriod(1);
                     highResolutionTimer = active;
                 }
 
@@ -147,7 +146,7 @@ internal sealed class AudioMixer : IDisposable
         {
             if (highResolutionTimer)
             {
-                NativeMethods.timeEndPeriod(1);
+                TerraFX.Interop.Windows.Windows.timeEndPeriod(1);
             }
         }
     }

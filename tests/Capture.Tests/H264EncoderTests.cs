@@ -1,18 +1,20 @@
 using Capture.Interop;
 using Capture.Video;
-using MediaFoundation;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.MF;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Tests;
 
 [Collection(MediaFoundationCollection.Name)]
-public class H264EncoderTests
+public unsafe class H264EncoderTests
 {
     private const string SimulatedName = "simulated hardware encoder";
 
     private static H264Encoder CreateSimulated(out AsyncTransformSimulator simulator, bool producesOutput = true)
     {
         simulator = new AsyncTransformSimulator { ProducesOutput = producesOutput };
-        return new H264Encoder(simulator, activate: null, SimulatedName, isHardware: true, TestFrames.Config);
+        return new H264Encoder(simulator.AsTransform(), activate: null, SimulatedName, isHardware: true, TestFrames.Config);
     }
 
     /// <summary>Converts and encodes synthetic frames 0..count-1; returns the frames the encoder delivered, including those flushed on dispose.</summary>
@@ -33,9 +35,9 @@ public class H264EncoderTests
             {
                 beforeFrame?.Invoke(i);
 
-                IMFSample screen = TestFrames.Create(i);
-                IMFSample nv12 = converter.Convert(screen, TestFrames.TimeOf(i), TestFrames.Config.FrameDuration);
-                Mf.Release(screen);
+                IMFSample* screen = TestFrames.Create(i);
+                IMFSample* nv12 = converter.Convert(screen, TestFrames.TimeOf(i), TestFrames.Config.FrameDuration);
+                Com.Release(screen);
                 encoder.Encode(nv12);
 
                 if (encoder.IsAsync)
@@ -164,11 +166,11 @@ public class H264EncoderTests
         using H264Encoder encoder = CreateSimulated(out _, producesOutput: false);
         using var converter = VideoConverter.ToNv12(TestFrames.Width, TestFrames.Height, TestFrames.Width, TestFrames.Height, bt709: false);
 
-        IMFSample NextFrame(int i)
+        IMFSample* NextFrame(int i)
         {
-            IMFSample screen = TestFrames.Create(i);
-            IMFSample nv12 = converter.Convert(screen, TestFrames.TimeOf(i), TestFrames.Config.FrameDuration);
-            Mf.Release(screen);
+            IMFSample* screen = TestFrames.Create(i);
+            IMFSample* nv12 = converter.Convert(screen, TestFrames.TimeOf(i), TestFrames.Config.FrameDuration);
+            Com.Release(screen);
             return nv12;
         }
 

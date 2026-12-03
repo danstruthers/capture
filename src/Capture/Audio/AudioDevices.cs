@@ -1,5 +1,7 @@
 using Capture.Interop;
-using MediaFoundation;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.MF;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Audio;
 
@@ -47,7 +49,7 @@ internal interface IAudioEndpoints
 /// sound settings. Recording devices are recorded through Media Foundation, playback devices by
 /// WASAPI loopback.
 /// </summary>
-internal static class AudioDevices
+internal static unsafe class AudioDevices
 {
     public static readonly IAudioEndpoints System = new SystemEndpoints();
 
@@ -59,7 +61,7 @@ internal static class AudioDevices
     /// <summary>The connected devices: recording devices, then playback devices, each kind by name, numbered from 1.</summary>
     public static IReadOnlyList<AudioDeviceInfo> Enumerate()
     {
-        List<AudioDeviceInfo> devices = List(Wasapi.DEVICE_STATE_ACTIVE);
+        List<AudioDeviceInfo> devices = List((uint)DEVICE.DEVICE_STATE_ACTIVE);
         return
         [
             .. devices
@@ -69,7 +71,7 @@ internal static class AudioDevices
         ];
     }
 
-    /// <summary>The devices Windows knows in the given states (<see cref="Wasapi.DEVICE_STATE_ACTIVE"/> and the others), unnumbered.</summary>
+    /// <summary>The devices Windows knows in the given states (DEVICE_STATE_ACTIVE and the others), unnumbered.</summary>
     private static List<AudioDeviceInfo> List(uint states) =>
         WithEnumerator(enumerator =>
         {
@@ -77,13 +79,17 @@ internal static class AudioDevices
             string? defaultOutput = GetDefaultId(enumerator, AudioDeviceKind.Output);
             var found = new List<AudioDeviceInfo>();
 
-            Check(Wasapi.EnumAudioEndpoints(enumerator, states, out IntPtr collection), "list the audio devices");
+            // eAll: the collection holds both kinds.
+            IMMDeviceCollection* collection = null;
+            Check(enumerator->EnumAudioEndpoints(EDataFlow.eAll, states, &collection), "list the audio devices");
             try
             {
-                Check(Wasapi.GetCount(collection, out uint count), "list the audio devices");
+                uint count = 0;
+                Check(collection->GetCount(&count), "list the audio devices");
                 for (uint i = 0; i < count; i++)
                 {
-                    if (Wasapi.GetItem(collection, i, out IntPtr device) < 0)
+                    IMMDevice* device = null;
+                    if (collection->Item(i, &device).FAILED)
                     {
                         continue;
                     }
@@ -98,13 +104,13 @@ internal static class AudioDevices
                     }
                     finally
                     {
-                        Wasapi.Release(ref device);
+                        Com.Release(device);
                     }
                 }
             }
             finally
             {
-                Wasapi.Release(ref collection);
+                Com.Release(collection);
             }
 
             return found;
@@ -113,7 +119,7 @@ internal static class AudioDevices
     /// <summary>The device with this ID, connected or not; null when Windows does not know it.</summary>
     public static AudioDeviceInfo? Get(string id) => WithEnumerator(enumerator =>
     {
-        if (string.IsNullOrWhiteSpace(id) || Wasapi.GetDevice(enumerator, id, out IntPtr device) < 0)
+        if (string.IsNullOrWhiteSpace(id) || Wasapi.GetDevice(enumerator, id, out IMMDevice* device).FAILED)
         {
             return null;
         }
@@ -124,7 +130,7 @@ internal static class AudioDevices
         }
         finally
         {
-            Wasapi.Release(ref device);
+            Com.Release(device);
         }
     });
 
@@ -148,7 +154,7 @@ internal static class AudioDevices
         }
 
         return FindByName(Enumerate(), text)
-            ?? FindByName(List(Wasapi.DEVICE_STATE_UNPLUGGED | Wasapi.DEVICE_STATE_DISABLED | Wasapi.DEVICE_STATE_NOTPRESENT), text)
+            ?? FindByName(List(Wasapi.DisconnectedStates), text)
             ?? throw new ArgumentException($"No audio device has a name containing \"{text}\".");
     }
 
@@ -170,76 +176,82 @@ internal static class AudioDevices
     }
 
     /// <summary>A Media Foundation source for a recording device.</summary>
-    public static IMFMediaSource OpenInput(AudioDeviceInfo device)
+    public static IMFMediaSource* OpenInput(AudioDeviceInfo device)
     {
-        IMFAttributes attributes = Mf.CreateAttributes(2);
+        IMFAttributes* attributes = Mf.CreateAttributes(2);
         try
         {
             Mf.Check(
-                attributes.SetGUID(MFAttributesClsid.MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, CLSID.MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_AUDCAP_GUID),
+                Mf.SetGuid(attributes, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_AUDCAP_GUID),
                 "Set device source type");
             Mf.Check(
-                attributes.SetString(MFAttributesClsid.MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_AUDCAP_ENDPOINT_ID, device.Id),
+                Mf.SetString(attributes, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_AUDCAP_ENDPOINT_ID, device.Id),
                 "Select audio device");
-            Mf.Check(MFExtern.MFCreateDeviceSource(attributes, out IMFMediaSource source), $"Open audio device ({device.Name})");
+            IMFMediaSource* source = null;
+            Mf.Check(MFCreateDeviceSource(attributes, &source), $"Open audio device ({device.Name})");
             return source;
         }
         finally
         {
-            Mf.Release(attributes);
+            Com.Release(attributes);
         }
     }
 
-    private static string? GetDefaultId(IntPtr enumerator, AudioDeviceKind kind)
+    /// <summary>eConsole: the device Windows' sound settings call the default.</summary>
+    private static string? GetDefaultId(IMMDeviceEnumerator* enumerator, AudioDeviceKind kind)
     {
-        int dataFlow = kind == AudioDeviceKind.Input ? Wasapi.EDataFlowCapture : Wasapi.EDataFlowRender;
-        if (Wasapi.GetDefaultAudioEndpoint(enumerator, dataFlow, out IntPtr device) < 0)
+        EDataFlow dataFlow = kind == AudioDeviceKind.Input ? EDataFlow.eCapture : EDataFlow.eRender;
+        IMMDevice* device = null;
+        if (enumerator->GetDefaultAudioEndpoint(dataFlow, ERole.eConsole, &device).FAILED)
         {
             return null; // E_NOTFOUND: there are no devices of this kind
         }
 
         try
         {
-            return Wasapi.GetId(device, out string id) >= 0 ? id : null;
+            return Wasapi.GetId(device);
         }
         finally
         {
-            Wasapi.Release(ref device);
+            Com.Release(device);
         }
     }
 
-    private static AudioDeviceInfo? Read(IntPtr device)
+    private static AudioDeviceInfo? Read(IMMDevice* device)
     {
-        if (Wasapi.GetId(device, out string id) < 0 || Wasapi.GetDataFlow(device, out int dataFlow) < 0)
+        if (Wasapi.GetId(device) is not { } id || Wasapi.GetDataFlow(device) is not { } dataFlow)
         {
             return null;
         }
 
-        bool connected = Wasapi.GetState(device, out uint state) >= 0 && state == Wasapi.DEVICE_STATE_ACTIVE;
-        AudioDeviceKind kind = dataFlow == Wasapi.EDataFlowCapture ? AudioDeviceKind.Input : AudioDeviceKind.Output;
+        uint state = 0;
+        bool connected = device->GetState(&state).SUCCEEDED && state == DEVICE.DEVICE_STATE_ACTIVE;
+        AudioDeviceKind kind = dataFlow == EDataFlow.eCapture ? AudioDeviceKind.Input : AudioDeviceKind.Output;
         return new AudioDeviceInfo(id, Wasapi.GetFriendlyName(device) ?? id, kind) { IsConnected = connected };
     }
 
-    private static T WithEnumerator<T>(Func<IntPtr, T> use)
+    private static T WithEnumerator<T>(EnumeratorUse<T> use)
     {
-        Check(Wasapi.CreateDeviceEnumerator(out IntPtr enumerator), "open the audio device list");
+        Check(Wasapi.CreateDeviceEnumerator(out IMMDeviceEnumerator* enumerator), "open the audio device list");
         try
         {
             return use(enumerator);
         }
         finally
         {
-            Wasapi.Release(ref enumerator);
+            Com.Release(enumerator);
         }
     }
 
-    private static void Check(int hr, string action)
+    private static void Check(HRESULT hr, string action)
     {
-        if (hr < 0)
+        if (hr.FAILED)
         {
-            throw new InvalidOperationException($"Could not {action} (0x{hr:X8}).");
+            throw new InvalidOperationException($"Could not {action} (0x{hr.Value:X8}).");
         }
     }
+
+    private delegate T EnumeratorUse<T>(IMMDeviceEnumerator* enumerator);
 
     private sealed class SystemEndpoints : IAudioEndpoints
     {

@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Capture.Interop;
-using MediaFoundation;
+using TerraFX.Interop.Windows;
 
 namespace Capture.Video;
 
@@ -75,7 +75,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private readonly Func<H264EncoderConfig, EncoderPreference, H264Encoder> _createEncoder;
     private readonly IFrameSource _capturer;
     private readonly VideoConverter _converter;
-    private readonly BlockingCollection<(IMFSample Sample, long Timestamp)> _h264Queue = new(boundedCapacity: 2);
+    private readonly BlockingCollection<(ComPtr<IMFSample> Sample, long Timestamp)> _h264Queue = new(boundedCapacity: 2);
     private readonly ManualResetEventSlim _demand = new(false);
     private readonly AutoResetEvent _jpegSignal = new(false);
     private readonly Thread _captureThread;
@@ -290,12 +290,12 @@ internal sealed unsafe class VideoPipeline : IDisposable
             }
         }
 
-        while (_h264Queue.TryTake(out (IMFSample Sample, long Timestamp) item))
+        while (_h264Queue.TryTake(out (ComPtr<IMFSample> Sample, long Timestamp) item))
         {
-            Mf.Release(item.Sample);
+            item.Sample.Dispose();
         }
 
-        Mf.Release(Interlocked.Exchange(ref _jpegPending, null)?.Sample);
+        Interlocked.Exchange(ref _jpegPending, null)?.Release();
 
         RetireEncoder(drain: true);
         _converter.Dispose();
@@ -357,7 +357,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
     private void CaptureLoop()
     {
-        NativeMethods.timeBeginPeriod(1);
+        TerraFX.Interop.Windows.Windows.timeBeginPeriod(1);
         try
         {
             long next = _clock.Now;
@@ -430,10 +430,10 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
                 if (wantH264)
                 {
-                    IMFSample sample = CopyFrame(now, interval);
+                    ComPtr<IMFSample> sample = Com.Own(CopyFrame(now, interval));
                     if (!_h264Queue.TryAdd((sample, now)))
                     {
-                        Mf.Release(sample);
+                        sample.Dispose();
                         Interlocked.Increment(ref _framesDropped);
                     }
                 }
@@ -442,7 +442,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 {
                     // One slot, newest frame wins: JPEG viewers get the latest picture the encoder has time for.
                     var pending = new PendingFrame(CopyFrame(now, interval), now);
-                    Mf.Release(Interlocked.Exchange(ref _jpegPending, pending)?.Sample);
+                    Interlocked.Exchange(ref _jpegPending, pending)?.Release();
                     _jpegSignal.Set();
                 }
 
@@ -464,31 +464,31 @@ internal sealed unsafe class VideoPipeline : IDisposable
         }
         finally
         {
-            NativeMethods.timeEndPeriod(1);
+            TerraFX.Interop.Windows.Windows.timeEndPeriod(1);
         }
     }
 
     /// <summary>A sample holding a copy of the frame just captured: the capturer reuses its buffer for the next one.</summary>
-    private IMFSample CopyFrame(long timestamp, long duration) =>
+    private IMFSample* CopyFrame(long timestamp, long duration) =>
         Mf.CreateSample(new ReadOnlySpan<byte>((void*)_capturer.Pixels, _capturer.SizeInBytes), timestamp, duration);
 
     private void H264Loop()
     {
         try
         {
-            foreach ((IMFSample sample, long timestamp) in _h264Queue.GetConsumingEnumerable())
+            foreach ((ComPtr<IMFSample> sample, long timestamp) in _h264Queue.GetConsumingEnumerable())
             {
-                IMFSample converted;
+                IMFSample* converted;
                 long started;
                 try
                 {
                     FollowFrameRate(); // not timed: setting up an encoder is not converting
                     started = Stopwatch.GetTimestamp();
-                    converted = _converter.Convert(sample, timestamp, _config.FrameDuration);
+                    converted = _converter.Convert(sample.Get(), timestamp, _config.FrameDuration);
                 }
                 finally
                 {
-                    Mf.Release(sample);
+                    sample.Dispose();
                 }
 
                 long convertedAt = Stopwatch.GetTimestamp();
@@ -575,7 +575,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// Encodes a frame. If a hardware encoder fails while streaming (driver reset, device lost),
     /// the software encoder takes over; the stream continues from its first key frame.
     /// </summary>
-    private void EncodeWithFallback(IMFSample sample)
+    private void EncodeWithFallback(IMFSample* sample)
     {
         try
         {
@@ -642,7 +642,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 }
                 finally
                 {
-                    Mf.Release(pending.Sample);
+                    pending.Release();
                 }
             }
         }
@@ -681,5 +681,13 @@ internal sealed unsafe class VideoPipeline : IDisposable
         Faulted?.Invoke(exception);
     }
 
-    private sealed record PendingFrame(IMFSample Sample, long Timestamp);
+    /// <summary>A copied frame waiting for the JPEG encoder, which owns the sample until <see cref="Release"/>.</summary>
+    private sealed class PendingFrame(IMFSample* sample, long timestamp)
+    {
+        public IMFSample* Sample { get; } = sample;
+
+        public long Timestamp { get; } = timestamp;
+
+        public void Release() => Com.Release(Sample);
+    }
 }

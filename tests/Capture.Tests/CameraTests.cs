@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using Capture.Video;
-using MediaFoundation;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.MF;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Tests;
 
@@ -13,14 +15,14 @@ public sealed class CameraTests
     /// <summary>What a typical USB camera offers: fast at the common sizes, slower at its largest, YUY2 only slowly.</summary>
     private static readonly CameraMode[] Modes =
     [
-        new(MFMediaType.MJPG, 2048, 1536, 20),
-        new(MFMediaType.NV12, 2048, 1536, 20),
-        new(MFMediaType.YUY2, 1920, 1080, 5),
-        new(MFMediaType.MJPG, 1920, 1080, 30),
-        new(MFMediaType.NV12, 1920, 1080, 30),
-        new(MFMediaType.NV12, 1280, 720, 30),
-        new(MFMediaType.YUY2, 640, 480, 30),
-        new(MFMediaType.MJPG, 640, 480, 60),
+        new(MFVideoFormat.MFVideoFormat_MJPG, 2048, 1536, 20),
+        new(MFVideoFormat.MFVideoFormat_NV12, 2048, 1536, 20),
+        new(MFVideoFormat.MFVideoFormat_YUY2, 1920, 1080, 5),
+        new(MFVideoFormat.MFVideoFormat_MJPG, 1920, 1080, 30),
+        new(MFVideoFormat.MFVideoFormat_NV12, 1920, 1080, 30),
+        new(MFVideoFormat.MFVideoFormat_NV12, 1280, 720, 30),
+        new(MFVideoFormat.MFVideoFormat_YUY2, 640, 480, 30),
+        new(MFVideoFormat.MFVideoFormat_MJPG, 640, 480, 60),
     ];
 
     private static readonly CameraDevice[] Cameras =
@@ -57,7 +59,7 @@ public sealed class CameraTests
     [Fact]
     public void A_rate_no_mode_reaches_gets_the_fastest_there_is()
     {
-        CameraMode[] slow = [new(MFMediaType.NV12, 1920, 1080, 15), new(MFMediaType.NV12, 640, 480, 29.97)];
+        CameraMode[] slow = [new(MFVideoFormat.MFVideoFormat_NV12, 1920, 1080, 15), new(MFVideoFormat.MFVideoFormat_NV12, 640, 480, 29.97)];
 
         Assert.Equal(640, CameraDevices.ChooseMode(slow, 60)!.Width); // 29.97 counts as 30
         Assert.Null(CameraDevices.ChooseMode([], 30));
@@ -87,9 +89,9 @@ public sealed class CameraTests
     [Fact]
     public void Formats_are_shown_by_their_four_character_codes()
     {
-        Assert.Equal("NV12", CameraDevices.FourCc(MFMediaType.NV12));
-        Assert.Equal("MJPG", CameraDevices.FourCc(MFMediaType.MJPG));
-        Assert.Equal("NV12 1920x1080 at 29.97 fps", new CameraMode(MFMediaType.NV12, 1920, 1080, 29.97).ToString());
+        Assert.Equal("NV12", CameraDevices.FourCc(MFVideoFormat.MFVideoFormat_NV12));
+        Assert.Equal("MJPG", CameraDevices.FourCc(MFVideoFormat.MFVideoFormat_MJPG));
+        Assert.Equal("NV12 1920x1080 at 29.97 fps", new CameraMode(MFVideoFormat.MFVideoFormat_NV12, 1920, 1080, 29.97).ToString());
     }
 
     [FactNeeding(Needs.Camera | Needs.MediaFoundation)]

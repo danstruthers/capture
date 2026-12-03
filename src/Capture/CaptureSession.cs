@@ -1,7 +1,7 @@
 using Capture.Audio;
-using Capture.Interop;
 using Capture.Output;
 using Capture.Video;
+using TerraFX.Interop.Windows;
 
 namespace Capture;
 
@@ -945,7 +945,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         }
 
         _keepingAwake = awake;
-        NativeMethods.SetThreadExecutionState(awake ? NativeMethods.ES_CONTINUOUS | NativeMethods.ES_SYSTEM_REQUIRED : NativeMethods.ES_CONTINUOUS);
+        TerraFX.Interop.Windows.Windows.SetThreadExecutionState(awake ? ES.ES_CONTINUOUS | ES.ES_SYSTEM_REQUIRED : ES.ES_CONTINUOUS);
         Log.Debug(awake ? "Keeping the PC awake while recording." : "The PC may sleep again.");
     }
 

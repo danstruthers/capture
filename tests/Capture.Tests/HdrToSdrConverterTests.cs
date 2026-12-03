@@ -1,5 +1,8 @@
 using Capture.Interop;
 using Capture.Video;
+using TerraFX.Interop.DirectX;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.DirectX.DXGI_FORMAT;
 
 namespace Capture.Tests;
 
@@ -14,19 +17,19 @@ public sealed unsafe class HdrToSdrConverterTests : IDisposable
     private const int Width = 262;
     private const int Height = 3;
 
-    private IntPtr _device;
-    private IntPtr _context;
+    private ID3D11Device* _device;
+    private ID3D11DeviceContext* _context;
 
     public HdrToSdrConverterTests()
     {
-        int hr = Direct3D.CreateWarpDevice(out _device, out _context, out int featureLevel);
-        Assert.True(hr >= 0 && featureLevel >= Direct3D.D3D_FEATURE_LEVEL_11_0, $"No feature level 11 WARP device (0x{hr:X8}, level 0x{featureLevel:X}).");
+        HRESULT hr = Direct3D.CreateWarpDevice(out _device, out _context, out D3D_FEATURE_LEVEL featureLevel);
+        Assert.True(hr.SUCCEEDED && featureLevel >= D3D_FEATURE_LEVEL.D3D_FEATURE_LEVEL_11_0, $"No feature level 11 WARP device (0x{hr.Value:X8}, level 0x{(int)featureLevel:X}).");
     }
 
     public void Dispose()
     {
-        Direct3D.Release(ref _context);
-        Direct3D.Release(ref _device);
+        Com.Release(ref _context);
+        Com.Release(ref _device);
     }
 
     [Theory]
@@ -132,14 +135,14 @@ public sealed unsafe class HdrToSdrConverterTests : IDisposable
 
     private byte[] Convert(HdrToSdrConverter converter, float[,,] desktop, double whiteLevel)
     {
-        IntPtr texture = CreateDesktopTexture(desktop);
+        ID3D11Texture2D* texture = CreateDesktopTexture(desktop);
         try
         {
             converter.Load(texture);
         }
         finally
         {
-            Direct3D.Release(ref texture);
+            Com.Release(ref texture);
         }
 
         return ConvertAgain(converter, whiteLevel);
@@ -151,7 +154,7 @@ public sealed unsafe class HdrToSdrConverterTests : IDisposable
         return ReadPicture(converter.Picture);
     }
 
-    private IntPtr CreateDesktopTexture(float[,,] pixels)
+    private ID3D11Texture2D* CreateDesktopTexture(float[,,] pixels)
     {
         ushort[] halves = new ushort[Height * Width * 4];
         int i = 0;
@@ -160,46 +163,49 @@ public sealed unsafe class HdrToSdrConverterTests : IDisposable
             halves[i++] = BitConverter.HalfToUInt16Bits((Half)value);
         }
 
-        var desc = new Direct3D.D3D11_TEXTURE2D_DESC
+        var desc = new D3D11_TEXTURE2D_DESC
         {
             Width = Width,
             Height = Height,
             MipLevels = 1,
             ArraySize = 1,
-            Format = Direct3D.DXGI_FORMAT_R16G16B16A16_FLOAT,
-            SampleCount = 1,
-            Usage = Direct3D.D3D11_USAGE_DEFAULT,
-            BindFlags = Direct3D.D3D11_BIND_SHADER_RESOURCE,
+            Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+            SampleDesc = new DXGI_SAMPLE_DESC { Count = 1 },
+            Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
+            BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE,
         };
 
         fixed (ushort* data = halves)
         {
-            var initial = new Direct3D.D3D11_SUBRESOURCE_DATA { pSysMem = (IntPtr)data, SysMemPitch = Width * 8 };
-            Assert.True(Direct3D.CreateTexture2D(_device, desc, &initial, out IntPtr texture) >= 0);
+            var initial = new D3D11_SUBRESOURCE_DATA { pSysMem = data, SysMemPitch = Width * 8 };
+            ID3D11Texture2D* texture = null;
+            Assert.True(_device->CreateTexture2D(&desc, &initial, &texture).SUCCEEDED);
             return texture;
         }
     }
 
     /// <summary>Reads the converter's output back as BGRA bytes, Width * 4 per row.</summary>
-    private byte[] ReadPicture(IntPtr picture)
+    private byte[] ReadPicture(ID3D11Texture2D* picture)
     {
-        var desc = new Direct3D.D3D11_TEXTURE2D_DESC
+        var desc = new D3D11_TEXTURE2D_DESC
         {
             Width = Width,
             Height = Height,
             MipLevels = 1,
             ArraySize = 1,
-            Format = Direct3D.DXGI_FORMAT_R8G8B8A8_UNORM,
-            SampleCount = 1,
-            Usage = Direct3D.D3D11_USAGE_STAGING,
-            CPUAccessFlags = Direct3D.D3D11_CPU_ACCESS_READ,
+            Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc = new DXGI_SAMPLE_DESC { Count = 1 },
+            Usage = D3D11_USAGE.D3D11_USAGE_STAGING,
+            CPUAccessFlags = (uint)D3D11_CPU_ACCESS_FLAG.D3D11_CPU_ACCESS_READ,
         };
-        Assert.True(Direct3D.CreateTexture2D(_device, desc, out IntPtr staging) >= 0);
+        ID3D11Texture2D* staging = null;
+        Assert.True(_device->CreateTexture2D(&desc, null, &staging).SUCCEEDED);
 
         try
         {
-            Direct3D.CopyResource(_context, staging, picture);
-            Assert.True(Direct3D.Map(_context, staging, Direct3D.D3D11_MAP_READ, out Direct3D.D3D11_MAPPED_SUBRESOURCE mapped) >= 0);
+            _context->CopyResource((ID3D11Resource*)staging, (ID3D11Resource*)picture);
+            D3D11_MAPPED_SUBRESOURCE mapped = default;
+            Assert.True(_context->Map((ID3D11Resource*)staging, 0, D3D11_MAP.D3D11_MAP_READ, 0, &mapped).SUCCEEDED);
             try
             {
                 byte[] bytes = new byte[Width * Height * 4];
@@ -212,12 +218,12 @@ public sealed unsafe class HdrToSdrConverterTests : IDisposable
             }
             finally
             {
-                Direct3D.Unmap(_context, staging);
+                _context->Unmap((ID3D11Resource*)staging, 0);
             }
         }
         finally
         {
-            Direct3D.Release(ref staging);
+            Com.Release(ref staging);
         }
     }
 }

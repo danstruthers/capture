@@ -1,7 +1,8 @@
-using System.Runtime.InteropServices;
 using Capture.Interop;
-using MediaFoundation;
-using MediaFoundation.ReadWrite;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.MF;
+using static TerraFX.Interop.Windows.MF_SOURCE_READER_FLAG;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Audio;
 
@@ -9,13 +10,13 @@ namespace Capture.Audio;
 /// Records from a recording device (microphone, line in) through a Media Foundation source reader
 /// and resamples to 8 kHz mono 16-bit PCM, whatever format the device itself runs at.
 /// </summary>
-internal sealed class RecordingDeviceSource : IAudioSource
+internal sealed unsafe class RecordingDeviceSource : IAudioSource
 {
-    private const int AudioStream = (int)MF_SOURCE_READER.FirstAudioStream;
+    private const uint AudioStream = unchecked((uint)MF_SOURCE_READER_FIRST_AUDIO_STREAM);
 
     private readonly long _systemTimeOffset;
-    private readonly IMFMediaSource _source;
-    private readonly IMFSourceReader _reader;
+    private readonly IMFMediaSource* _source;
+    private readonly IMFSourceReader* _reader;
     private readonly AudioResampler _resampler;
     private readonly Thread _thread;
     private volatile bool _stopping;
@@ -24,36 +25,40 @@ internal sealed class RecordingDeviceSource : IAudioSource
     public RecordingDeviceSource(AudioDeviceInfo device, MediaClock clock)
     {
         // Device timestamps are on the Media Foundation system clock; this moves them to the session clock.
-        _systemTimeOffset = MFExtern.MFGetSystemTime() - clock.Now;
+        _systemTimeOffset = MFGetSystemTime() - clock.Now;
         Name = device.Name;
         _source = AudioDevices.OpenInput(device);
 
         try
         {
-            Mf.Check(MFExtern.MFCreateSourceReaderFromMediaSource(_source, null, out _reader), "Create audio source reader");
-            Mf.Check(_reader.SetStreamSelection((int)MF_SOURCE_READER.AllStreams, false), "Deselect streams");
-            Mf.Check(_reader.SetStreamSelection(AudioStream, true), "Select audio stream");
+            IMFSourceReader* reader = null;
+            Mf.Check(MFCreateSourceReaderFromMediaSource(_source, null, &reader), "Create audio source reader");
+            _reader = reader;
+            Mf.Check(_reader->SetStreamSelection(unchecked((uint)MF_SOURCE_READER_ALL_STREAMS), BOOL.FALSE), "Deselect streams");
+            Mf.Check(_reader->SetStreamSelection(AudioStream, BOOL.TRUE), "Select audio stream");
 
             // Take the device's own format and convert it explicitly, so the conversion to 8 kHz
             // (including the anti-aliasing filter) is the resampler MFT's and not driver-dependent.
-            Mf.Check(_reader.GetCurrentMediaType(AudioStream, out IMFMediaType deviceType), "Read audio device format");
-            IMFMediaType outputType = Mf.CreatePcmType(PcmFormat.SampleRate, PcmFormat.Channels);
+            IMFMediaType* deviceType = null;
+            IMFMediaType* outputType = null;
             try
             {
+                Mf.Check(_reader->GetCurrentMediaType(AudioStream, &deviceType), "Read audio device format");
+                outputType = Mf.CreatePcmType(PcmFormat.SampleRate, PcmFormat.Channels);
                 Format = Describe(deviceType);
                 _resampler = new AudioResampler(deviceType, outputType);
             }
             finally
             {
-                Mf.Release(deviceType);
-                Mf.Release(outputType);
+                Com.Release(deviceType);
+                Com.Release(outputType);
             }
         }
         catch
         {
-            Mf.Release(_reader);
-            _source.Shutdown();
-            Mf.Release(_source);
+            Com.Release(_reader);
+            _source->Shutdown();
+            Com.Release(_source);
             throw;
         }
 
@@ -86,7 +91,7 @@ internal sealed class RecordingDeviceSource : IAudioSource
         // Normally the read loop ends within one buffer (~50 ms). If the reader is blocked waiting
         // for a device that stopped delivering, shutting the source down unblocks it.
         bool stopped = _thread.Join(TimeSpan.FromSeconds(1));
-        _source.Shutdown();
+        _source->Shutdown();
         stopped = stopped || _thread.Join(TimeSpan.FromSeconds(2));
 
         if (!stopped)
@@ -97,18 +102,18 @@ internal sealed class RecordingDeviceSource : IAudioSource
         }
 
         _resampler.Dispose();
-        Mf.Release(_reader);
-        Mf.Release(_source);
+        Com.Release(_reader);
+        Com.Release(_source);
     }
 
-    private static string Describe(IMFMediaType type)
+    private static string Describe(IMFMediaType* type)
     {
-        type.GetGUID(MFAttributesClsid.MF_MT_SUBTYPE, out Guid subtype);
-        type.GetUINT32(MFAttributesClsid.MF_MT_AUDIO_SAMPLES_PER_SECOND, out int rate);
-        type.GetUINT32(MFAttributesClsid.MF_MT_AUDIO_NUM_CHANNELS, out int channels);
-        type.GetUINT32(MFAttributesClsid.MF_MT_AUDIO_BITS_PER_SAMPLE, out int bits);
-        string format = subtype == MFMediaType.Float ? "float" : subtype == MFMediaType.PCM ? "PCM" : subtype.ToString();
-        return PcmFormat.Describe(rate, channels, bits, format);
+        Mf.GetGuid(type, MF_MT_SUBTYPE, out Guid subtype);
+        Mf.GetUInt32(type, MF_MT_AUDIO_SAMPLES_PER_SECOND, out uint rate);
+        Mf.GetUInt32(type, MF_MT_AUDIO_NUM_CHANNELS, out uint channels);
+        Mf.GetUInt32(type, MF_MT_AUDIO_BITS_PER_SAMPLE, out uint bits);
+        string format = subtype == MFAudioFormat.MFAudioFormat_Float ? "float" : subtype == MFAudioFormat.MFAudioFormat_PCM ? "PCM" : subtype.ToString();
+        return PcmFormat.Describe((int)rate, (int)channels, (int)bits, format);
     }
 
     private void ReadLoop()
@@ -117,10 +122,13 @@ internal sealed class RecordingDeviceSource : IAudioSource
         {
             while (!_stopping)
             {
-                HResult hr = _reader.ReadSample(AudioStream, MF_SOURCE_READER_CONTROL_FLAG.None, out _, out MF_SOURCE_READER_FLAG flags, out long time, out IMFSample sample);
+                uint flags = 0;
+                long time = 0;
+                IMFSample* sample = null;
+                HRESULT hr = _reader->ReadSample(AudioStream, 0, null, &flags, &time, &sample);
                 if (_stopping)
                 {
-                    Mf.Release(sample);
+                    Com.Release(sample);
                     return;
                 }
 
@@ -128,12 +136,12 @@ internal sealed class RecordingDeviceSource : IAudioSource
 
                 try
                 {
-                    if ((flags & (MF_SOURCE_READER_FLAG.Error | MF_SOURCE_READER_FLAG.EndOfStream)) != 0)
+                    if ((flags & (uint)(MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_ENDOFSTREAM)) != 0)
                     {
                         throw new InvalidOperationException("The recording device stopped delivering data.");
                     }
 
-                    if ((flags & (MF_SOURCE_READER_FLAG.NativeMediaTypeChanged | MF_SOURCE_READER_FLAG.CurrentMediaTypeChanged)) != 0)
+                    if ((flags & (uint)(MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED | MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)) != 0)
                     {
                         throw new InvalidOperationException("The recording device changed its format.");
                     }
@@ -147,7 +155,7 @@ internal sealed class RecordingDeviceSource : IAudioSource
                 }
                 finally
                 {
-                    Mf.Release(sample);
+                    Com.Release(sample);
                 }
             }
         }

@@ -9,7 +9,7 @@ namespace Capture.Tests;
 /// while running, and that the video goes on from a key frame each time.
 /// </summary>
 [Collection(MediaFoundationCollection.Name)]
-public sealed class VideoPipelineTests
+public sealed unsafe class VideoPipelineTests
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
 
@@ -21,7 +21,7 @@ public sealed class VideoPipelineTests
             new FakeFrameSource(),
             frames,
             EncoderPreference.Auto,
-            (config, _) => new H264Encoder(new AsyncTransformSimulator { ProducesOutput = false }, activate: null, "simulated hardware encoder", isHardware: true, config));
+            (config, _) => new H264Encoder(new AsyncTransformSimulator { ProducesOutput = false }.AsTransform(), activate: null, "simulated hardware encoder", isHardware: true, config));
         Assert.True(pipeline.EncoderIsHardware);
 
         // The encoder takes frames and gives nothing back; after three seconds of that it counts as failed.
@@ -67,7 +67,7 @@ public sealed class VideoPipelineTests
             frames,
             EncoderPreference.Auto,
             (config, _) => Interlocked.Increment(ref created) == 1
-                ? new H264Encoder(new AsyncTransformSimulator(), activate: null, "simulated hardware encoder", isHardware: true, config)
+                ? new H264Encoder(new AsyncTransformSimulator().AsTransform(), activate: null, "simulated hardware encoder", isHardware: true, config)
                 : throw new InvalidOperationException("No encoder session left"));
         Assert.True(frames.TryTake(out _, Patience), "no video");
 
@@ -88,7 +88,7 @@ public sealed class VideoPipelineTests
             EncoderPreference.Hardware,
             (config, _) => Interlocked.Increment(ref created) == 2
                 ? throw new InvalidOperationException("Not at that frame rate")
-                : new H264Encoder(new AsyncTransformSimulator(), activate: null, "simulated hardware encoder", isHardware: true, config));
+                : new H264Encoder(new AsyncTransformSimulator().AsTransform(), activate: null, "simulated hardware encoder", isHardware: true, config));
         Assert.True(frames.TryTake(out _, Patience), "no video");
 
         pipeline.SetFrameRate(5);

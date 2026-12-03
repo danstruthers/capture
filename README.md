@@ -22,8 +22,9 @@ and streams them to viewers, plus a single-page web viewer for testing and remot
 - **Viewer**: shows each screen, and the camera, in its own tile; you choose which ones to watch,
   zoom each one with the mouse wheel, and pop any of them out into a window of its own.
 
-Media Foundation does the conversion, encoding, resampling and MP4 writing, through the
-[MediaFoundation](https://www.nuget.org/packages/MediaFoundation) wrapper package.
+Media Foundation does the conversion, encoding, resampling and MP4 writing. The code calls it
+through [TerraFX.Interop.Windows](https://github.com/terrafx/terrafx.interop.windows), which
+declares the Windows SDK for C#.
 
 ## Requirements
 
@@ -471,7 +472,7 @@ src/Capture/            the capture client: options, the capture session that wi
   Audio/                audio devices and selection, recording-device and loopback sources, timeline, mixer, resampler
   Output/               MP4 recorder; stream server, one connection per viewer, WebRTC sessions, RTP
                         packetization; the viewer protocol and the audio device list viewers see
-  Interop/              Media Foundation helpers; ICodecAPI, Direct3D/DXGI, Core Audio (WASAPI) and Win32 declarations
+  Interop/              Helpers over TerraFX's declarations: COM, Media Foundation, Direct3D, Core Audio, Win32
 src/Capture.Viewer/     static host and the viewer page (wwwroot)
 tests/Capture.Tests/    unit and round-trip tests
 tests/EndToEnd.ps1      end-to-end smoke test
@@ -538,15 +539,15 @@ dotnet publish src/Capture.Viewer -c Release -o publish/viewer
 
 Each folder can be copied to another PC that has the .NET 10 runtime (the viewer needs the
 ASP.NET Core runtime). The capture client is published framework-dependent, not as a single file
-and not trimmed: MediaFoundation.NET is LGPL 2.1 and stays a DLL of its own that can be replaced,
-and trimming would break its COM interop. The viewer host serves the page from the `wwwroot`
-folder next to it, or from `wwwroot` in the current folder when there is one. `capture --version`
-and the state's `version` say which commit a copy was built from.
+and not trimmed (trimming needs a self-contained publish). The folder includes
+TerraFX.Interop.Windows.dll, about 29 MB, which declares the whole Windows SDK. The viewer host
+serves the page from the `wwwroot` folder next to it, or from `wwwroot` in the current folder when
+there is one. `capture --version` and the state's `version` say which commit a copy was built from.
 
 ## Third-party components
 
-- [MediaFoundation](https://www.nuget.org/packages/MediaFoundation) 3.1.0 (MediaFoundation.NET,
-  LGPL 2.1). It is a .NET Framework build used through .NET's COM interop.
+- [TerraFX.Interop.Windows](https://github.com/terrafx/terrafx.interop.windows) (MIT): C# declarations
+  of the Windows SDK, used for Media Foundation.
 - [SIPSorcery](https://github.com/sipsorcery-org/sipsorcery) (WebRTC). Its licence is BSD 3-Clause
   with an additional use restriction; read its `LICENSE.md` before distributing.
 - System.Drawing.Common (GDI+ JPEG encoding).

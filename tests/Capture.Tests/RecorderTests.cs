@@ -385,7 +385,7 @@ public sealed class RecorderTests
     {
         string missing = Path.Combine(Path.GetTempPath(), $"capture-{Guid.NewGuid():N}", "deeper");
 
-        long? free = Capture.Interop.NativeMethods.FreeSpace(missing);
+        long? free = Capture.Interop.Win32.FreeSpace(missing);
 
         Assert.NotNull(free);
         Assert.True(free > 0);

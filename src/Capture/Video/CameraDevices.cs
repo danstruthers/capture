@@ -1,7 +1,9 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using Capture.Interop;
-using MediaFoundation;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.MF;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Video;
 
@@ -21,7 +23,7 @@ internal sealed record CameraMode(Guid Subtype, int Width, int Height, double Fp
 }
 
 /// <summary>Finding cameras, and choosing how to run one.</summary>
-internal static partial class CameraDevices
+internal static unsafe partial class CameraDevices
 {
     /// <summary>The stream id of the camera, in the state and in every request.</summary>
     public const string StreamId = "camera";
@@ -30,36 +32,38 @@ internal static partial class CameraDevices
     public const int StreamNumber = 100;
 
     /// <summary>Formats in the order they are preferred, when a camera offers the same size and rate in several: uncompressed needs no decoding.</summary>
-    private static readonly Guid[] PreferredFormats = [MFMediaType.NV12, MFMediaType.YUY2, MFMediaType.MJPG];
+    private static readonly Guid[] PreferredFormats = [MFVideoFormat.MFVideoFormat_NV12, MFVideoFormat.MFVideoFormat_YUY2, MFVideoFormat.MFVideoFormat_MJPG];
 
     /// <summary>The cameras connected now, in Windows' order.</summary>
     public static IReadOnlyList<CameraDevice> Enumerate()
     {
-        IMFAttributes attributes = Mf.CreateAttributes(1);
+        IMFAttributes* attributes = Mf.CreateAttributes(1);
         try
         {
-            Mf.Check(attributes.SetGUID(MFAttributesClsid.MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, CLSID.MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID), "Set MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE");
-            Mf.Check(MFExtern.MFEnumDeviceSources(attributes, out IMFActivate[] activates, out int count), "MFEnumDeviceSources");
+            Mf.Check(Mf.SetGuid(attributes, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID), "Set MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE");
+            IMFActivate** activates = null;
+            uint count = 0;
+            Mf.Check(MFEnumDeviceSources(attributes, &activates, &count), "MFEnumDeviceSources");
 
-            var cameras = new List<CameraDevice>(count);
-            for (int i = 0; i < count; i++)
+            var cameras = new List<CameraDevice>((int)count);
+            foreach (ComPtr<IMFActivate> owned in Mf.TakeActivates(activates, count))
             {
-                IMFActivate activate = activates[i];
-                string? id = Mf.GetString(activate, MFAttributesClsid.MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK);
-                string? name = Mf.GetString(activate, MFAttributesClsid.MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME);
+                IMFActivate* activate = owned.Get();
+                string? id = Mf.GetString(activate, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK);
+                string? name = Mf.GetString(activate, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME);
                 if (id is not null)
                 {
                     cameras.Add(new CameraDevice(id, Tidy(name ?? "Camera"), cameras.Count + 1));
                 }
 
-                Mf.Release(activate);
+                Com.Release(activate);
             }
 
             return cameras;
         }
         finally
         {
-            Mf.Release(attributes);
+            Com.Release(attributes);
         }
     }
 

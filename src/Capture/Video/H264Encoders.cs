@@ -1,6 +1,7 @@
 using Capture.Interop;
-using MediaFoundation;
-using MediaFoundation.Transform;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.MFT;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Video;
 
@@ -8,7 +9,7 @@ namespace Capture.Video;
 /// The H.264 encoders of this machine: which hardware encoders are installed, and choosing the
 /// encoder for a stream.
 /// </summary>
-internal static class H264Encoders
+internal static unsafe class H264Encoders
 {
     public const string SoftwareEncoderName = "Microsoft H264 Encoder MFT";
 
@@ -23,15 +24,15 @@ internal static class H264Encoders
     {
         if (preference != EncoderPreference.Software)
         {
-            List<(IMFActivate Activate, string Name)> candidates = EnumerateHardware();
-            IMFActivate? chosen = null;
+            List<(ComPtr<IMFActivate> Activate, string Name)> candidates = EnumerateHardware();
+            IMFActivate* chosen = null;
             try
             {
-                foreach ((IMFActivate activate, string name) in candidates)
+                foreach ((ComPtr<IMFActivate> activate, string name) in candidates)
                 {
-                    if (TryCreateHardware(activate, name, config) is { } encoder)
+                    if (TryCreateHardware(activate.Get(), name, config) is { } encoder)
                     {
-                        chosen = activate;
+                        chosen = activate.Get();
                         return encoder;
                     }
                 }
@@ -39,11 +40,11 @@ internal static class H264Encoders
             finally
             {
                 // The chosen encoder owns its activation object; the other candidates are done with.
-                foreach ((IMFActivate activate, _) in candidates)
+                foreach ((ComPtr<IMFActivate> activate, _) in candidates)
                 {
-                    if (!ReferenceEquals(activate, chosen))
+                    if (activate.Get() != chosen)
                     {
-                        Mf.Release(activate);
+                        Com.Release(activate.Get());
                     }
                 }
             }
@@ -67,21 +68,21 @@ internal static class H264Encoders
     }
 
     public static H264Encoder CreateSoftware(H264EncoderConfig config) =>
-        new((IMFTransform)new MSH264EncoderMFT(), null, SoftwareEncoderName, isHardware: false, config);
+        new(Mf.CreateTransform(CLSID.CLSID_MSH264EncoderMFT, "software H.264 encoder"), null, SoftwareEncoderName, isHardware: false, config);
 
     /// <summary>Friendly names of the hardware H.264 encoder MFTs registered on this machine.</summary>
     public static IReadOnlyList<string> ListHardware()
     {
-        List<(IMFActivate Activate, string Name)> candidates = EnumerateHardware();
-        foreach ((IMFActivate activate, _) in candidates)
+        List<(ComPtr<IMFActivate> Activate, string Name)> candidates = EnumerateHardware();
+        foreach ((ComPtr<IMFActivate> activate, _) in candidates)
         {
-            Mf.Release(activate);
+            Com.Release(activate.Get());
         }
 
         return candidates.ConvertAll(c => c.Name);
     }
 
-    private static H264Encoder? TryCreateHardware(IMFActivate activate, string name, H264EncoderConfig config)
+    private static H264Encoder? TryCreateHardware(IMFActivate* activate, string name, H264EncoderConfig config)
     {
         try
         {
@@ -98,39 +99,44 @@ internal static class H264Encoders
         catch (Exception ex)
         {
             Log.Warn($"Hardware encoder '{name}' cannot be used: {ex.Message}");
-            activate.ShutdownObject();
+            activate->ShutdownObject();
             return null;
         }
     }
 
-    private static IMFTransform Activate(IMFActivate activate)
+    private static IMFTransform* Activate(IMFActivate* activate)
     {
-        Mf.Check(activate.ActivateObject(typeof(IMFTransform).GUID, out object transform), "Activate encoder MFT");
-        return (IMFTransform)transform;
+        IMFTransform* transform = null;
+        Mf.Check(activate->ActivateObject(__uuidof<IMFTransform>(), (void**)&transform), "Activate encoder MFT");
+        return transform;
     }
 
-    private static List<(IMFActivate Activate, string Name)> EnumerateHardware()
+    private static List<(ComPtr<IMFActivate> Activate, string Name)> EnumerateHardware()
     {
-        var result = new List<(IMFActivate, string)>();
-        var outputType = new MFTRegisterTypeInfo { guidMajorType = MFMediaType.Video, guidSubtype = MFMediaType.H264 };
+        var outputType = new MFT_REGISTER_TYPE_INFO { guidMajorType = MFMediaType_Video, guidSubtype = MFVideoFormat.MFVideoFormat_H264 };
+        IMFActivate** activates = null;
+        uint count = 0;
 
-        HResult hr = MFExtern.MFTEnumEx(
-            MFTransformCategory.MFT_CATEGORY_VIDEO_ENCODER,
-            MFT_EnumFlag.Hardware | MFT_EnumFlag.SortAndFilter,
+        HRESULT hr = MFTEnumEx(
+            MFT_CATEGORY_VIDEO_ENCODER,
+            (uint)(_MFT_ENUM_FLAG.MFT_ENUM_FLAG_HARDWARE | _MFT_ENUM_FLAG.MFT_ENUM_FLAG_SORTANDFILTER),
             null,
-            outputType,
-            out IMFActivate[] activates,
-            out int count);
+            &outputType,
+            &activates,
+            &count);
 
-        if (Mf.Failed(hr) || activates is null)
+        var result = new List<(ComPtr<IMFActivate>, string)>();
+        if (hr.FAILED)
         {
             return result;
         }
 
-        for (int i = 0; i < count; i++)
+        int index = 0;
+        foreach (ComPtr<IMFActivate> activate in Mf.TakeActivates(activates, count))
         {
-            string name = Mf.GetString(activates[i], MFAttributesClsid.MFT_FRIENDLY_NAME_Attribute) ?? $"Hardware H.264 encoder {i}";
-            result.Add((activates[i], name));
+            string name = Mf.GetString(activate.Get(), MFT_FRIENDLY_NAME_Attribute) ?? $"Hardware H.264 encoder {index}";
+            result.Add((activate, name));
+            index++;
         }
 
         return result;

@@ -1,10 +1,12 @@
 using System.Runtime.InteropServices;
 using Capture.Interop;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Video;
 
 /// <summary>A screen and its position on the virtual desktop, in physical pixels.</summary>
-internal sealed record DisplayInfo(int Index, string DeviceName, int Left, int Top, int Width, int Height, bool IsPrimary)
+internal sealed unsafe record DisplayInfo(int Index, string DeviceName, int Left, int Top, int Width, int Height, bool IsPrimary)
 {
     /// <summary>The number people use for the screen: 1 for the first.</summary>
     public int Number => Index + 1;
@@ -16,28 +18,40 @@ internal sealed record DisplayInfo(int Index, string DeviceName, int Left, int T
     public static IReadOnlyList<DisplayInfo> Enumerate()
     {
         var displays = new List<DisplayInfo>();
-
-        NativeMethods.MonitorEnumProc callback = (monitor, _, _, _) =>
+        GCHandle list = GCHandle.Alloc(displays);
+        try
         {
-            var info = new NativeMethods.MONITORINFOEX { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFOEX>() };
-            if (NativeMethods.GetMonitorInfo(monitor, ref info))
-            {
-                displays.Add(new DisplayInfo(
-                    displays.Count,
-                    info.szDevice,
-                    info.rcMonitor.Left,
-                    info.rcMonitor.Top,
-                    info.rcMonitor.Right - info.rcMonitor.Left,
-                    info.rcMonitor.Bottom - info.rcMonitor.Top,
-                    (info.dwFlags & NativeMethods.MONITORINFOF_PRIMARY) != 0));
-            }
+            EnumDisplayMonitors(HDC.NULL, null, &AddMonitor, GCHandle.ToIntPtr(list));
+        }
+        finally
+        {
+            list.Free();
+        }
 
-            return true;
-        };
-
-        NativeMethods.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, callback, IntPtr.Zero);
-        GC.KeepAlive(callback);
         return displays;
+    }
+
+    /// <summary>EnumDisplayMonitors calls this for each screen, with the list to add it to.</summary>
+    [UnmanagedCallersOnly]
+    private static BOOL AddMonitor(HMONITOR monitor, HDC context, RECT* bounds, LPARAM listHandle)
+    {
+        var displays = (List<DisplayInfo>)GCHandle.FromIntPtr(listHandle).Target!;
+        MONITORINFOEXW info = default;
+        info.Base.cbSize = (uint)sizeof(MONITORINFOEXW);
+        if (GetMonitorInfoW(monitor, (MONITORINFO*)&info))
+        {
+            RECT area = info.Base.rcMonitor;
+            displays.Add(new DisplayInfo(
+                displays.Count,
+                Com.Text(info.szDevice),
+                area.left,
+                area.top,
+                area.right - area.left,
+                area.bottom - area.top,
+                (info.Base.dwFlags & MONITORINFOF_PRIMARY) != 0));
+        }
+
+        return BOOL.TRUE;
     }
 
     /// <summary>

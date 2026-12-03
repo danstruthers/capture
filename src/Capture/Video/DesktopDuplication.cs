@@ -1,6 +1,13 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Capture.Interop;
+using TerraFX.Interop.DirectX;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.DirectX.DirectX;
+using static TerraFX.Interop.DirectX.DXGI;
+using static TerraFX.Interop.DirectX.DXGI_FORMAT;
+using static TerraFX.Interop.DirectX.DXGI_MODE_ROTATION;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Video;
 
@@ -41,10 +48,10 @@ internal sealed unsafe class DesktopDuplication : IDisposable
     private readonly int _width;
     private readonly int _height;
     private string? _heldScreen;
-    private IntPtr _device;
-    private IntPtr _context;
-    private IntPtr _duplication;
-    private IntPtr _staging;
+    private ID3D11Device* _device;
+    private ID3D11DeviceContext* _context;
+    private IDXGIOutputDuplication* _duplication;
+    private ID3D11Texture2D* _staging;
     private HdrToSdrConverter? _converter;
     private long _nextWhiteLevelCheck;
     private bool _hasImage;
@@ -117,9 +124,11 @@ internal sealed unsafe class DesktopDuplication : IDisposable
 
         // The first image can take a moment to arrive; afterwards just pick up whatever is new.
         uint timeout = _hasImage ? 0u : 250u;
-        int hr = Direct3D.AcquireNextFrame(_duplication, timeout, out Direct3D.DXGI_OUTDUPL_FRAME_INFO info, out IntPtr resource);
+        DXGI_OUTDUPL_FRAME_INFO info = default;
+        IDXGIResource* resource = null;
+        HRESULT hr = _duplication->AcquireNextFrame(timeout, &info, &resource);
 
-        if (hr == Direct3D.DXGI_ERROR_WAIT_TIMEOUT)
+        if (hr == DXGI_ERROR_WAIT_TIMEOUT)
         {
             if (!_hasImage)
             {
@@ -136,7 +145,7 @@ internal sealed unsafe class DesktopDuplication : IDisposable
             return DuplicationStatus.Ready;
         }
 
-        if (hr < 0)
+        if (hr.FAILED)
         {
             return DuplicationStatus.Lost;
         }
@@ -144,9 +153,10 @@ internal sealed unsafe class DesktopDuplication : IDisposable
         try
         {
             // LastPresentTime is zero when only the mouse pointer moved and the image is unchanged.
-            if (info.LastPresentTime != 0 || !_hasImage || whiteLevelChanged)
+            if (info.LastPresentTime.QuadPart != 0 || !_hasImage || whiteLevelChanged)
             {
-                if (Direct3D.QueryTexture2D(resource, out IntPtr texture) < 0)
+                ID3D11Texture2D* texture = Com.QueryInterface<ID3D11Texture2D>((IUnknown*)resource);
+                if (texture is null)
                 {
                     return DuplicationStatus.Lost;
                 }
@@ -155,14 +165,15 @@ internal sealed unsafe class DesktopDuplication : IDisposable
                 {
                     if (_converter is null)
                     {
-                        Direct3D.CopyResource(_context, _staging, texture);
+                        _context->CopyResource((ID3D11Resource*)_staging, (ID3D11Resource*)texture);
                     }
                     else
                     {
                         // The format was settled when duplication started; should it ever change,
                         // start over rather than copy between textures that do not match.
-                        Direct3D.GetTextureDesc(texture, out Direct3D.D3D11_TEXTURE2D_DESC desc);
-                        if (desc.Format != Direct3D.DXGI_FORMAT_R16G16B16A16_FLOAT)
+                        D3D11_TEXTURE2D_DESC desc = default;
+                        texture->GetDesc(&desc);
+                        if (desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT)
                         {
                             return DuplicationStatus.Lost;
                         }
@@ -173,7 +184,7 @@ internal sealed unsafe class DesktopDuplication : IDisposable
                 }
                 finally
                 {
-                    Direct3D.Release(ref texture);
+                    Com.Release(texture);
                 }
 
                 _hasImage = true;
@@ -181,8 +192,8 @@ internal sealed unsafe class DesktopDuplication : IDisposable
         }
         finally
         {
-            Direct3D.Release(ref resource);
-            Direct3D.ReleaseFrame(_duplication);
+            Com.Release(resource);
+            _duplication->ReleaseFrame();
         }
 
         return DuplicationStatus.Ready;
@@ -193,16 +204,16 @@ internal sealed unsafe class DesktopDuplication : IDisposable
     /// <paramref name="destination"/> as top-down BGRX rows. Returns false when duplication has
     /// been lost; the instance is then finished and a new one has to be created.
     /// </summary>
-    public bool Read(IntPtr destination, int destinationStride) => _hasImage && ReadStaging(destination, destinationStride);
+    public bool Read(IntPtr destination, int destinationStride) => _hasImage && ReadStaging((byte*)destination, destinationStride);
 
     public void Dispose()
     {
         _converter?.Dispose();
         _converter = null;
-        Direct3D.Release(ref _staging);
-        Direct3D.Release(ref _duplication);
-        Direct3D.Release(ref _context);
-        Direct3D.Release(ref _device);
+        Com.Release(ref _staging);
+        Com.Release(ref _duplication);
+        Com.Release(ref _context);
+        Com.Release(ref _device);
 
         if (_heldScreen is not null)
         {
@@ -211,18 +222,18 @@ internal sealed unsafe class DesktopDuplication : IDisposable
         }
     }
 
-    private static string Describe(int hr) => hr switch
+    private static string Describe(HRESULT hr) => hr.Value switch
     {
-        Direct3D.E_ACCESSDENIED => "access denied (secure desktop or protected session)",
-        Direct3D.DXGI_ERROR_UNSUPPORTED => "not supported for this display or session",
-        Direct3D.DXGI_ERROR_NOT_CURRENTLY_AVAILABLE => "too many applications are already duplicating the desktop",
-        _ => $"error 0x{hr:X8}",
+        E.E_ACCESSDENIED => "access denied (secure desktop or protected session)",
+        DXGI_ERROR_UNSUPPORTED => "not supported for this display or session",
+        DXGI_ERROR_NOT_CURRENTLY_AVAILABLE => "too many applications are already duplicating the desktop",
+        _ => $"error 0x{hr.Value:X8}",
     };
 
     /// <summary>Throws an <see cref="InvalidOperationException"/> if a Direct3D call failed, saying which (when <paramref name="what"/> is given) and why.</summary>
-    private static void Check(int hr, string? what = null)
+    private static void Check(HRESULT hr, string? what = null)
     {
-        if (hr < 0)
+        if (hr.FAILED)
         {
             throw new InvalidOperationException(what is null ? Describe(hr) : $"{what} ({Describe(hr)})");
         }
@@ -231,11 +242,11 @@ internal sealed unsafe class DesktopDuplication : IDisposable
     /// <summary>Sets duplication up. Throws <see cref="InvalidOperationException"/> saying why it cannot be used.</summary>
     private void Initialize()
     {
-        IntPtr adapter = IntPtr.Zero;
-        IntPtr output = IntPtr.Zero;
+        IDXGIAdapter1* adapter = null;
+        IDXGIOutput* output = null;
         try
         {
-            if (!FindOutput(_display.DeviceName, out adapter, out output, out Direct3D.DXGI_OUTPUT_DESC outputDesc))
+            if (!FindOutput(_display.DeviceName, out adapter, out output, out DXGI_OUTPUT_DESC outputDesc))
             {
                 throw new InvalidOperationException("the monitor is not driven by a DXGI adapter");
             }
@@ -244,9 +255,9 @@ internal sealed unsafe class DesktopDuplication : IDisposable
             CheckShape(outputDesc.Rotation, outputDesc.DesktopCoordinates);
 
             // The device has to live on the adapter that drives the monitor.
-            Check(Direct3D.CreateDevice(adapter, out _device, out _context, out int featureLevel), "Direct3D 11 device creation failed");
+            Check(Direct3D.CreateDevice((IDXGIAdapter*)adapter, out _device, out _context, out D3D_FEATURE_LEVEL featureLevel), "Direct3D 11 device creation failed");
 
-            if (Direct3D.GetOutputColorSpace(output, out int colorSpace) >= 0 && colorSpace == Direct3D.DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
+            if (IsHdr(output))
             {
                 try
                 {
@@ -258,42 +269,85 @@ internal sealed unsafe class DesktopDuplication : IDisposable
                 }
             }
 
-            if (_duplication == IntPtr.Zero)
+            if (_duplication is null)
             {
-                Check(Direct3D.DuplicateOutput(output, _device, out _duplication));
+                IDXGIOutput1* output1 = Com.QueryInterface<IDXGIOutput1>((IUnknown*)output);
+                if (output1 is null)
+                {
+                    throw new InvalidOperationException(Describe(DXGI_ERROR_UNSUPPORTED));
+                }
+
+                try
+                {
+                    IDXGIOutputDuplication* duplication = null;
+                    Check(output1->DuplicateOutput((IUnknown*)_device, &duplication));
+                    _duplication = duplication;
+                }
+                finally
+                {
+                    Com.Release(output1);
+                }
             }
 
             // The mode can change between the check above and here.
-            Direct3D.GetDuplicationDesc(_duplication, out Direct3D.DXGI_OUTDUPL_DESC desc);
-            if (desc.Rotation is not (Direct3D.DXGI_MODE_ROTATION_IDENTITY or Direct3D.DXGI_MODE_ROTATION_UNSPECIFIED))
+            DXGI_OUTDUPL_DESC desc = default;
+            _duplication->GetDesc(&desc);
+            if (desc.Rotation is not (DXGI_MODE_ROTATION_IDENTITY or DXGI_MODE_ROTATION_UNSPECIFIED))
             {
                 throw new LastingFailureException("the monitor is rotated");
             }
 
-            if (desc.Width != _width || desc.Height != _height)
+            if (desc.ModeDesc.Width != _width || desc.ModeDesc.Height != _height)
             {
-                throw new LastingFailureException($"the screen is now {desc.Width}x{desc.Height}, not {_width}x{_height}");
+                throw new LastingFailureException($"the screen is now {desc.ModeDesc.Width}x{desc.ModeDesc.Height}, not {_width}x{_height}");
             }
 
             // The converter writes RGBA-ordered textures holding BGRA bytes; a straight copy is BGRA.
-            var staging = new Direct3D.D3D11_TEXTURE2D_DESC
+            var staging = new D3D11_TEXTURE2D_DESC
             {
                 Width = (uint)_width,
                 Height = (uint)_height,
                 MipLevels = 1,
                 ArraySize = 1,
-                Format = _converter is null ? Direct3D.DXGI_FORMAT_B8G8R8A8_UNORM : Direct3D.DXGI_FORMAT_R8G8B8A8_UNORM,
-                SampleCount = 1,
-                Usage = Direct3D.D3D11_USAGE_STAGING,
-                CPUAccessFlags = Direct3D.D3D11_CPU_ACCESS_READ,
+                Format = _converter is null ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM,
+                SampleDesc = new DXGI_SAMPLE_DESC { Count = 1 },
+                Usage = D3D11_USAGE.D3D11_USAGE_STAGING,
+                CPUAccessFlags = (uint)D3D11_CPU_ACCESS_FLAG.D3D11_CPU_ACCESS_READ,
             };
 
-            Check(Direct3D.CreateTexture2D(_device, staging, out _staging), "staging texture creation failed");
+            ID3D11Texture2D* texture = null;
+            Check(_device->CreateTexture2D(&staging, null, &texture), "staging texture creation failed");
+            _staging = texture;
         }
         finally
         {
-            Direct3D.Release(ref output);
-            Direct3D.Release(ref adapter);
+            Com.Release(output);
+            Com.Release(adapter);
+        }
+    }
+
+    /// <summary>Whether the output is in HDR mode: HDR10 (BT.2020 primaries, PQ curve). Asking needs Windows 10 1803 or later.</summary>
+    private static bool IsHdr(IDXGIOutput* output)
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10))
+        {
+            return false;
+        }
+
+        IDXGIOutput6* output6 = Com.QueryInterface<IDXGIOutput6>((IUnknown*)output);
+        if (output6 is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            DXGI_OUTPUT_DESC1 desc = default;
+            return output6->GetDesc1(&desc).SUCCEEDED && desc.ColorSpace == DXGI_COLOR_SPACE_TYPE.DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+        }
+        finally
+        {
+            Com.Release(output6);
         }
     }
 
@@ -302,18 +356,37 @@ internal sealed unsafe class DesktopDuplication : IDisposable
     /// SDR. Throws saying why that is not possible, leaving nothing set up; the caller then falls
     /// back to the 8-bit image.
     /// </summary>
-    private void StartHdrDuplication(IntPtr output, int featureLevel)
+    private void StartHdrDuplication(IDXGIOutput* output, D3D_FEATURE_LEVEL featureLevel)
     {
-        if (featureLevel < Direct3D.D3D_FEATURE_LEVEL_11_0)
+        if (featureLevel < D3D_FEATURE_LEVEL.D3D_FEATURE_LEVEL_11_0)
         {
             throw new InvalidOperationException("the graphics adapter is older than Direct3D 11");
         }
 
-        int hr = Direct3D.DuplicateOutput1(output, _device, [Direct3D.DXGI_FORMAT_R16G16B16A16_FLOAT], out _duplication);
-        if (hr >= 0)
+        // IDXGIOutput5::DuplicateOutput1 hands over the desktop in one of the given formats instead
+        // of converting it to 8-bit BGRA.
+        IDXGIOutput5* output5 = OperatingSystem.IsWindowsVersionAtLeast(10) ? Com.QueryInterface<IDXGIOutput5>((IUnknown*)output) : null;
+        HRESULT hr = DXGI_ERROR_UNSUPPORTED;
+        if (output5 is not null && OperatingSystem.IsWindowsVersionAtLeast(10))
         {
-            Direct3D.GetDuplicationDesc(_duplication, out Direct3D.DXGI_OUTDUPL_DESC desc);
-            if (desc.Format == Direct3D.DXGI_FORMAT_R16G16B16A16_FLOAT)
+            try
+            {
+                DXGI_FORMAT format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+                IDXGIOutputDuplication* duplication = null;
+                hr = output5->DuplicateOutput1((IUnknown*)_device, 0, 1, &format, &duplication);
+                _duplication = duplication;
+            }
+            finally
+            {
+                Com.Release(output5);
+            }
+        }
+
+        if (hr.SUCCEEDED)
+        {
+            DXGI_OUTDUPL_DESC desc = default;
+            _duplication->GetDesc(&desc);
+            if (desc.ModeDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT)
             {
                 // Only now that the duplication works: the converter's shaders and textures are not cheap.
                 try
@@ -322,7 +395,7 @@ internal sealed unsafe class DesktopDuplication : IDisposable
                 }
                 catch
                 {
-                    Direct3D.Release(ref _duplication);
+                    Com.Release(ref _duplication);
                     throw;
                 }
 
@@ -330,26 +403,26 @@ internal sealed unsafe class DesktopDuplication : IDisposable
                 return;
             }
 
-            Direct3D.Release(ref _duplication);
-            hr = Direct3D.DXGI_ERROR_UNSUPPORTED;
+            Com.Release(ref _duplication);
+            hr = DXGI_ERROR_UNSUPPORTED;
         }
 
         throw new InvalidOperationException($"16-bit duplication is not available: {Describe(hr)}");
     }
 
     /// <summary>Throws <see cref="LastingFailureException"/> if the output is rotated, or is no longer where and as large as the screen was described.</summary>
-    private void CheckShape(int rotation, NativeMethods.RECT coordinates)
+    private void CheckShape(DXGI_MODE_ROTATION rotation, RECT coordinates)
     {
-        if (rotation is not (Direct3D.DXGI_MODE_ROTATION_IDENTITY or Direct3D.DXGI_MODE_ROTATION_UNSPECIFIED))
+        if (rotation is not (DXGI_MODE_ROTATION_IDENTITY or DXGI_MODE_ROTATION_UNSPECIFIED))
         {
             throw new LastingFailureException("the monitor is rotated");
         }
 
-        if (coordinates.Left != _display.Left || coordinates.Top != _display.Top
-            || coordinates.Right - coordinates.Left != _width || coordinates.Bottom - coordinates.Top != _height)
+        if (coordinates.left != _display.Left || coordinates.top != _display.Top
+            || coordinates.right - coordinates.left != _width || coordinates.bottom - coordinates.top != _height)
         {
             throw new LastingFailureException(
-                $"the screen is now {coordinates.Right - coordinates.Left}x{coordinates.Bottom - coordinates.Top} at ({coordinates.Left},{coordinates.Top}), " +
+                $"the screen is now {coordinates.right - coordinates.left}x{coordinates.bottom - coordinates.top} at ({coordinates.left},{coordinates.top}), " +
                 $"not {_width}x{_height} at ({_display.Left},{_display.Top})");
         }
     }
@@ -385,28 +458,32 @@ internal sealed unsafe class DesktopDuplication : IDisposable
     private void ConvertToStaging()
     {
         _converter!.Convert(SdrWhiteLevel);
-        Direct3D.CopyResource(_context, _staging, _converter.Picture);
+        _context->CopyResource((ID3D11Resource*)_staging, (ID3D11Resource*)_converter.Picture);
     }
 
-    private static bool FindOutput(string deviceName, out IntPtr adapter, out IntPtr output, out Direct3D.DXGI_OUTPUT_DESC outputDesc)
+    private static bool FindOutput(string deviceName, out IDXGIAdapter1* adapter, out IDXGIOutput* output, out DXGI_OUTPUT_DESC outputDesc)
     {
-        adapter = IntPtr.Zero;
-        output = IntPtr.Zero;
+        adapter = null;
+        output = null;
         outputDesc = default;
 
-        if (Direct3D.CreateFactory(out IntPtr factory) < 0)
+        IDXGIFactory1* factory = null;
+        if (CreateDXGIFactory1(__uuidof<IDXGIFactory1>(), (void**)&factory).FAILED)
         {
             return false;
         }
 
         try
         {
-            for (uint a = 0; Direct3D.EnumAdapters(factory, a, out IntPtr candidateAdapter) >= 0; a++)
+            IDXGIAdapter1* candidateAdapter = null;
+            for (uint a = 0; factory->EnumAdapters1(a, &candidateAdapter).SUCCEEDED; a++)
             {
-                for (uint o = 0; Direct3D.EnumOutputs(candidateAdapter, o, out IntPtr candidateOutput) >= 0; o++)
+                IDXGIOutput* candidateOutput = null;
+                for (uint o = 0; candidateAdapter->EnumOutputs(o, &candidateOutput).SUCCEEDED; o++)
                 {
-                    if (Direct3D.GetOutputDesc(candidateOutput, out Direct3D.DXGI_OUTPUT_DESC desc) >= 0
-                        && string.Equals(Direct3D.GetDeviceName(desc), deviceName, StringComparison.OrdinalIgnoreCase))
+                    DXGI_OUTPUT_DESC desc = default;
+                    if (candidateOutput->GetDesc(&desc).SUCCEEDED
+                        && string.Equals(Com.Text(desc.DeviceName), deviceName, StringComparison.OrdinalIgnoreCase))
                     {
                         adapter = candidateAdapter;
                         output = candidateOutput;
@@ -414,24 +491,25 @@ internal sealed unsafe class DesktopDuplication : IDisposable
                         return true;
                     }
 
-                    Direct3D.Release(ref candidateOutput);
+                    Com.Release(ref candidateOutput);
                 }
 
-                Direct3D.Release(ref candidateAdapter);
+                Com.Release(ref candidateAdapter);
             }
 
             return false;
         }
         finally
         {
-            Direct3D.Release(ref factory);
+            Com.Release(factory);
         }
     }
 
-    private bool ReadStaging(IntPtr destination, int destinationStride)
+    private bool ReadStaging(byte* destination, int destinationStride)
     {
         // Map waits for the GPU to finish the copy queued above; this read-back is the bulk of the capture time.
-        if (Direct3D.Map(_context, _staging, Direct3D.D3D11_MAP_READ, out Direct3D.D3D11_MAPPED_SUBRESOURCE mapped) < 0)
+        D3D11_MAPPED_SUBRESOURCE mapped = default;
+        if (_context->Map((ID3D11Resource*)_staging, 0, D3D11_MAP.D3D11_MAP_READ, 0, &mapped).FAILED)
         {
             return false;
         }
@@ -440,7 +518,6 @@ internal sealed unsafe class DesktopDuplication : IDisposable
         {
             int rowBytes = _width * 4;
             byte* source = (byte*)mapped.pData;
-            byte* target = (byte*)destination;
 
             // One block only when the rows fill the destination's rows exactly: a screen narrower than
             // the area it is copied into (the desktop layout) must not overwrite what lies beside it,
@@ -448,13 +525,13 @@ internal sealed unsafe class DesktopDuplication : IDisposable
             if (mapped.RowPitch == destinationStride && rowBytes == destinationStride)
             {
                 long total = (long)destinationStride * _height;
-                Buffer.MemoryCopy(source, target, total, total);
+                Buffer.MemoryCopy(source, destination, total, total);
             }
             else
             {
                 for (int y = 0; y < _height; y++)
                 {
-                    Buffer.MemoryCopy(source + (long)y * mapped.RowPitch, target + (long)y * destinationStride, rowBytes, rowBytes);
+                    Buffer.MemoryCopy(source + (long)y * mapped.RowPitch, destination + (long)y * destinationStride, rowBytes, rowBytes);
                 }
             }
 
@@ -462,7 +539,7 @@ internal sealed unsafe class DesktopDuplication : IDisposable
         }
         finally
         {
-            Direct3D.Unmap(_context, _staging);
+            _context->Unmap((ID3D11Resource*)_staging, 0);
         }
     }
 

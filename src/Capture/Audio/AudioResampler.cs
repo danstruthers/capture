@@ -1,7 +1,7 @@
-using System.Runtime.InteropServices;
 using Capture.Interop;
-using MediaFoundation;
-using MediaFoundation.Transform;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.MF;
+using static TerraFX.Interop.Windows.MFT_MESSAGE_TYPE;
 
 namespace Capture.Audio;
 
@@ -13,60 +13,63 @@ internal delegate void PcmHandler(ReadOnlySpan<byte> pcm);
 /// </summary>
 internal sealed unsafe class AudioResampler : IDisposable
 {
-    private readonly IMFTransform _transform;
-    private readonly IMFMediaBuffer _outputBuffer;
+    private readonly IMFTransform* _transform;
+    private readonly IMFMediaBuffer* _outputBuffer;
     private readonly int _inputBytesPerSecond;
     private long _inputBytes;
     private bool _disposed;
 
     /// <summary>The media types are read during construction and remain owned by the caller.</summary>
-    public AudioResampler(IMFMediaType inputType, IMFMediaType outputType)
+    public AudioResampler(IMFMediaType* inputType, IMFMediaType* outputType)
     {
-        _transform = (IMFTransform)new AudioResamplerMediaObject();
+        _transform = Mf.CreateTransform(Mf.ResamplerClsid, "audio resampler");
         try
         {
-            Mf.Check(_transform.SetInputType(0, inputType, MFTSetTypeFlags.None), "Resampler SetInputType");
-            Mf.Check(_transform.SetOutputType(0, outputType, MFTSetTypeFlags.None), "Resampler SetOutputType");
+            Mf.Check(_transform->SetInputType(0, inputType, 0), "Resampler SetInputType");
+            Mf.Check(_transform->SetOutputType(0, outputType, 0), "Resampler SetOutputType");
 
-            Mf.Check(inputType.GetUINT32(MFAttributesClsid.MF_MT_AUDIO_AVG_BYTES_PER_SECOND, out _inputBytesPerSecond), "Read input byte rate");
-            Mf.Check(outputType.GetUINT32(MFAttributesClsid.MF_MT_AUDIO_AVG_BYTES_PER_SECOND, out int outputBytesPerSecond), "Read output byte rate");
-            Mf.Check(outputType.GetUINT32(MFAttributesClsid.MF_MT_AUDIO_BLOCK_ALIGNMENT, out int blockAlign), "Read output block alignment");
+            Mf.Check(Mf.GetUInt32(inputType, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, out uint inputBytesPerSecond), "Read input byte rate");
+            Mf.Check(Mf.GetUInt32(outputType, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, out uint outputBytesPerSecond), "Read output byte rate");
+            Mf.Check(Mf.GetUInt32(outputType, MF_MT_AUDIO_BLOCK_ALIGNMENT, out uint blockAlign), "Read output block alignment");
+            _inputBytesPerSecond = (int)inputBytesPerSecond;
 
             // Room for a quarter of a second per call; ProcessOutput is simply called again if there is more.
-            int size = Math.Max(blockAlign, outputBytesPerSecond / 4 / blockAlign * blockAlign);
+            int size = (int)Math.Max(blockAlign, outputBytesPerSecond / 4 / blockAlign * blockAlign);
             _outputBuffer = Mf.CreateBuffer(size);
 
-            Mf.Check(_transform.ProcessMessage(MFTMessageType.NotifyBeginStreaming, IntPtr.Zero), "Resampler begin streaming");
-            Mf.Check(_transform.ProcessMessage(MFTMessageType.NotifyStartOfStream, IntPtr.Zero), "Resampler start of stream");
+            Mf.Check(_transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0), "Resampler begin streaming");
+            Mf.Check(_transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0), "Resampler start of stream");
         }
         catch
         {
-            Mf.Release(_outputBuffer);
-            Mf.Release(_transform);
+            Com.Release(_outputBuffer);
+            Com.Release(_transform);
             throw;
         }
     }
 
     /// <summary>Resamples one input sample; converted audio is passed to <paramref name="handler"/> as it is produced.</summary>
-    public void Process(IMFSample input, PcmHandler handler)
+    public void Process(IMFSample* input, PcmHandler handler)
     {
-        Mf.Check(_transform.ProcessInput(0, input, 0), "Resampler ProcessInput");
+        Mf.Check(_transform->ProcessInput(0, input, 0), "Resampler ProcessInput");
 
         while (true)
         {
-            Mf.Check(_outputBuffer.SetCurrentLength(0), "Reset resampler output buffer");
-            IMFSample output = Mf.CreateSample(_outputBuffer);
+            Mf.Check(_outputBuffer->SetCurrentLength(0), "Reset resampler output buffer");
+            IMFSample* output = Mf.CreateSample(_outputBuffer);
             try
             {
-                HResult hr = Mf.ProcessOutput(_transform, output, out _);
-                if (hr == HResult.MF_E_TRANSFORM_NEED_MORE_INPUT)
+                HRESULT hr = Mf.ProcessOutput(_transform, output, out _);
+                if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT)
                 {
                     return;
                 }
 
                 Mf.Check(hr, "Resampler ProcessOutput");
 
-                Mf.Check(_outputBuffer.Lock(out IntPtr pointer, out _, out int length), "IMFMediaBuffer.Lock");
+                byte* pointer = null;
+                uint length = 0;
+                Mf.Check(_outputBuffer->Lock(&pointer, null, &length), "IMFMediaBuffer.Lock");
                 try
                 {
                     if (length == 0)
@@ -74,16 +77,16 @@ internal sealed unsafe class AudioResampler : IDisposable
                         return;
                     }
 
-                    handler(new ReadOnlySpan<byte>((void*)pointer, length));
+                    handler(new ReadOnlySpan<byte>(pointer, (int)length));
                 }
                 finally
                 {
-                    _outputBuffer.Unlock();
+                    _outputBuffer->Unlock();
                 }
             }
             finally
             {
-                Mf.Release(output);
+                Com.Release(output);
             }
         }
     }
@@ -95,14 +98,14 @@ internal sealed unsafe class AudioResampler : IDisposable
         long duration = (long)input.Length * MediaClock.TicksPerSecond / _inputBytesPerSecond;
         _inputBytes += input.Length;
 
-        IMFSample sample = Mf.CreateSample(input, time, duration);
+        IMFSample* sample = Mf.CreateSample(input, time, duration);
         try
         {
             Process(sample, handler);
         }
         finally
         {
-            Mf.Release(sample);
+            Com.Release(sample);
         }
     }
 
@@ -114,8 +117,8 @@ internal sealed unsafe class AudioResampler : IDisposable
         }
 
         _disposed = true;
-        _transform.ProcessMessage(MFTMessageType.NotifyEndStreaming, IntPtr.Zero);
-        Mf.Release(_outputBuffer);
-        Mf.Release(_transform);
+        _transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+        Com.Release(_outputBuffer);
+        Com.Release(_transform);
     }
 }
