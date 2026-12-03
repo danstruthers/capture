@@ -576,6 +576,8 @@ TerraFX.Interop.Windows.dll, about 29 MB, which declares the whole Windows SDK. 
 serves the page from the `wwwroot` folder next to it, or from `wwwroot` in the current folder when
 there is one. `capture --version` and the state's `version` say which commit a copy was built from.
 
+A release sets `<Version>` in `Directory.Build.props` and is tagged `v<Version>` (`v1.0.0`).
+
 ## Licence
 
 MIT: see [LICENSE](LICENSE). The components below have licences of their own.

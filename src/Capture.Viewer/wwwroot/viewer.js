@@ -762,7 +762,6 @@ function connect(url = el.url.value.trim()) {
     updatePlaybackControls();
     return;
   }
-  role.rememberAddress(url); // only an address the browser accepts
 
   s.socket.binaryType = 'arraybuffer';
   session = s;
@@ -998,6 +997,11 @@ function applyState(s, state) {
   const previous = s.state;
   s.state = state;
   s.lastStateAt = performance.now();
+  if (!previous) {
+    // Remembered only once the capture client has let this page in: a mistyped address, or one
+    // with the wrong token, is not offered again next time.
+    role.rememberAddress(s.url);
+  }
   link.reached = true;
   link.attempts = 0;
 

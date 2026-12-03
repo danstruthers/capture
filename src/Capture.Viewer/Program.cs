@@ -10,6 +10,15 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 });
 var app = builder.Build();
 
+// No other site may show the page inside a frame of its own, where it could be made to connect
+// somewhere or have its buttons clicked unseen. (X-Frame-Options for browsers that predate CSP.)
+app.Use((context, next) =>
+{
+    context.Response.Headers.ContentSecurityPolicy = "frame-ancestors 'none'";
+    context.Response.Headers.XFrameOptions = "DENY";
+    return next(context);
+});
+
 app.UseDefaultFiles();
 app.UseStaticFiles(new StaticFileOptions
 {

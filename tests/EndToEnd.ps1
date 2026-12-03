@@ -287,6 +287,9 @@ try {
     }
     Assert-That 'a client with the token is let in' ((Get-Greeting "$($captureUrl)?token=$token").Message.type -eq 'state')
 
+    $headers = (Invoke-WebRequest "http://localhost:$ViewerPort/" -UseBasicParsing).Headers
+    Assert-That 'the viewer page may not be put in another site''s frame' ("$($headers['Content-Security-Policy'])" -eq "frame-ancestors 'none'" -and "$($headers['X-Frame-Options'])" -eq 'DENY') "CSP: $($headers['Content-Security-Policy']), X-Frame-Options: $($headers['X-Frame-Options'])"
+
     # The viewer page, in a tab of its own, with the wrong token.
     $refusedUrl = "http://localhost:$ViewerPort/?refused&autoconnect&url=$([Uri]::EscapeDataString("$($captureUrl)?token=not-the-token"))"
     $tab = Invoke-RestMethod -Method Put "http://127.0.0.1:$DebugPort/json/new?$([Uri]::EscapeDataString($refusedUrl))"
@@ -294,6 +297,8 @@ try {
         Assert-Eventually 'the viewer page says why it was turned away' "document.getElementById('status').textContent.includes('refused the connection') && document.getElementById('status').textContent.includes('token')"
         Start-Sleep -Seconds 3
         Assert-That 'and does not keep trying' ((Get-Js "document.getElementById('connect').textContent") -eq 'Connect') "the button says $(Get-Js "document.getElementById('connect').textContent")"
+        $remembered = Get-Js "localStorage.getItem('capture-viewer.url')"
+        Assert-That 'nor remember the address that was refused' ("$remembered" -notmatch 'not-the-token') "remembered: $remembered"
     }
     else {
         Assert-That 'the viewer page opens in a tab of its own' $false

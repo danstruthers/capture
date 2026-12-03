@@ -2,6 +2,8 @@
 
   <!-- Settings shared by every project in the repository. -->
   <PropertyGroup>
+    <!-- The release, tagged v1.0.0 and so on. The version the program reports adds the commit. -->
+    <Version>1.0.0</Version>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <!-- Names are matched and numbers formatted the same way on every PC, and under test. -->

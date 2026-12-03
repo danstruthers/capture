@@ -85,6 +85,29 @@ public sealed class OptionsTests : IDisposable
     }
 
     [Fact]
+    public void The_shipped_configuration_file_loads_and_every_example_in_it_is_a_valid_setting()
+    {
+        string shipped = Path.Combine(AppContext.BaseDirectory, Options.ConfigFileName);
+        Assert.True(File.Exists(shipped), $"{shipped} is missing: the test project should copy the shipped file");
+
+        // As it comes, everything is commented out, so the program's own defaults apply.
+        Options asShipped = Options.Load(["--config", shipped]);
+        Assert.Equal(Load().Port, asShipped.Port);
+        Assert.Equal(Load().OutputDirectory, asShipped.OutputDirectory);
+
+        // Each commented-out setting ("// "key": value,") is an example: all of them together must load.
+        string[] examples = [.. File.ReadAllLines(shipped)
+            .Select(line => System.Text.RegularExpressions.Regex.Match(line, @"^\s*//\s*(""\w+""\s*:\s*(""[^""]*""|-?\d+(\.\d+)?|true|false|\[.*\]))\s*,?\s*$"))
+            .Where(match => match.Success)
+            .Select(match => match.Groups[1].Value)];
+        Assert.True(examples.Length >= 10, $"only {examples.Length} examples found");
+
+        Options withEverything = Options.Load(["--config", Config($"{{ {string.Join(",\n", examples)} }}")]);
+        Assert.Equal("choose-a-long-secret", withEverything.Token);
+        Assert.Equal(ContainerFormat.Fmp4, withEverything.Container);
+    }
+
+    [Fact]
     public void The_container_can_be_the_usual_mp4_layout()
     {
         Assert.Equal(ContainerFormat.Mp4, Load("--container", "mp4").Container);
