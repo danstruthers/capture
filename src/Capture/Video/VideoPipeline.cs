@@ -107,6 +107,10 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private PendingFrame? _jpegPending;
     private volatile string? _captureProblem;
     private volatile int _frameRate;
+    private volatile int _bitrateBps;  // AutomaticBitrate: worked out from the size and frame rate
+    private volatile int _jpegQuality;
+
+    private const int AutomaticBitrate = -1;
     private volatile bool _wantH264;
     private volatile bool _wantJpeg;
     private volatile bool _stopping;
@@ -148,6 +152,8 @@ internal sealed unsafe class VideoPipeline : IDisposable
         _createEncoder = createEncoder ?? H264Encoders.Create;
         _capturer = source;
         _frameRate = settings.Fps;
+        _bitrateBps = settings.BitrateBps ?? AutomaticBitrate;
+        _jpegQuality = settings.JpegQuality;
 
         try
         {
@@ -265,6 +271,15 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// </summary>
     public void SetFrameRate(int fps) => _frameRate = fps;
 
+    /// <summary>
+    /// Changes the H.264 bit rate while running (null: worked out from the size and frame rate). As
+    /// with the frame rate, the encoder is replaced before the next frame it encodes.
+    /// </summary>
+    public void SetBitrate(int? bitrateBps) => _bitrateBps = bitrateBps ?? AutomaticBitrate;
+
+    /// <summary>Changes the JPEG pictures' quality, 1-100, from the next picture on.</summary>
+    public void SetJpegQuality(int quality) => _jpegQuality = quality;
+
     public void RequestKeyFrame() => _encoder.RequestKeyFrame();
 
     public VideoStats GetStats()
@@ -378,7 +393,8 @@ internal sealed unsafe class VideoPipeline : IDisposable
     {
         // Without an explicit bit rate: about 0.07 bits per pixel per frame, which keeps text sharp at
         // screen-content motion levels and scales the bit rate down with the frame rate.
-        int bitrate = _settings.BitrateBps ?? (int)Math.Clamp((double)_width * _height * fps * 0.07, 500_000, 20_000_000);
+        int chosen = _bitrateBps;
+        int bitrate = chosen != AutomaticBitrate ? chosen : (int)Math.Clamp((double)_width * _height * fps * 0.07, 500_000, 20_000_000);
         int gopFrames = Math.Max(1, (int)Math.Round(_settings.GopSeconds * fps));
         return new H264EncoderConfig(_width, _height, fps, bitrate, gopFrames, _settings.Profile);
     }
@@ -574,7 +590,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 long started;
                 try
                 {
-                    FollowFrameRate(); // not timed: setting up an encoder is not converting
+                    FollowSettings(); // not timed: setting up an encoder is not converting
                     started = Stopwatch.GetTimestamp();
                     if (sample.Get() is null)
                     {
@@ -613,19 +629,19 @@ internal sealed unsafe class VideoPipeline : IDisposable
     }
 
     /// <summary>
-    /// Switches to an encoder for a newly requested frame rate. An encoder's frame rate, rate
-    /// control and GOP length are fixed when it is set up, so a change means a new encoder; its
-    /// first frame is a key frame, and consumers carry on from there.
+    /// Switches to an encoder for a newly requested frame rate or bit rate. An encoder's frame rate,
+    /// rate control and GOP length are fixed when it is set up, so a change means a new encoder;
+    /// its first frame is a key frame, and consumers carry on from there.
     /// </summary>
-    private void FollowFrameRate()
+    private void FollowSettings()
     {
         int fps = _frameRate;
-        if (fps == _config.Fps)
+        H264EncoderConfig pending = CreateConfig(fps);
+        if (pending == _config)
         {
             return;
         }
 
-        H264EncoderConfig pending = CreateConfig(fps);
         RetireEncoder(drain: true);
         H264Encoder replacement;
         try
@@ -634,15 +650,16 @@ internal sealed unsafe class VideoPipeline : IDisposable
         }
         catch (Exception ex) when (_settings.Encoder == EncoderPreference.Auto && _encoderPreference != EncoderPreference.Software)
         {
-            Log.Warn($"{Name}: no hardware encoder for {fps} fps ({ex.Message}); switching to the software encoder.");
+            Log.Warn($"{Name}: no hardware encoder for {fps} fps at {pending.BitrateBps / 1000} kbit/s ({ex.Message}); switching to the software encoder.");
             replacement = H264Encoders.CreateSoftware(pending);
         }
         catch (Exception ex) when (_settings.Encoder == EncoderPreference.Hardware)
         {
-            // Only a hardware encoder is allowed: carry on at the rate it was working at.
-            Log.Warn($"{Name}: the hardware encoder cannot run at {fps} fps ({ex.Message}); staying at {_config.Fps} fps.");
+            // Only a hardware encoder is allowed: carry on as it was working.
+            Log.Warn($"{Name}: the hardware encoder cannot run at {fps} fps and {pending.BitrateBps / 1000} kbit/s ({ex.Message}); staying at {_config.Fps} fps and {_config.BitrateBps / 1000} kbit/s.");
             pending = _config;
             _frameRate = pending.Fps;
+            _bitrateBps = pending.BitrateBps;
             replacement = _createEncoder(pending, _encoderPreference);
         }
 
@@ -708,6 +725,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private void JpegLoop()
     {
         JpegEncoder? encoder = null;
+        int encoderQuality = 0;
         int failures = 0;
         try
         {
@@ -723,7 +741,15 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 try
                 {
                     long started = Stopwatch.GetTimestamp();
-                    encoder ??= new JpegEncoder(_capturer.Width, _capturer.Height, _width, _height, _settings.JpegQuality);
+                    int quality = _jpegQuality;
+                    if (encoder is not null && encoderQuality != quality)
+                    {
+                        encoder.Dispose(); // the quality is set when an encoder is made
+                        encoder = null;
+                    }
+
+                    encoder ??= new JpegEncoder(_capturer.Width, _capturer.Height, _width, _height, quality);
+                    encoderQuality = quality;
                     JpegFrame frame = encoder.Encode(pending.Sample, pending.Timestamp);
 
                     Interlocked.Add(ref _jpegTicks, Stopwatch.GetTimestamp() - started);

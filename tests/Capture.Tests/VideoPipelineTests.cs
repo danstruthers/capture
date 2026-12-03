@@ -314,6 +314,47 @@ public sealed unsafe class VideoPipelineTests
     }
 
     [FactNeeding(Needs.MediaFoundation)]
+    public void A_new_bit_rate_gets_a_new_encoder_whose_video_begins_with_a_key_frame()
+    {
+        using var frames = new BlockingCollection<EncodedVideoFrame>();
+        using VideoPipeline pipeline = StartPipeline(new FakeFrameSource(), frames, EncoderPreference.Software);
+        Assert.True(frames.TryTake(out _, Patience), "no video");
+        int automatic = pipeline.Config.BitrateBps;
+
+        pipeline.SetBitrate(300_000);
+        Assert.True(SpinWait.SpinUntil(() => pipeline.Config.BitrateBps == 300_000, Patience), "the encoder was not replaced");
+        Assert.Equal(15, pipeline.Config.Fps);
+        AssertVideoGoesOnAt(frames, fps: 15);
+
+        // Back to automatic: the bit rate worked out from the size and frame rate.
+        pipeline.SetBitrate(null);
+        Assert.True(SpinWait.SpinUntil(() => pipeline.Config.BitrateBps == automatic, Patience), "the bit rate did not go back to automatic");
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void A_lower_JPEG_quality_makes_smaller_pictures_from_the_next_one_on()
+    {
+        var source = new FakeFrameSource();
+        new Random(1).NextBytes(new Span<byte>((void*)source.Pixels, source.SizeInBytes)); // detail, which a lower quality keeps less of
+        using var frames = new BlockingCollection<EncodedVideoFrame>();
+        using var pictures = new BlockingCollection<JpegFrame>();
+        using VideoPipeline pipeline = NewPipeline(source, frames, EncoderPreference.Software);
+        pipeline.JpegEncoded += pictures.Add;
+        pipeline.Start();
+        pipeline.SetDemand(h264: false, jpeg: true);
+        Assert.True(pictures.TryTake(out JpegFrame? sharp, Patience), "no JPEG picture");
+
+        pipeline.SetJpegQuality(5);
+        Thread.Sleep(300);
+        while (pictures.TryTake(out _))
+        {
+        }
+
+        Assert.True(pictures.TryTake(out JpegFrame? rough, Patience), "no JPEG picture after the change");
+        Assert.True(rough!.Data.Length < sharp!.Data.Length * 0.8, $"{rough.Data.Length} bytes at quality 5 against {sharp.Data.Length} at 60");
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
     public void The_pipeline_disposes_its_source_even_when_it_cannot_be_built()
     {
         var used = new FakeFrameSource();

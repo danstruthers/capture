@@ -39,7 +39,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private readonly Options _options;
     private readonly SessionHost _host;
     private readonly MediaClock _clock = new();
-    private readonly VideoSettings _videoSettings;
+    private volatile VideoSettings _videoSettings; // replaced as a whole under _layoutLock (SetEncoding)
     private readonly AudioMixer? _audio;
     private readonly Mp4Recorder _recorder;
     private readonly StreamServer? _server;
@@ -271,7 +271,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                 recording.Bytes,
                 recording.Problem),
             Streaming: new StreamingInfo(_server?.State ?? StreamingState.Stopped, _server?.ViewerCount ?? 0, _server?.ClientCount ?? 0),
-            Video: new VideoInfo(_server?.Mode ?? _options.VideoMode, _frameRate, _options.JpegQuality),
+            Video: new VideoInfo(_server?.Mode ?? _options.VideoMode, _frameRate, _videoSettings.JpegQuality, _videoSettings.BitrateBps / 1000),
             Sources: [.. _pipelines.Select(DescribeSource)],
             Audio: DescribeAudio(),
             Camera: DescribeCamera());
@@ -311,6 +311,17 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             if (settings.FrameRate is { } fps)
             {
                 SetFrameRate(fps);
+            }
+
+            if (settings.BitrateKbps is not null || settings.JpegQuality is not null)
+            {
+                int? bitrate = settings.BitrateKbps switch
+                {
+                    null => _videoSettings.BitrateBps,
+                    ConfigureRequest.AutomaticBitrate => null,
+                    { } kbps => kbps * 1000,
+                };
+                SetEncoding(bitrate, settings.JpegQuality ?? _videoSettings.JpegQuality);
             }
 
             // Together, so that a camera switched on with a rate opens at that rate, and the camera
@@ -784,6 +795,31 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
             return list;
         }
+    }
+
+    /// <summary>
+    /// Changes the H.264 bit rate of every stream (null: each works its own out) and the quality of
+    /// the JPEG pictures, while running. Each stream's encoder is replaced before its next frame.
+    /// New streams (a layout change, another camera) are set up with them too.
+    /// </summary>
+    private void SetEncoding(int? bitrateBps, int jpegQuality)
+    {
+        lock (_layoutLock)
+        {
+            if (bitrateBps == _videoSettings.BitrateBps && jpegQuality == _videoSettings.JpegQuality)
+            {
+                return;
+            }
+
+            _videoSettings = _videoSettings with { BitrateBps = bitrateBps, JpegQuality = jpegQuality };
+            foreach (VideoPipeline pipeline in _pipelines)
+            {
+                pipeline.SetBitrate(bitrateBps);
+                pipeline.SetJpegQuality(jpegQuality);
+            }
+        }
+
+        Log.Info($"Encoding: H.264 at {(bitrateBps is { } bps ? $"{bps / 1000} kbit/s a stream" : "a bit rate worked out for each stream")}, JPEG quality {jpegQuality}.");
     }
 
     private void SetFrameRate(int fps)

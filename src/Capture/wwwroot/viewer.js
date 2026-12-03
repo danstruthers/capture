@@ -57,6 +57,8 @@ const el = {
   layout: byId('layout'),
   videoMode: byId('video-mode'),
   frameRate: byId('frame-rate'),
+  bitrate: byId('bitrate'),
+  jpegQuality: byId('jpeg-quality'),
   camera: byId('camera'),
   cameraRate: byId('camera-rate'),
   cameraNote: byId('camera-note'),
@@ -1065,6 +1067,12 @@ function applyState(s, state) {
   if (previous && previous.video.frameRate !== state.video.frameRate) {
     log(`Frame rate is ${state.video.frameRate} fps`);
   }
+  if (previous && (previous.video.bitrateKbps ?? null) !== (state.video.bitrateKbps ?? null)) {
+    log(`H.264 bit rate: ${state.video.bitrateKbps ? `${state.video.bitrateKbps} kbit/s for each stream` : 'worked out for each stream'}`);
+  }
+  if (previous && previous.video.jpegQuality !== state.video.jpegQuality) {
+    log(`JPEG quality is ${state.video.jpegQuality}`);
+  }
   if (!previous || !sameMembers(previous.audio.selected, state.audio.selected)) {
     if (state.audio.enabled) {
       log(`Audio from: ${describeAudioSelection(state.audio)}`);
@@ -1162,11 +1170,15 @@ function showControls(state) {
   el.layout.disabled = !enabled;
   el.videoMode.disabled = !enabled;
   el.frameRate.disabled = !enabled;
+  el.bitrate.disabled = !enabled;
+  el.jpegQuality.disabled = !enabled;
 
   if (state) {
     setValue(el.layout, state.layout);
     setValue(el.videoMode, state.video.mode);
     setValue(el.frameRate, state.video.frameRate);
+    setValue(el.bitrate, state.video.bitrateKbps ?? ''); // empty: automatic
+    setValue(el.jpegQuality, state.video.jpegQuality);
   }
 
   // Why the panel cannot be used, or why the last request was refused.
@@ -2100,6 +2112,21 @@ el.videoMode.addEventListener('change', () => {
   }
   configure('videoMode', el.videoMode.value);
 });
+/** Asks for a setting if the field holds a whole number in range; otherwise says what it has to be. */
+function configureNumber(setting, field, valid, problem) {
+  const value = field.value.trim() === '' ? 0 : Number(field.value);
+  if (Number.isInteger(value) && valid(value)) {
+    configure(setting, value);
+  } else if (session) {
+    session.controlError = problem;
+    render();
+  }
+}
+
+el.bitrate.addEventListener('change', () => configureNumber('bitrateKbps', el.bitrate, (kbps) => kbps === 0 || (kbps >= 100 && kbps <= 100000),
+  'The bit rate has to be a whole number of kbit/s from 100 to 100000, or empty (or 0) for automatic.'));
+el.jpegQuality.addEventListener('change', () => configureNumber('jpegQuality', el.jpegQuality, (quality) => quality >= 1 && quality <= 100,
+  'The JPEG quality has to be a whole number from 1 to 100.'));
 el.frameRate.addEventListener('change', () => {
   const value = Number(el.frameRate.value);
   if (Number.isInteger(value) && value >= 1 && value <= 60) {

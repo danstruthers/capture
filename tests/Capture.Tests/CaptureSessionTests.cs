@@ -128,6 +128,29 @@ public sealed class CaptureSessionTests : IDisposable
     }
 
     [FactNeeding(Needs.MediaFoundation)]
+    public void The_bit_rate_and_JPEG_quality_set_from_a_viewer_apply_to_every_stream_and_to_new_ones()
+    {
+        var machine = new FakeSessionHost(screens: 2);
+        using CaptureSession session = Session(machine);
+        session.Start();
+        WaitForFrames(machine.Screens);
+        Assert.Null(session.GetState().Video.BitrateKbps); // automatic unless set
+
+        session.Configure(Configure("""{"bitrateKbps":800,"jpegQuality":35}"""));
+
+        Assert.Equal((800, 35), (session.GetState().Video.BitrateKbps, session.GetState().Video.JpegQuality));
+        Assert.True(SpinWait.SpinUntil(() => session.GetState().Sources.All(source => source.BitrateKbps == 800), 10_000), "not every stream took the new bit rate");
+
+        // A stream set up afterwards (a layout change) has them from the start.
+        session.Configure(Configure("""{"layout":"desktop"}"""));
+        Assert.True(SpinWait.SpinUntil(() => session.GetState().Sources.Single().BitrateKbps == 800, 10_000), "the new stream did not get the bit rate");
+
+        session.Configure(Configure("""{"bitrateKbps":0}"""));
+        Assert.Null(session.GetState().Video.BitrateKbps);
+        Assert.Equal(35, session.GetState().Video.JpegQuality); // left as it was
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
     public void A_screen_that_stands_still_is_recorded_at_the_full_frame_rate_all_the_same()
     {
         var machine = new FakeSessionHost(screens: 1);

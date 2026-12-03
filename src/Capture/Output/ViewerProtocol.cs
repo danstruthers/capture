@@ -142,7 +142,8 @@ internal sealed record RecordingInfo(RecordingState State, IReadOnlyList<string>
 /// <param name="Clients">Clients connected.</param>
 internal sealed record StreamingInfo(StreamingState State, int Viewers, int Clients);
 
-internal sealed record VideoInfo(VideoMode Mode, int FrameRate, int JpegQuality);
+/// <param name="BitrateKbps">The H.264 bit rate set for every stream; null when each stream's is worked out from its size and frame rate (each source says what it is).</param>
+internal sealed record VideoInfo(VideoMode Mode, int FrameRate, int JpegQuality, int? BitrateKbps = null);
 
 internal enum SourceKind
 {
@@ -407,7 +408,22 @@ internal sealed record ConfigureRequest
     /// <summary>Exactly the audio entries to record.</summary>
     public IReadOnlyList<string>? AudioDevices { get; init; }
 
-    public bool IsEmpty => FrameRate is null && Camera is null && CameraFrameRate is null && VideoMode is null && Layout is null && AudioDevices is null;
+    /// <summary>The H.264 bit rate of every stream, in kbit/s; <see cref="AutomaticBitrate"/> to work it out from each stream's size and frame rate.</summary>
+    public int? BitrateKbps { get; init; }
+
+    /// <summary>The value of <see cref="BitrateKbps"/> that lets each stream's bit rate follow its size and frame rate.</summary>
+    public const int AutomaticBitrate = 0;
+
+    /// <summary>The bit rates a viewer may ask for, in kbit/s: as --bitrate allows.</summary>
+    public const int MinBitrateKbps = 100;
+
+    public const int MaxBitrateKbps = 100_000;
+
+    /// <summary>The JPEG pictures' quality, 1-100.</summary>
+    public int? JpegQuality { get; init; }
+
+    public bool IsEmpty =>
+        FrameRate is null && Camera is null && CameraFrameRate is null && VideoMode is null && Layout is null && AudioDevices is null && BitrateKbps is null && JpegQuality is null;
 
     /// <summary>
     /// Reads and checks every setting; throws <see cref="RefusedException"/>, saying what is wrong,
@@ -449,6 +465,18 @@ internal sealed record ConfigureRequest
                     AudioDevices = value.ValueKind == JsonValueKind.Array && value.EnumerateArray().All(entry => entry.ValueKind == JsonValueKind.String)
                         ? [.. value.EnumerateArray().Select(entry => entry.GetString()!)]
                         : throw new RefusedException("audioDevices has to be a list of the ids in the state's audio.devices."),
+                },
+                "bitrateKbps" => request with
+                {
+                    BitrateKbps = value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int kbps) && (kbps == AutomaticBitrate || kbps is >= MinBitrateKbps and <= MaxBitrateKbps)
+                        ? kbps
+                        : throw new RefusedException($"bitrateKbps has to be a whole number from {MinBitrateKbps} to {MaxBitrateKbps}, or {AutomaticBitrate} for automatic."),
+                },
+                "jpegQuality" => request with
+                {
+                    JpegQuality = value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int quality) && quality is >= 1 and <= 100
+                        ? quality
+                        : throw new RefusedException("jpegQuality has to be a whole number from 1 to 100."),
                 },
                 _ => throw new RefusedException($"'{setting.Name}' is not a setting this capture client knows."),
             };

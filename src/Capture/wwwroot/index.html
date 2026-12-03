@@ -95,6 +95,21 @@
             <option value="30"></option>
             <option value="60"></option>
           </datalist>
+
+          <label for="bitrate">H.264 bit rate</label>
+          <span class="with-unit">
+            <input id="bitrate" type="number" min="0" max="100000" step="100" inputmode="numeric" list="bitrates" placeholder="automatic" title="kbit/s for each stream; empty or 0 works one out from each stream's size and frame rate" disabled>
+            <span>kbit/s</span>
+          </span>
+          <datalist id="bitrates">
+            <option value="1000"></option>
+            <option value="2500"></option>
+            <option value="5000"></option>
+            <option value="10000"></option>
+          </datalist>
+
+          <label for="jpeg-quality">JPEG quality</label>
+          <input id="jpeg-quality" type="number" min="1" max="100" step="5" inputmode="numeric" title="1-100: higher is sharper and larger" disabled>
         </div>
       </section>
 

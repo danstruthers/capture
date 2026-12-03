@@ -80,7 +80,10 @@ export function commandMessage(target, action) {
   return { type: 'command', target, action };
 }
 
-/** Changes settings: frameRate, cameraFrameRate, camera (a device id, or "none"), videoMode, layout, audioDevices. */
+/**
+ * Changes settings: frameRate, cameraFrameRate, camera (a device id, or "none"), videoMode, layout,
+ * audioDevices, bitrateKbps (0 for automatic), jpegQuality.
+ */
 export function configureMessage(settings) {
   return { type: 'configure', ...settings };
 }

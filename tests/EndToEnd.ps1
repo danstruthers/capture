@@ -466,6 +466,15 @@ try {
     # Each stream gets a new encoder for the new rate; once they are running the rate settles at about 10.
     Assert-Eventually 'the page receives about 10 fps' "${stats}?.video?.framesPerSecond >= 8 && $stats.video.framesPerSecond <= 12" 30
 
+    Write-Host 'Bit rate and JPEG quality'
+    Set-Field 'bitrate' '700'
+    Assert-Eventually 'every stream is encoded at the bit rate chosen' "$state.video.bitrateKbps === 700 && $state.sources.every(s => s.bitrateKbps === 700)" 20
+    Assert-Eventually 'and the video goes on' "${stats}?.video?.framesPerSecond >= 8" 30
+    Set-Field 'jpeg-quality' '30'
+    Assert-Eventually 'the capture client reports the JPEG quality chosen' "$state.video.jpegQuality === 30"
+    Set-Field 'bitrate' ''
+    Assert-Eventually 'an empty bit rate goes back to one worked out for each stream' "$state.video.bitrateKbps === null && $state.sources.every(s => s.bitrateKbps !== 700)" 20
+
     Write-Host 'Refused requests'
     Set-Field 'layout' 'grid' # no such option: the select sends '', which the capture client refuses
     Assert-Eventually 'the refusal is shown under Remote control' "document.getElementById('control-note').dataset.kind === 'error' && document.getElementById('control-note').textContent.includes('layout')"

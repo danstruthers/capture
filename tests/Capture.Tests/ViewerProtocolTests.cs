@@ -31,6 +31,16 @@ public sealed class ViewerProtocolTests
         Assert.Empty(ConfigureRequest.Parse(Json("""{"audioSource":"none"}""")).AudioDevices!);
     }
 
+    [Fact]
+    public void The_bit_rate_and_the_JPEG_quality_can_be_set_and_the_bit_rate_made_automatic_again()
+    {
+        ConfigureRequest request = ConfigureRequest.Parse(Json("""{"bitrateKbps":2500,"jpegQuality":40}"""));
+        Assert.Equal((2500, 40), (request.BitrateKbps, request.JpegQuality));
+        Assert.False(request.IsEmpty);
+
+        Assert.Equal(ConfigureRequest.AutomaticBitrate, ConfigureRequest.Parse(Json("""{"bitrateKbps":0}""")).BitrateKbps);
+    }
+
     [Theory]
     [InlineData("""{"frameRate":0}""", "frame rate")]
     [InlineData("""{"frameRate":61}""", "frame rate")]
@@ -47,6 +57,12 @@ public sealed class ViewerProtocolTests
     [InlineData("""{"camera":""}""", "camera")]
     [InlineData("""{"camera":1}""", "camera")]
     [InlineData("""{"frameRate":15,"volume":3}""", "'volume'")]
+    [InlineData("""{"bitrateKbps":50}""", "bitrateKbps")]
+    [InlineData("""{"bitrateKbps":200000}""", "bitrateKbps")]
+    [InlineData("""{"bitrateKbps":"2000"}""", "bitrateKbps")]
+    [InlineData("""{"bitrateKbps":null}""", "bitrateKbps")]
+    [InlineData("""{"jpegQuality":0}""", "jpegQuality")]
+    [InlineData("""{"jpegQuality":101}""", "jpegQuality")]
     public void A_setting_that_is_not_valid_is_refused_saying_what_is_wrong(string json, string expected)
     {
         RefusedException error = Assert.Throws<RefusedException>(() => ConfigureRequest.Parse(Json(json)));
@@ -130,7 +146,7 @@ public sealed class ViewerProtocolTests
         Assert.Equal("streaming", json.GetProperty("streaming").GetProperty("state").GetString());
         Assert.Equal(["clients", "state", "viewers"], json.GetProperty("streaming").EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal("h264", json.GetProperty("video").GetProperty("mode").GetString());
-        Assert.Equal(["frameRate", "jpegQuality", "mode"], json.GetProperty("video").EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(["bitrateKbps", "frameRate", "jpegQuality", "mode"], json.GetProperty("video").EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal(
             ["bitrateKbps", "capture", "capturing", "encoder", "frameRate", "hardware", "height", "id", "kind", "left", "name", "number", "primary", "problem", "screens", "top", "videoHeight", "videoWidth", "viewers", "width"],
             json.GetProperty("sources")[0].EnumerateObject().Select(p => p.Name).Order());
