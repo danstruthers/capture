@@ -7,30 +7,83 @@ namespace Capture.Tests;
 /// <summary>The stream server's checks that need no network: who may connect, the addresses it names, and reading its own WebRTC offers.</summary>
 public sealed class StreamServerTests
 {
+    private static readonly IReadOnlySet<string> ThisPc = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "CAPTURE-PC", "capture-pc.home.example" };
+
+    /// <param name="host">How the browser reached the capture client: the request's Host header.</param>
     [Theory]
-    [InlineData(null, true)]                          // not a browser: no Origin header
-    [InlineData("http://localhost:5174", true)]
-    [InlineData("http://127.0.0.1:5174", true)]
-    [InlineData("https://[::1]:8443", true)]
-    [InlineData("http://LocalHost:5174", true)]
-    [InlineData("http://127.0.0.2:5174", true)]       // all of 127.x is this PC
-    [InlineData("http://localhost.example.com", false)] // looks local, is not
-    [InlineData("http://loopback:5174", false)]       // a name: another machine could answer to it
-    [InlineData("http://192.168.1.20:5174", false)]
-    [InlineData("null", false)]                       // a sandboxed page
-    [InlineData("file:///C:/viewer/index.html", false)]
-    public void Only_pages_served_from_this_machine_may_connect_unless_allowed(string? origin, bool allowed)
+    [InlineData(null, "localhost:8081", true)]                                  // not a browser: no Origin header
+    [InlineData("http://localhost:8081", "localhost:8081", true)]               // the page this capture client served
+    [InlineData("http://LocalHost:8081", "localhost:8081", true)]
+    [InlineData("http://127.0.0.1:8081", "127.0.0.1:8081", true)]
+    [InlineData("http://[::1]:8081", "[::1]:8081", true)]
+    [InlineData("http://192.168.1.20:8081", "192.168.1.20:8081", true)]         // from another PC, by address
+    [InlineData("http://capture-pc:8081", "capture-pc:8081", true)]             // ... or by this PC's name
+    [InlineData("http://capture-pc.home.example:8081", "capture-pc.home.example:8081", true)]
+    [InlineData("http://evil.example:8081", "evil.example:8081", false)]        // a site whose name was pointed at this PC
+    [InlineData("http://loopback:8081", "loopback:8081", false)]                // another machine could answer to that name
+    [InlineData("http://localhost:5174", "localhost:8081", false)]              // another page on this PC
+    [InlineData("https://localhost:8081", "localhost:8081", false)]             // not what this capture client serves
+    [InlineData("http://localhost:8081", null, false)]
+    [InlineData("null", "localhost:8081", false)]                               // a sandboxed page
+    [InlineData("file:///C:/viewer/index.html", "localhost:8081", false)]
+    public void Only_the_page_this_capture_client_serves_may_connect_unless_allowed(string? origin, string? host, bool allowed)
     {
-        Assert.Equal(allowed, StreamServer.IsOriginAllowed(origin, []));
+        Assert.Equal(allowed, StreamServer.IsOriginAllowed(origin, host, [], ThisPc));
     }
 
     [Fact]
     public void Other_origins_can_be_allowed_one_by_one_or_all_at_once()
     {
-        Assert.True(StreamServer.IsOriginAllowed("http://192.168.1.20:5174", ["http://192.168.1.20:5174"]));
-        Assert.True(StreamServer.IsOriginAllowed("HTTP://192.168.1.20:5174", ["http://192.168.1.20:5174"]));
-        Assert.False(StreamServer.IsOriginAllowed("http://192.168.1.21:5174", ["http://192.168.1.20:5174"]));
-        Assert.True(StreamServer.IsOriginAllowed("https://anywhere.example", ["*"]));
+        Assert.True(StreamServer.IsOriginAllowed("http://192.168.1.20:8000", "192.168.1.20:8081", ["http://192.168.1.20:8000"], ThisPc));
+        Assert.True(StreamServer.IsOriginAllowed("HTTP://192.168.1.20:8000", "192.168.1.20:8081", ["http://192.168.1.20:8000"], ThisPc));
+        Assert.False(StreamServer.IsOriginAllowed("http://192.168.1.21:8000", "192.168.1.20:8081", ["http://192.168.1.20:8000"], ThisPc));
+        Assert.True(StreamServer.IsOriginAllowed("https://anywhere.example", "localhost:8081", ["*"], ThisPc));
+        Assert.True(StreamServer.IsOriginAllowed("http://evil.example:8081", "evil.example:8081", ["http://evil.example:8081"], ThisPc));
+    }
+
+    [Fact]
+    public void This_pc_is_known_by_its_computer_name()
+    {
+        Assert.Contains(Environment.MachineName, StreamServer.ThisPcNames);
+    }
+
+    [Theory]
+    [InlineData("/", "text/html")]
+    [InlineData("/index.html", "text/html")]
+    [InlineData("/viewer.js", "text/javascript")]
+    [InlineData("/protocol.js", "text/javascript")]
+    [InlineData("/viewer.css", "text/css")]
+    public void The_viewer_page_is_built_in(string path, string contentType)
+    {
+        var file = ViewerPage.Find(path);
+        Assert.NotNull(file);
+        Assert.StartsWith(contentType, file.Value.ContentType);
+        Assert.NotEmpty(file.Value.Content);
+    }
+
+    [Fact]
+    public void Every_file_of_the_page_is_built_in_and_nothing_else_is_served()
+    {
+        // Each module the page loads has to be there, or the page breaks only in the browser.
+        string[] onDisk = [.. Directory.GetFiles(Path.Combine(SourceFolder(), "src", "Capture", "wwwroot")).Select(Path.GetFileName).Order()!];
+        Assert.Equal(onDisk, ViewerPage.Names.Order());
+
+        Assert.Null(ViewerPage.Find("/capture.json"));
+        Assert.Null(ViewerPage.Find("/../capture.dll"));
+        Assert.Null(ViewerPage.Find("/missing.js"));
+    }
+
+    private static string SourceFolder()
+    {
+        for (DirectoryInfo? folder = new(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
+        {
+            if (File.Exists(Path.Combine(folder.FullName, "Capture.sln")))
+            {
+                return folder.FullName;
+            }
+        }
+
+        throw new InvalidOperationException("The source folder (with Capture.sln) was not found above the test's folder.");
     }
 
     [Fact]
@@ -64,12 +117,12 @@ public sealed class StreamServerTests
     [Fact]
     public void Listening_on_every_address_names_each_one_viewers_can_use()
     {
-        Assert.Equal(new (string, string?)[] { ("ws://127.0.0.1:8081/", null) }, StreamServer.ViewerAddresses(IPAddress.Loopback, 8081));
-        Assert.Equal(new (string, string?)[] { ("ws://192.168.1.20:8081/", null) }, StreamServer.ViewerAddresses(IPAddress.Parse("192.168.1.20"), 8081));
+        Assert.Equal(new (string, string?)[] { ("http://127.0.0.1:8081/", null) }, StreamServer.ViewerAddresses(IPAddress.Loopback, 8081));
+        Assert.Equal(new (string, string?)[] { ("http://192.168.1.20:8081/", null) }, StreamServer.ViewerAddresses(IPAddress.Parse("192.168.1.20"), 8081));
 
         IReadOnlyList<(string Url, string? Adapter)> all = StreamServer.ViewerAddresses(IPAddress.Any, 8081);
-        Assert.Equal(("ws://127.0.0.1:8081/", "this PC"), all[0]);
-        Assert.All(all.Skip(1), address => Assert.Matches(@"^ws://\d+\.\d+\.\d+\.\d+:8081/$", address.Url));
+        Assert.Equal(("http://127.0.0.1:8081/", "this PC"), all[0]);
+        Assert.All(all.Skip(1), address => Assert.Matches(@"^http://\d+\.\d+\.\d+\.\d+:8081/$", address.Url));
         Assert.All(all.Skip(1), address => Assert.False(string.IsNullOrEmpty(address.Adapter)));
     }
 

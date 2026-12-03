@@ -17,8 +17,8 @@ import {
 } from './protocol.js';
 import { Zoom } from './zoom.js';
 
-const DEFAULT_URL = 'ws://localhost:8081/';
-const URL_STORAGE_KEY = 'capture-viewer.url';
+/** Where to connect when the page was not served by a capture client (opened as a file). */
+const FALLBACK_URL = 'ws://localhost:8081/';
 const STATS_INTERVAL_MS = 1000;
 const MAX_LOG_LINES = 300;
 
@@ -121,8 +121,8 @@ let lastRequestId = 0;
 // ---------------------------------------------------------------------------------------------
 
 /**
- * The main window shows the streams the person ticks (less those popped out), plays the sound,
- * holds the controls and remembers the address.
+ * The main window shows the streams the person ticks (less those popped out), plays the sound and
+ * holds the controls.
  */
 function mainRole() {
   return {
@@ -148,20 +148,6 @@ function mainRole() {
       button.addEventListener('click', () => popOut(id));
     },
     titleFor: () => null, // the page's own
-    rememberAddress(url) {
-      try {
-        localStorage.setItem(URL_STORAGE_KEY, url);
-      } catch {
-        // Storage can be unavailable (private window, file:// page); the address just is not remembered.
-      }
-    },
-    savedAddress() {
-      try {
-        return localStorage.getItem(URL_STORAGE_KEY);
-      } catch {
-        return null;
-      }
-    },
   };
 }
 
@@ -183,8 +169,6 @@ function popoutRole(id) {
       button.addEventListener('click', () => window.close());
     },
     titleFor: (state) => `${state?.sources.find((source) => source.id === id)?.name ?? id} – Capture Viewer`,
-    rememberAddress() {}, // the main window's address is the one to remember
-    savedAddress: () => null,
   };
 }
 
@@ -997,11 +981,6 @@ function applyState(s, state) {
   const previous = s.state;
   s.state = state;
   s.lastStateAt = performance.now();
-  if (!previous) {
-    // Remembered only once the capture client has let this page in: a mistyped address, or one
-    // with the wrong token, is not offered again next time.
-    role.rememberAddress(s.url);
-  }
   link.reached = true;
   link.attempts = 0;
 
@@ -2114,9 +2093,25 @@ document.title = role.titleFor(null) ?? document.title;
 buildStatPanels();
 render();
 
-// ?url=ws://host:port/ presets the address; ?autoconnect connects on load.
-el.url.value = parameters.get('url') || role.savedAddress() || DEFAULT_URL;
+/**
+ * The capture client that served this page, at the same address (ws:// for http://), with the
+ * token from the page's own address (http://host:8081/?token=...); null for a page opened as a file.
+ */
+function ownAddress() {
+  if (location.protocol !== 'http:' && location.protocol !== 'https:') {
+    return null;
+  }
+  const address = new URL(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/`);
+  if (parameters.get('token')) {
+    address.searchParams.set('token', parameters.get('token'));
+  }
+  return address.href;
+}
 
-if (parameters.has('autoconnect')) {
+// The page connects to the capture client that served it, straight away. ?url=ws://host:port/
+// names another one instead; ?autoconnect connects on load to that too.
+el.url.value = parameters.get('url') || ownAddress() || FALLBACK_URL;
+
+if (ownAddress() || parameters.has('autoconnect')) {
   connect();
 }

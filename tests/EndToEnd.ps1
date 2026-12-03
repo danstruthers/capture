@@ -3,7 +3,7 @@
     End-to-end smoke test of the capture client and the viewer page.
 
 .DESCRIPTION
-    Starts capture.exe and the viewer host, opens the viewer page in headless Microsoft Edge and
+    Starts capture.exe, opens the viewer page it serves in headless Microsoft Edge and
     drives it through its controls over the DevTools protocol: watching every screen over H.264,
     choosing which screens to watch, zooming, popping a screen out into its own window, starting,
     pausing, resuming and stopping a recording, changing the frame rate, switching to JPEG pictures
@@ -25,11 +25,10 @@
 param(
     [string]$Configuration = 'Debug',
     [int]$CapturePort = 8091,
-    [int]$ViewerPort = 5184,
     [int]$DebugPort = 9343,
 
     # The address the capture client listens on (--bind). Another of this PC's IPv4 addresses checks that
-    # the WebRTC media go through that adapter; the page still comes from localhost.
+    # the WebRTC media go through that adapter, and that the page served at that address may connect.
     [string]$Bind = '127.0.0.1',
 
     # Keep the recordings and logs (in a folder under the temp directory) instead of deleting them.
@@ -46,11 +45,10 @@ function Get-OutputFolder([string]$project) {
 }
 
 $captureExe = Join-Path (Get-OutputFolder 'src\Capture\Capture.csproj') 'capture.exe'
-$viewerExe = Join-Path (Get-OutputFolder 'src\Capture.Viewer\Capture.Viewer.csproj') 'Capture.Viewer.exe'
 $edgeExe = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") |
     Where-Object { Test-Path $_ } | Select-Object -First 1
 
-foreach ($needed in @($captureExe, $viewerExe)) {
+foreach ($needed in @($captureExe)) {
     if (-not (Test-Path $needed)) { throw "$needed is missing. Build the solution first (dotnet build -c $Configuration)." }
 }
 if (-not $edgeExe) { throw 'Microsoft Edge was not found.' }
@@ -172,10 +170,11 @@ function Write-Skipped([string]$what) { Write-Host "  (skipped: $what)" }
 
 function Assert-That([string]$what, [bool]$condition, [string]$detail = '') { Write-Result $condition $what $detail }
 
-# Connects to the capture client as a plain WebSocket client (no browser, so no Origin) and returns
-# the first message it sends, and whether it closed the connection straight after.
-function Get-Greeting([string]$url) {
+# Connects to the capture client as a plain WebSocket client (no Origin, unless one is given) and
+# returns the first message it sends, and whether it closed the connection straight after.
+function Get-Greeting([string]$url, [string]$origin) {
     $socket = [System.Net.WebSockets.ClientWebSocket]::new()
+    if ($origin) { $socket.Options.SetRequestHeader('Origin', $origin) } # as a browser page from there would
     try {
         $timeout = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(10))
         $socket.ConnectAsync([Uri]$url, $timeout.Token).GetAwaiter().GetResult()
@@ -232,7 +231,7 @@ try {
     # Viewers have to give this: a check below also makes sure that one without it is turned away.
     $token = "end-to-end-$([guid]::NewGuid().ToString('N'))"
 
-    Write-Host "Starting the capture client, the viewer host and Edge (output in $work)"
+    Write-Host "Starting the capture client and Edge (output in $work)"
     # The duration is a safety net: capture.exe ends by itself if this script dies without stopping it.
     function Start-Capture([string]$log) {
         Start-Process -FilePath $captureExe -WorkingDirectory $work -PassThru -WindowStyle Hidden `
@@ -240,21 +239,20 @@ try {
             -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     }
     $capture = Start-Capture $captureLog
-    $viewer = Start-Process -FilePath $viewerExe -WorkingDirectory (Join-Path $root 'src\Capture.Viewer') -PassThru -WindowStyle Hidden `
-        -ArgumentList @('--urls', "http://localhost:$ViewerPort") -RedirectStandardOutput (Join-Path $work 'viewer.log')
-    $processes += $capture, $viewer
+    $processes += $capture
     Wait-Port $CapturePort $capture -address $Bind
-    Wait-Port $ViewerPort $viewer
 
+    # The capture client serves the page itself, at the address of its WebSocket.
     $captureHost = if ($Bind -eq '127.0.0.1') { 'localhost' } else { $Bind }
     $captureUrl = "ws://${captureHost}:$CapturePort/"
-    $pageUrl = "http://localhost:$ViewerPort/?autoconnect&url=$([Uri]::EscapeDataString("$($captureUrl)?token=$token"))"
+    $pageRoot = "http://${captureHost}:$CapturePort/"
+    $pageUrl = "$($pageRoot)?token=$token"
     $edge = Start-Process -FilePath $edgeExe -PassThru -ArgumentList @(
         '--headless=new', "--remote-debugging-port=$DebugPort", "--user-data-dir=`"$(Join-Path $work 'edge-profile')`"",
         '--autoplay-policy=no-user-gesture-required', '--no-first-run', '--window-size=1500,1000', $pageUrl)
     $processes += $edge
     Wait-Port $DebugPort $null
-    if (-not (Connect-Page 'main' "http://localhost:$ViewerPort/?autoconnect*")) { throw 'The viewer page did not open in Edge.' }
+    if (-not (Connect-Page 'main' "$($pageRoot)?token=*")) { throw 'The viewer page did not open in Edge.' }
 
     $stats = 'captureViewer.stats'
     $state = 'captureViewer.state'
@@ -287,18 +285,22 @@ try {
     }
     Assert-That 'a client with the token is let in' ((Get-Greeting "$($captureUrl)?token=$token").Message.type -eq 'state')
 
-    $headers = (Invoke-WebRequest "http://localhost:$ViewerPort/" -UseBasicParsing).Headers
+    $headers = (Invoke-WebRequest $pageRoot -UseBasicParsing).Headers
     Assert-That 'the viewer page may not be put in another site''s frame' ("$($headers['Content-Security-Policy'])" -eq "frame-ancestors 'none'" -and "$($headers['X-Frame-Options'])" -eq 'DENY') "CSP: $($headers['Content-Security-Policy']), X-Frame-Options: $($headers['X-Frame-Options'])"
+    $missing = Invoke-WebRequest "$($pageRoot)capture.json" -UseBasicParsing -SkipHttpErrorCheck
+    Assert-That 'and nothing but the page is served' ($missing.StatusCode -eq 404) "capture.json: $($missing.StatusCode)"
+
+    # A page from elsewhere on this PC (Edge's blank page here) may not connect.
+    $greeting = Get-Greeting $captureUrl -origin "http://localhost:$DebugPort"
+    Assert-That 'a page from another origin is turned away' ($null -eq $greeting.Message -and $greeting.Error) "got $($greeting.Message | ConvertTo-Json -Compress)"
 
     # The viewer page, in a tab of its own, with the wrong token.
-    $refusedUrl = "http://localhost:$ViewerPort/?refused&autoconnect&url=$([Uri]::EscapeDataString("$($captureUrl)?token=not-the-token"))"
+    $refusedUrl = "$($pageRoot)?refused&token=not-the-token"
     $tab = Invoke-RestMethod -Method Put "http://127.0.0.1:$DebugPort/json/new?$([Uri]::EscapeDataString($refusedUrl))"
-    if (Connect-Page 'refused' "http://localhost:$ViewerPort/?refused*") {
+    if (Connect-Page 'refused' "$($pageRoot)?refused*") {
         Assert-Eventually 'the viewer page says why it was turned away' "document.getElementById('status').textContent.includes('refused the connection') && document.getElementById('status').textContent.includes('token')"
         Start-Sleep -Seconds 3
         Assert-That 'and does not keep trying' ((Get-Js "document.getElementById('connect').textContent") -eq 'Connect') "the button says $(Get-Js "document.getElementById('connect').textContent")"
-        $remembered = Get-Js "localStorage.getItem('capture-viewer.url')"
-        Assert-That 'nor remember the address that was refused' ("$remembered" -notmatch 'not-the-token') "remembered: $remembered"
     }
     else {
         Assert-That 'the viewer page opens in a tab of its own' $false

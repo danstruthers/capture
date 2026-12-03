@@ -27,7 +27,7 @@ internal enum VideoMode
 /// The messages between the capture client and its viewers: their JSON, the binary framing of
 /// media on the WebSocket, and the checks on what viewers send. This file is the one definition
 /// on this side; the README's "WebSocket protocol" section describes it for people, and
-/// src/Capture.Viewer/wwwroot/viewer.js is the other side.
+/// src/Capture/wwwroot/viewer.js is the other side.
 /// <para>
 /// From the capture client: "state" (<see cref="StateMessage"/>, on connect, on every change and
 /// once a second), "error" (<see cref="ErrorMessage"/>), "offer" (<see cref="OfferMessage"/>),

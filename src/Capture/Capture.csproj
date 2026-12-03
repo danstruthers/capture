@@ -18,6 +18,11 @@
     <None Update="capture.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The viewer page, served by the capture client itself (ViewerPage.cs): built in, so that it always matches. -->
+    <EmbeddedResource Include="wwwroot\*" LogicalName="wwwroot/%(Filename)%(Extension)" />
+  </ItemGroup>
+
   <PropertyGroup>
     <!--
       dotnet publish: framework-dependent (it needs the .NET 10 runtime), as plain files. Trimming,

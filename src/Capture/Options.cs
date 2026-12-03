@@ -26,8 +26,9 @@ internal sealed class Options
         capture - records the screens, and a camera, to MP4 and streams them to viewers.
 
         Video is H.264. Audio is mixed from the chosen devices as 16-bit PCM at 8 kHz mono (AAC in
-        the MP4 files, G.711 over WebRTC). Viewers connect over a WebSocket, watch over WebRTC (or
-        as JPEG pictures), and can control the capture.
+        the MP4 files, G.711 over WebRTC). Viewers open the page it serves (http://localhost:8081/),
+        which connects over a WebSocket, watches over WebRTC (or as JPEG pictures), and can control
+        the capture.
 
         Usage: capture [options]
 
@@ -103,13 +104,13 @@ internal sealed class Options
         ]),
         ("Streaming and remote control",
         [
-            Value("--port", "<n>", "WebSocket port (default: 8081)",
+            Value("--port", "<n>", "Port of the viewer page (http://host:port/) and of the WebSocket it connects to (default: 8081)",
                 (o, name, value) => o.Port = ParseInt(name, value, 1, 65535)),
-            Value("--bind", "<address>", "Listen address (default: 127.0.0.1, also called localhost; use 0.0.0.0 to accept viewers from other PCs, which also need a viewer page they may use and the firewall to let them in: see the README)",
+            Value("--bind", "<address>", "Listen address (default: 127.0.0.1, also called localhost; use 0.0.0.0 to accept viewers from other PCs, which also need the firewall to let them in: see the README)",
                 (o, name, value) => o.Bind = ParseAddress(name, value)),
-            Value("--token", "<secret>", $"Viewers must put this in the address they connect to: ws://host:port/?token=<secret>. {MinTokenLength}-{MaxTokenLength} letters, digits and - . _ ~. With a --bind other than localhost one is made up at each start unless given here.",
+            Value("--token", "<secret>", $"Viewers must put this in the address they open: http://host:port/?token=<secret>. {MinTokenLength}-{MaxTokenLength} letters, digits and - . _ ~. With a --bind other than localhost one is made up at each start unless given here.",
                 (o, name, value) => o.Token = ParseToken(name, value)),
-            List("--allow-origin", "<url>", "Extra web origin allowed to connect, e.g. http://192.168.1.20:5174 (repeatable; * allows any). Pages served from localhost are always allowed.",
+            List("--allow-origin", "<url>", "Another web origin whose pages may connect, e.g. http://192.168.1.20:8000 for a copy of the viewer page served elsewhere (repeatable; * allows any). The page this program serves is always allowed.",
                 (o, name, value) => o.AllowedOrigins.Add(ParseText(name, value).TrimEnd('/')), o => o.AllowedOrigins.Clear()),
             Value("--stun", "<url>", "STUN server, e.g. stun:stun.l.google.com:19302",
                 (o, name, value) => o.Stun = ParseText(name, value)),

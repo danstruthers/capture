@@ -196,11 +196,11 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             string query = _viewerToken is null ? string.Empty : $"?token={_viewerToken}";
             if (addresses.Count == 1)
             {
-                Log.Info($"Listening on {addresses[0].Url}{query} - open the viewer page to {control}. {streaming}");
+                Log.Info($"Open {addresses[0].Url}{query} in a browser to {control}. {streaming}");
             }
             else
             {
-                Log.Info($"Listening on port {_options.Port} of every address - open the viewer page to {control}. {streaming} Viewers can use:");
+                Log.Info($"Listening on port {_options.Port} of every address. Open one of these in a browser to {control}. {streaming}");
                 foreach ((string url, string? adapter) in addresses)
                 {
                     Log.Info($"  {url}{query} ({adapter})");
@@ -209,7 +209,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
             if (_viewerToken is not null && _options.Token is null)
             {
-                Log.Info("Viewers have to connect with the token as part of the address. It is a new one at each start; to keep one, set \"token\" in capture.json (or --token).");
+                Log.Info("The token in the address is what lets a viewer in. It is a new one at each start; to keep one, set \"token\" in capture.json (or --token).");
             }
 
             if (!System.Net.IPAddress.IsLoopback(_options.Bind))

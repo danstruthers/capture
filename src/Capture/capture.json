@@ -44,12 +44,12 @@
   // Also write the log to this file (added to its end, with dates and full error details).
   // "logFile": "%LOCALAPPDATA%\\capture\\capture.log",
 
-  // Where viewers connect. Use "0.0.0.0" to accept viewers from other PCs; the README's
-  // "Watching from another PC" has the rest (the viewer page's origin, the firewall).
+  // Where viewers open the page (http://localhost:8081/). Use "0.0.0.0" to accept viewers from
+  // other PCs; the README's "Watching from another PC" has the rest (the token, the firewall).
   // "bind": "127.0.0.1",
   // "port": 8081,
 
-  // A secret viewers have to give, in the address they connect to: ws://host:8081/?token=...
+  // A secret viewers have to give, in the address they open: http://host:8081/?token=...
   // 8-128 letters, digits and - . _ ~. Listening beyond this PC always takes one; without this
   // line a new one is made up at each start.
   // "token": "choose-a-long-secret"

@@ -68,7 +68,7 @@ internal sealed class StreamServer : IDisposable
 
     private readonly ConcurrentDictionary<ViewerConnection, byte> _connections = new();
     private readonly object _stateLock = new();
-    private WebSocketServer? _server;
+    private HttpServer? _server;
     private StreamingState _state;
     private VideoMode _mode;
     private volatile StreamSource[] _sources = [];
@@ -133,15 +133,31 @@ internal sealed class StreamServer : IDisposable
     public void Start()
     {
         SipSorceryLogging.Install();
-        _server = new WebSocketServer(Settings.BindAddress, Settings.Port);
+
+        // One port for both: the viewer page over HTTP, and the WebSocket it connects back to.
+        _server = new HttpServer(Settings.BindAddress, Settings.Port);
 
         // The server otherwise prints its own diagnostics (port probes, malformed requests) straight to the console.
         _server.Log.Output = (data, _) => AppLog.Debug($"[signaling] {data.Message}");
 
+        _server.OnGet += (_, request) =>
+        {
+            try
+            {
+                ViewerPage.Serve(request);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Debug($"Serving {request.Request.Url} failed: {ex.Message}");
+            }
+        };
+
         _server.AddWebSocketService<ViewerSocket>("/", socket =>
         {
             socket.Server = this;
-            socket.OriginValidator = CheckOrigin;
+
+            // Runs during the handshake, when the socket already has the request's headers.
+            socket.OriginValidator = origin => CheckOrigin(origin, socket.Context.Headers["Host"]);
         });
 
         try
@@ -315,32 +331,65 @@ internal sealed class StreamServer : IDisposable
 
     /// <summary>
     /// A WebSocket is not covered by the browser's same-origin policy: any web page can open one to
-    /// localhost. Checking the Origin header keeps arbitrary sites from watching or controlling
+    /// this port. Checking the Origin header keeps arbitrary sites from watching or controlling
     /// the capture. Clients that send no Origin (anything that is not a browser) are not restricted by this.
     /// <para>
-    /// A page of this PC is one from localhost or a loopback address, on any port (the viewer
-    /// page's port can be changed). Not <see cref="Uri.IsLoopback"/>, nor <see cref="Uri.Host"/>:
-    /// <see cref="Uri"/> turns the name "loopback" into "localhost", and another machine on the
-    /// network could answer to that name. So a name is read from the origin as it was sent.
+    /// Allowed: the page this capture client serves itself, and any origin given with
+    /// --allow-origin. The page is recognised by its origin being this server's address as the
+    /// browser reached it (the Host header). That counts only when the browser reached it by an
+    /// IP address, by localhost or by this PC's name: under any other name the page could be a
+    /// web site whose name was pointed at this PC to get past the check (DNS rebinding).
     /// </para>
     /// </summary>
-    internal static bool IsOriginAllowed(string? origin, IReadOnlyList<string> allowedOrigins) =>
+    /// <param name="host">The request's Host header: how the browser reached this server.</param>
+    /// <param name="thisPc">This PC's names; <see cref="ThisPcNames"/> unless a test says otherwise.</param>
+    internal static bool IsOriginAllowed(string? origin, string? host, IReadOnlyList<string> allowedOrigins, IReadOnlySet<string>? thisPc = null) =>
         string.IsNullOrEmpty(origin)
         || allowedOrigins.Contains("*")
         || allowedOrigins.Contains(origin, StringComparer.OrdinalIgnoreCase)
-        || (Uri.TryCreate(origin, UriKind.Absolute, out Uri? uri) && uri.Scheme is "http" or "https" && IsThisPc(origin, uri));
+        || (host is { Length: > 0 }
+            && origin.Equals($"http://{host}", StringComparison.OrdinalIgnoreCase)
+            && IsTrustedHostName(HostName(host), thisPc ?? ThisPcNames));
 
-    private static bool IsThisPc(string origin, Uri uri)
+    /// <summary>This PC's own names: its computer name, and its full DNS name when it has one.</summary>
+    internal static IReadOnlySet<string> ThisPcNames { get; } = FindThisPcNames();
+
+    /// <summary>"192.168.1.20:8081" -> "192.168.1.20"; "[::1]:8081" -> "[::1]"; "localhost" -> "localhost".</summary>
+    private static string HostName(string host)
     {
-        if (uri.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6)
+        if (host.StartsWith('['))
         {
-            return IPAddress.TryParse(uri.IdnHost, out IPAddress? address) && IPAddress.IsLoopback(address);
+            int close = host.IndexOf(']');
+            return close < 0 ? host : host[..(close + 1)];
         }
 
-        // scheme://host[:port][/]
-        string host = origin[(origin.IndexOf("://", StringComparison.Ordinal) + 3)..];
-        int end = host.IndexOfAny([':', '/']);
-        return (end < 0 ? host : host[..end]).Equals("localhost", StringComparison.OrdinalIgnoreCase);
+        int colon = host.IndexOf(':');
+        return colon < 0 ? host : host[..colon];
+    }
+
+    private static bool IsTrustedHostName(string name, IReadOnlySet<string> thisPc) =>
+        IPAddress.TryParse(name.Trim('[', ']'), out _)
+        || name.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+        || thisPc.Contains(name);
+
+    private static HashSet<string> FindThisPcNames()
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Environment.MachineName };
+        try
+        {
+            IPGlobalProperties properties = IPGlobalProperties.GetIPGlobalProperties();
+            names.Add(properties.HostName);
+            if (properties.DomainName is { Length: > 0 } domain)
+            {
+                names.Add($"{properties.HostName}.{domain}");
+            }
+        }
+        catch (NetworkInformationException)
+        {
+            // The computer name is still right.
+        }
+
+        return names;
     }
 
     /// <summary>Whether a client gave the token; compared in constant time, so that timing gives nothing away.</summary>
@@ -361,8 +410,8 @@ internal sealed class StreamServer : IDisposable
         if (Settings.Token is { } expected && !TokenMatches(token, expected))
         {
             return token is null
-                ? "This capture client needs a token. Connect with the address it shows at startup, which ends in ?token=..."
-                : "The token in the address is not this capture client's. Use the address it shows at startup.";
+                ? "This capture client needs a token. Open the address it shows at startup, which ends in ?token=..."
+                : "The token in the address is not this capture client's. Open the address it shows at startup.";
         }
 
         return _connections.Count >= MaxClients
@@ -405,7 +454,8 @@ internal sealed class StreamServer : IDisposable
     internal void NotifyChanged() => Changed?.Invoke();
 
     /// <summary>
-    /// Where viewers can reach a server listening on <paramref name="listen"/>: that address, or for
+    /// Where viewers can open the page of a server listening on <paramref name="listen"/> (its
+    /// WebSocket is at the same address, ws:// in place of http://): that address, or for
     /// every address (0.0.0.0) this PC's own first, then each IPv4 address of each network adapter
     /// that is up, with the adapter's name.
     /// </summary>
@@ -413,10 +463,10 @@ internal sealed class StreamServer : IDisposable
     {
         if (!listen.Equals(IPAddress.Any))
         {
-            return [(WebSocketUrl(listen, port), null)];
+            return [(PageUrl(listen, port), null)];
         }
 
-        var found = new List<(string Url, string? Adapter)> { (WebSocketUrl(IPAddress.Loopback, port), "this PC") };
+        var found = new List<(string Url, string? Adapter)> { (PageUrl(IPAddress.Loopback, port), "this PC") };
         try
         {
             foreach (NetworkInterface adapter in NetworkInterface.GetAllNetworkInterfaces())
@@ -430,7 +480,7 @@ internal sealed class StreamServer : IDisposable
                 {
                     if (address.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(address.Address))
                     {
-                        found.Add((WebSocketUrl(address.Address, port), adapter.Name));
+                        found.Add((PageUrl(address.Address, port), adapter.Name));
                     }
                 }
             }
@@ -443,8 +493,8 @@ internal sealed class StreamServer : IDisposable
         return found;
     }
 
-    private static string WebSocketUrl(IPAddress address, int port) =>
-        address.AddressFamily == AddressFamily.InterNetworkV6 ? $"ws://[{address}]:{port}/" : $"ws://{address}:{port}/";
+    private static string PageUrl(IPAddress address, int port) =>
+        address.AddressFamily == AddressFamily.InterNetworkV6 ? $"http://[{address}]:{port}/" : $"http://{address}:{port}/";
 
     /// <summary>
     /// The address WebRTC media sockets are bound to for a listen address: that address when it
@@ -548,9 +598,9 @@ internal sealed class StreamServer : IDisposable
         }
     }
 
-    private bool CheckOrigin(string? origin)
+    private bool CheckOrigin(string? origin, string? host)
     {
-        bool allowed = IsOriginAllowed(origin, Settings.AllowedOrigins);
+        bool allowed = IsOriginAllowed(origin, host, Settings.AllowedOrigins);
         if (!allowed)
         {
             AppLog.Warn($"Rejected a client from origin {origin}. Pass --allow-origin {origin} to allow it.");

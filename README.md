@@ -1,7 +1,7 @@
 # Capture
 
 A Windows console application that captures the screens, a camera and audio, records them to MP4
-and streams them to viewers, plus a single-page web viewer for testing and remote control.
+and streams them to viewers. It serves its own web page for watching and remote control.
 
 - **Screens**: each screen as its own stream, or the whole desktop (every screen, arranged as on
   the desktop) as one stream.
@@ -35,16 +35,11 @@ declares the Windows SDK for C#.
 ## Quick start
 
 ```powershell
-dotnet build
-
-# Terminal 1: the capture client (records every screen and waits for viewers)
-dotnet run --project src/Capture
-
-# Terminal 2: the viewer page
-dotnet run --project src/Capture.Viewer
+dotnet run --project src/Capture   # records every screen and waits for viewers
 ```
 
-Open <http://localhost:5174> and press **Connect**. Stop the capture client with Ctrl+C; that
+Open <http://localhost:8081> in a browser to watch: the page connects by itself. Stop the
+capture client with Ctrl+C; that
 finalizes the MP4 files, which are in `Videos\Capture` unless you set `--output-dir`. The
 capture client says at startup how much an hour of recording takes, and warns when the folder has
 less room than that. `--no-record` starts it just for watching.
@@ -95,7 +90,7 @@ the program's own defaults apply until you change one.
   "stream": true,                // start streaming at launch
   "bind": "127.0.0.1",
   "port": 8081,
-  "token": "choose-a-long-secret" // viewers connect with ws://host:8081/?token=…; see Security
+  "token": "choose-a-long-secret" // viewers open http://host:8081/?token=…; see Security
 }
 ```
 
@@ -138,10 +133,12 @@ capture --stop                            # from another console or a script: st
 
 ## The viewer
 
-`src/Capture.Viewer` is a small host that serves one static page (`wwwroot`: HTML, CSS and a few
-JavaScript modules, no build step or dependencies). The page talks to the capture client directly.
-`viewer.js` is the page; `protocol.js` has the messages, `zoom.js`, `pcm-player.js` and
-`format.js` the parts that stand on their own.
+The capture client serves the viewer page on its own port: <http://localhost:8081/> (with the
+token, if it has one: `http://localhost:8081/?token=…`). The page connects back to the capture
+client that served it as soon as it opens. It is one static page in `src/Capture/wwwroot`: HTML,
+CSS and a few JavaScript modules, with no build step or dependencies, built into `capture.exe` so
+that the page always matches the program. `viewer.js` is the page; `protocol.js` has the
+messages, `zoom.js`, `pcm-player.js` and `format.js` the parts that stand on their own.
 
 - **Screens**: one tile per stream, side by side in a grid in the order the screens run from left
   to right on the desktop, the camera's last. Each tile shows its size, frame rate and bit rate.
@@ -169,7 +166,9 @@ JavaScript modules, no build step or dependencies). The page talks to the captur
   until you press Disconnect. A connection that has sent nothing for 10 seconds counts as lost.
   Pop-out windows stay open and reconnect on their own. If the video stream itself fails, the
   page says so on the status line and over the screens, and asks for a new one the same way.
-- `?url=ws://host:8081/` presets the address and `?autoconnect` connects on load.
+- `?url=ws://host:8081/` connects to another capture client instead, which has to allow this
+  page's origin (`--allow-origin`). The page can also be opened as a file; it then connects
+  only when asked, to `ws://localhost:8081/` unless `?url=` says otherwise.
 - In the browser console, `captureViewer.stats` and `captureViewer.state` hold the latest numbers.
 
 ## Watching from another PC
@@ -177,34 +176,27 @@ JavaScript modules, no build step or dependencies). The page talks to the captur
 The capture client listens only on this PC (`127.0.0.1`) unless told otherwise. To watch from
 another PC, start it with `--bind 0.0.0.0` (or one of this PC's addresses). At startup it then
 lists the addresses viewers can use, one per network adapter, each with a token:
-`ws://192.168.1.20:8081/?token=Xq3…`. A viewer has to connect with the whole address, token
-included; without it, or with the wrong one, it is turned away. The token is made up afresh at
-each start unless you choose one: `--token <secret>`, or better `"token"` in `capture.json`, which
-other users of the PC cannot see the way they might see a command line. Use 8-128 letters, digits
-and `- . _ ~`.
+`http://192.168.1.20:8081/?token=Xq3…`. On the watching PC, open that address in a browser:
+nothing needs installing there. The token is what lets a viewer in; without it, or with the
+wrong one, the page says it was turned away. It is made up afresh at each start unless you choose
+one: `--token <secret>`, or better `"token"` in `capture.json`, which other users of the PC cannot
+see the way they might see a command line. Use 8-128 letters, digits and `- . _ ~`. With a token
+of your own, a bookmark of the address keeps working.
 
-Then either:
+Open the page by this PC's address (`192.168.1.20`) or its computer name. Under any other name
+(one your router's DNS gives it, say) the capture client cannot tell the page from a web site
+whose name was pointed at this PC, and turns it away; allow such a name with
+`--allow-origin http://<that name>:8081`.
 
-- **Run the viewer page on the watching PC** (the simplest). Run `Capture.Viewer` there (from a
-  checkout, or a published copy: see Publishing), open <http://localhost:5174> and connect to the
-  address with the token. A page served from localhost is always allowed to connect, so nothing
-  else needs setting. The page remembers the address, token included, for the next time.
-- **Serve the page from the capture PC.** Run `Capture.Viewer --urls http://0.0.0.0:5174` there,
-  and start the capture client with `--allow-origin http://<capture PC>:5174` as well, so that it
-  accepts that page. On the watching PC open `http://<capture PC>:5174` and connect to the address
-  with the token.
-
-`<capture PC>` is the name or address the watching PC reaches it by, such as `192.168.1.20`.
-
-**Firewall.** Windows asks the first time `capture.exe` (and `Capture.Viewer.exe`, when it serves
-other PCs) listens on the network: allow it on private networks. If that question was dismissed,
+**Firewall.** Windows asks the first time `capture.exe` listens on the network: allow it on
+private networks. If that question was dismissed,
 the program is blocked; an administrator can allow it again:
 
 ```powershell
 New-NetFirewallRule -DisplayName "capture" -Direction Inbound -Action Allow -Profile Private -Program "C:\path\to\capture.exe"
 ```
 
-Allow the program rather than a port: the WebSocket uses TCP port 8081, but the WebRTC media use
+Allow the program rather than a port: the page and the WebSocket use TCP port 8081, but the WebRTC media use
 UDP ports chosen for each session. The media go through every network adapter (or only the one
 `--bind` names), and the capture client offers the viewer all of this PC's addresses to choose from.
 
@@ -425,10 +417,14 @@ unknown fields and message types in JSON.
 - The server listens on `127.0.0.1` unless `--bind` says otherwise. The WebRTC media sockets
   listen on UDP on every network adapter whatever `--bind` says, unless it names one adapter's
   address; they carry only the media of a session the WebSocket set up.
-- Browsers may only connect from pages served from localhost, plus any origin given with
-  `--allow-origin`. (A WebSocket is not protected by the browser's same-origin policy, so without
-  this check any web page could read the screens.) Programs that are not browsers are not
-  restricted by this.
+- Browsers may only connect from the page the capture client serves itself, plus any origin
+  given with `--allow-origin`. (A WebSocket is not protected by the browser's same-origin policy,
+  so without this check any web page could read the screens.) The page counts as its own only
+  when the browser reached it by an IP address, `localhost` or this PC's name: a web site whose
+  name was pointed at this PC (DNS rebinding) is turned away. Programs that are not browsers are
+  not restricted by this.
+- The page cannot be shown in another site's frame (`frame-ancestors 'none'`), and nothing but
+  the page's own files is served.
 - With a token (`--token`, or `"token"` in `capture.json`), a client has to give it in the
   address it connects to (`?token=…`); one without it, or with the wrong one, is told why and
   disconnected. Listening beyond this PC (a `--bind` other than localhost) always takes a token:
@@ -503,9 +499,9 @@ src/Capture/            the capture client: options, the capture session that wi
                         cameras, conversion, H.264 encoders and JPEG, the video pipeline
   Audio/                audio devices and selection, recording-device and loopback sources, timeline, mixer, resampler
   Output/               MP4 recorder; stream server, one connection per viewer, WebRTC sessions, RTP
-                        packetization; the viewer protocol and the audio device list viewers see
+                        packetization; the viewer protocol and the audio device list viewers see; serving the page
   Interop/              Helpers over TerraFX's declarations: COM, Media Foundation, Direct3D, Core Audio, Win32
-src/Capture.Viewer/     static host and the viewer page (wwwroot)
+  wwwroot/              the viewer page, built into capture.exe
 tests/Capture.Tests/    unit and round-trip tests
 tests/EndToEnd.ps1      end-to-end smoke test
 .github/                the build workflow and Dependabot settings
@@ -566,15 +562,13 @@ on changes.
 
 ```powershell
 dotnet publish src/Capture -c Release -o publish/capture
-dotnet publish src/Capture.Viewer -c Release -o publish/viewer
 ```
 
-Each folder can be copied to another PC that has the .NET 10 runtime (the viewer needs the
-ASP.NET Core runtime). The capture client is published framework-dependent, not as a single file
-and not trimmed (trimming needs a self-contained publish). The folder includes
-TerraFX.Interop.Windows.dll, about 29 MB, which declares the whole Windows SDK. The viewer host
-serves the page from the `wwwroot` folder next to it, or from `wwwroot` in the current folder when
-there is one. `capture --version` and the state's `version` say which commit a copy was built from.
+The folder can be copied to another PC that has the .NET 10 runtime; the viewer page is built
+into `capture.exe`. It is published framework-dependent, not as a single file and not trimmed
+(trimming needs a self-contained publish). The folder includes TerraFX.Interop.Windows.dll, about
+29 MB, which declares the whole Windows SDK. `capture --version` and the state's `version` say
+which commit a copy was built from.
 
 A release sets `<Version>` in `Directory.Build.props` and is tagged `v<Version>` (`v1.0.0`).
 
