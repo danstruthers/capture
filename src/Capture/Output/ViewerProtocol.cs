@@ -257,6 +257,12 @@ internal static class ErrorCodes
 
     /// <summary>A message from the viewer that this capture client does not understand.</summary>
     public const string Invalid = "invalid";
+
+    /// <summary>
+    /// The connection is not accepted (no token or the wrong one, too many clients); the capture
+    /// client closes it straight after. Trying again with the same address will not help.
+    /// </summary>
+    public const string Refused = "refused";
 }
 
 /// <summary>A WebRTC offer (H.264 mode).</summary>

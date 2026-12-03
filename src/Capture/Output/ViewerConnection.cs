@@ -26,6 +26,15 @@ internal sealed class ViewerConnection
     /// <summary>One second of PCM audio messages (JPEG mode) may wait for a slow viewer; older ones are dropped.</summary>
     private const int MaxQueuedAudioMessages = 50;
 
+    /// <summary>
+    /// Text messages (replies, WebRTC signaling) waiting for a viewer. A viewer that lets this many
+    /// pile up has stopped reading, and is disconnected rather than left to fill the memory.
+    /// </summary>
+    internal const int MaxQueuedTextMessages = 256;
+
+    /// <summary>How much of a viewer's request goes into the log.</summary>
+    private const int MaxLoggedRequestLength = 200;
+
     private readonly StreamServer _server;
     private readonly ViewerSocket _socket;
     private readonly object _peerLock = new();
@@ -42,6 +51,7 @@ internal sealed class ViewerConnection
     private IReadOnlySet<string>? _selection; // null: every stream
     private volatile bool _wantsAudio = true;
     private volatile bool _closed;
+    private volatile bool _overflowed; // MaxQueuedTextMessages reached
 
     public ViewerConnection(StreamServer server, ViewerSocket socket)
     {
@@ -81,11 +91,23 @@ internal sealed class ViewerConnection
     /// <summary>Queues a text message; text messages go out in order.</summary>
     public void SendText(string text)
     {
-        if (!_closed)
+        if (_closed)
+        {
+            return;
+        }
+
+        // Closed by the sender thread, not here: SendText is called from inside WebRTC code that
+        // holds locks of its own, which closing the session would need.
+        if (_textMessages.Count >= MaxQueuedTextMessages)
+        {
+            _overflowed = true;
+        }
+        else
         {
             _textMessages.Enqueue(text);
-            _sendPending.Set();
         }
+
+        _sendPending.Set();
     }
 
     /// <summary>Queues the state. Only the newest waiting state goes out: a slow viewer skips states rather than falling behind.</summary>
@@ -482,7 +504,8 @@ internal sealed class ViewerConnection
             }
             else
             {
-                Log.Info($"Remote control from {Name}: {root.GetRawText()}");
+                string text = root.GetRawText();
+                Log.Info($"Remote control from {Name}: {(text.Length > MaxLoggedRequestLength ? $"{text[..MaxLoggedRequestLength]}..." : text)}");
                 _server.Control.Configure(ConfigureRequest.Parse(root));
             }
         }
@@ -510,6 +533,13 @@ internal sealed class ViewerConnection
         {
             _sendPending.Wait();
             _sendPending.Reset();
+
+            if (_overflowed)
+            {
+                Log.Warn($"Client {Name} let {MaxQueuedTextMessages} messages pile up without reading them.");
+                Close("it stopped reading");
+                return;
+            }
 
             if (!SendQueued())
             {
@@ -612,6 +642,15 @@ internal sealed class ViewerSocket : WebSocketBehavior
     protected override void OnOpen()
     {
         RemoteEndPoint = Context.UserEndPoint?.ToString() ?? "client";
+        if (Server.Admit(QueryValue("token")) is { } refusal)
+        {
+            // Said before closing, so that the viewer can show why and stop trying.
+            AppLog.Warn($"Refused client {RemoteEndPoint}: {refusal}");
+            SendText(ViewerProtocol.Error(refusal, code: ErrorCodes.Refused));
+            Disconnect();
+            return;
+        }
+
         try
         {
             _connection = Server.Add(this);

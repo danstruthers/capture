@@ -42,6 +42,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private readonly AudioMixer? _audio;
     private readonly Mp4Recorder _recorder;
     private readonly StreamServer? _server;
+    private readonly string? _viewerToken; // what viewers have to give: --token, or one made up
     private readonly object _layoutLock = new();
     private readonly object _deviceListLock = new();
 
@@ -119,7 +120,9 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
             if (options.Server)
             {
-                var settings = new StreamSettings(options.Bind, options.Port, options.AllowedOrigins, options.Stun, options.Profile, options.RemoteControl);
+                // Beyond this PC a token is a must: one is made up if none was set.
+                _viewerToken = options.Token ?? (System.Net.IPAddress.IsLoopback(options.Bind) ? null : StreamServer.NewToken());
+                var settings = new StreamSettings(options.Bind, options.Port, options.AllowedOrigins, options.Stun, options.Profile, options.RemoteControl, _viewerToken);
                 StreamingState initial = options.Stream ? StreamingState.Streaming : StreamingState.Stopped;
                 _server = new StreamServer(settings, this, initial, options.VideoMode, _audio is not null);
                 _server.Changed += OnStateChanged;
@@ -190,17 +193,23 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             string control = _options.RemoteControl ? "watch and control" : "watch";
             string streaming = $"Streaming is {(_options.Stream ? $"on ({Describe(_options.VideoMode)})" : "off until a viewer starts it")}.";
             IReadOnlyList<(string Url, string? Adapter)> addresses = StreamServer.ViewerAddresses(_options.Bind, _options.Port);
+            string query = _viewerToken is null ? string.Empty : $"?token={_viewerToken}";
             if (addresses.Count == 1)
             {
-                Log.Info($"Listening on {addresses[0].Url} - open the viewer page to {control}. {streaming}");
+                Log.Info($"Listening on {addresses[0].Url}{query} - open the viewer page to {control}. {streaming}");
             }
             else
             {
                 Log.Info($"Listening on port {_options.Port} of every address - open the viewer page to {control}. {streaming} Viewers can use:");
                 foreach ((string url, string? adapter) in addresses)
                 {
-                    Log.Info($"  {url} ({adapter})");
+                    Log.Info($"  {url}{query} ({adapter})");
                 }
+            }
+
+            if (_viewerToken is not null && _options.Token is null)
+            {
+                Log.Info("Viewers have to connect with the token as part of the address. It is a new one at each start; to keep one, set \"token\" in capture.json (or --token).");
             }
 
             if (!System.Net.IPAddress.IsLoopback(_options.Bind))
@@ -208,6 +217,11 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                 Log.Info($"Viewers on other PCs need Windows Firewall to let capture.exe in (TCP port {_options.Port}, and UDP for WebRTC); " +
                          "see \"Watching from another PC\" in the README.");
             }
+        }
+
+        foreach (string warning in ExposureWarnings(_options, _viewerToken))
+        {
+            Log.Warn(warning);
         }
 
         _audio?.Start();
@@ -489,6 +503,56 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             : string.Join(" + ", inputs.Select(input => AudioSelection.KindOfDefault(input.Id) is { } kind
                 ? $"the default {AudioDevices.Describe(kind)} ({input.Device?.Name ?? "there is none"})"
                 : input.Device?.Name ?? input.Id));
+    }
+
+    /// <summary>
+    /// Settings that let others see more than a capture client on its own PC normally shows, each
+    /// said once at startup, whether it came from the command line or a capture.json: listening
+    /// beyond this PC, letting any web page connect, and saving to another computer.
+    /// </summary>
+    /// <param name="token">The token viewers need, or null if they need none.</param>
+    internal static IEnumerable<string> ExposureWarnings(Options options, string? token)
+    {
+        string watch = options.RemoteControl ? "watch and control the capture" : "watch the capture";
+        if (options.Server && !System.Net.IPAddress.IsLoopback(options.Bind))
+        {
+            yield return $"Listening beyond this PC ({options.Bind}): anyone on the network who has the token can {watch}.";
+        }
+
+        if (options.Server && options.AllowedOrigins.Contains("*"))
+        {
+            yield return token is null
+                ? $"--allow-origin * lets any web site open in a browser on this PC {watch}. Name the viewer page's origin instead, or set a --token."
+                : "--allow-origin * lets a page from any web site connect; only the token keeps them out.";
+        }
+
+        if (IsNetworkFolder(options.OutputDirectory))
+        {
+            yield return $"Recordings are saved on another computer ({options.OutputDirectory}): whoever can read that folder can watch them.";
+        }
+    }
+
+    /// <summary>A shared folder (\\server\share) or a drive letter mapped to one.</summary>
+    internal static bool IsNetworkFolder(string folder)
+    {
+        if (folder.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (folder.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            return !folder.StartsWith(@"\\?\", StringComparison.Ordinal) && !folder.StartsWith(@"\\.\", StringComparison.Ordinal);
+        }
+
+        try
+        {
+            return Path.GetPathRoot(folder) is { Length: > 0 } root && new DriveInfo(root).DriveType == DriveType.Network;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
     }
 
     private static string Describe(VideoMode mode) => mode == VideoMode.Jpeg ? "JPEG over WebSocket" : "H.264 over WebRTC";

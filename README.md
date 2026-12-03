@@ -94,7 +94,8 @@ the program's own defaults apply until you change one.
   "record": true,                // start recording at launch
   "stream": true,                // start streaming at launch
   "bind": "127.0.0.1",
-  "port": 8081
+  "port": 8081,
+  "token": "choose-a-long-secret" // viewers connect with ws://host:8081/?token=…; see Security
 }
 ```
 
@@ -175,15 +176,23 @@ JavaScript modules, no build step or dependencies). The page talks to the captur
 
 The capture client listens only on this PC (`127.0.0.1`) unless told otherwise. To watch from
 another PC, start it with `--bind 0.0.0.0` (or one of this PC's addresses). At startup it then
-lists the addresses viewers can use, one per network adapter. Then either:
+lists the addresses viewers can use, one per network adapter, each with a token:
+`ws://192.168.1.20:8081/?token=Xq3…`. A viewer has to connect with the whole address, token
+included; without it, or with the wrong one, it is turned away. The token is made up afresh at
+each start unless you choose one: `--token <secret>`, or better `"token"` in `capture.json`, which
+other users of the PC cannot see the way they might see a command line. Use 8-128 letters, digits
+and `- . _ ~`.
+
+Then either:
 
 - **Run the viewer page on the watching PC** (the simplest). Run `Capture.Viewer` there (from a
-  checkout, or a published copy: see Publishing), open <http://localhost:5174> and connect to
-  `ws://<capture PC>:8081/`. A page served from localhost is always allowed to connect, so nothing
-  else needs setting.
+  checkout, or a published copy: see Publishing), open <http://localhost:5174> and connect to the
+  address with the token. A page served from localhost is always allowed to connect, so nothing
+  else needs setting. The page remembers the address, token included, for the next time.
 - **Serve the page from the capture PC.** Run `Capture.Viewer --urls http://0.0.0.0:5174` there,
   and start the capture client with `--allow-origin http://<capture PC>:5174` as well, so that it
-  accepts that page. On the watching PC open `http://<capture PC>:5174/?url=ws://<capture PC>:8081/`.
+  accepts that page. On the watching PC open `http://<capture PC>:5174` and connect to the address
+  with the token.
 
 `<capture PC>` is the name or address the watching PC reaches it by, such as `192.168.1.20`.
 
@@ -199,8 +208,9 @@ Allow the program rather than a port: the WebSocket uses TCP port 8081, but the 
 UDP ports chosen for each session. The media go through every network adapter (or only the one
 `--bind` names), and the capture client offers the viewer all of this PC's addresses to choose from.
 
-Anyone who can reach the port can watch, and control unless `--no-remote-control` is given; see
-Security.
+Anyone who can reach the port and has the token can watch, and control unless
+`--no-remote-control` is given. The connection is not encrypted, so use this on a network you
+trust; see Security.
 
 ## How it works
 
@@ -337,7 +347,8 @@ JPEG pictures are far larger than H.264 frames: a full-size 2560×1440 screen at
 
 ## WebSocket protocol
 
-A client connects to `ws://<host>:8081/`. Text messages are JSON, with camelCase names and
+A client connects to `ws://<host>:8081/`, or `ws://<host>:8081/?token=<token>` when the capture
+client has a token (see Security). Text messages are JSON, with camelCase names and
 values (`"h264"`). The code that defines them is
 [`ViewerProtocol.cs`](src/Capture/Output/ViewerProtocol.cs); this section describes the same.
 
@@ -346,7 +357,7 @@ From the capture client:
 | Message | Meaning |
 |---|---|
 | `{"type":"state", "version":"1.0.0+5f1c2a9", "remoteControl":true, "layout":"separate", "recording":{…}, "streaming":{…}, "video":{…}, "sources":[…], "audio":{…}, "camera":{…}}` | Current state; sent on connect, on every change and once a second. `version` is what `capture --version` prints. |
-| `{"type":"error","message":"…","request":7,"code":null}` | A request was refused, or failed. `message` is written for the person who asked; `request` is the request's `id`, if it had one. An error that answers no request has a `code` instead: `webrtc` (a WebRTC session could not be set up; ask for another with `restart`) or `invalid` (a message this capture client does not understand). |
+| `{"type":"error","message":"…","request":7,"code":null}` | A request was refused, or failed. `message` is written for the person who asked; `request` is the request's `id`, if it had one. An error that answers no request has a `code` instead: `webrtc` (a WebRTC session could not be set up; ask for another with `restart`), `invalid` (a message this capture client does not understand) or `refused` (the connection is not accepted: no token, the wrong one, or too many clients; the capture client closes it next, and trying the same address again will not help). |
 | `{"type":"offer","session":1,"sdp":"…","sources":{"1":"screen1","2":"screen2"}}` | WebRTC offer (H.264 mode), with the stream each video section (by `mid`) carries. Reply with the answer. `session` numbers this client's WebRTC sessions; see below. |
 | `{"candidate":"…","sdpMid":"…","sdpMLineIndex":0,"session":1}` | ICE candidate. |
 | `{"type":"close","session":1,"reason":"streaming stopped","failed":false}` | The capture client ended the session: close it. When `failed`, ask for a new one with `restart`. |
@@ -418,8 +429,20 @@ unknown fields and message types in JSON.
   `--allow-origin`. (A WebSocket is not protected by the browser's same-origin policy, so without
   this check any web page could read the screens.) Programs that are not browsers are not
   restricted by this.
-- There is no authentication and no TLS. Anyone who can reach the port can watch and, unless
-  `--no-remote-control` is given, control the capture. Do not expose it to an untrusted network.
+- With a token (`--token`, or `"token"` in `capture.json`), a client has to give it in the
+  address it connects to (`?token=…`); one without it, or with the wrong one, is told why and
+  disconnected. Listening beyond this PC (a `--bind` other than localhost) always takes a token:
+  if none was set, one is made up at each start and shown with the addresses. On localhost no
+  token is needed unless one is set; setting one keeps out other users of the PC and other
+  programs on it, which can otherwise connect like any client.
+- At most 16 clients are connected at once (a viewer page uses one per window). A client that
+  stops reading while its messages pile up is disconnected.
+- At startup the capture client warns about each setting that lets others see more: listening
+  beyond this PC, `--allow-origin *`, and recordings saved in a shared folder or on a network
+  drive. It also says when `capture.json` was found in the current folder, since whoever can put
+  a file there can change the settings.
+- There is no TLS: the token, the pictures and the sound cross the network unencrypted. Watch
+  from other PCs only on a network you trust.
 
 ## Tests
 

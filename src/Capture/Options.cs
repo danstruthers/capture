@@ -107,6 +107,8 @@ internal sealed class Options
                 (o, name, value) => o.Port = ParseInt(name, value, 1, 65535)),
             Value("--bind", "<address>", "Listen address (default: 127.0.0.1, also called localhost; use 0.0.0.0 to accept viewers from other PCs, which also need a viewer page they may use and the firewall to let them in: see the README)",
                 (o, name, value) => o.Bind = ParseAddress(name, value)),
+            Value("--token", "<secret>", $"Viewers must put this in the address they connect to: ws://host:port/?token=<secret>. {MinTokenLength}-{MaxTokenLength} letters, digits and - . _ ~. With a --bind other than localhost one is made up at each start unless given here.",
+                (o, name, value) => o.Token = ParseToken(name, value)),
             List("--allow-origin", "<url>", "Extra web origin allowed to connect, e.g. http://192.168.1.20:5174 (repeatable; * allows any). Pages served from localhost are always allowed.",
                 (o, name, value) => o.AllowedOrigins.Add(ParseText(name, value).TrimEnd('/')), o => o.AllowedOrigins.Clear()),
             Value("--stun", "<url>", "STUN server, e.g. stun:stun.l.google.com:19302",
@@ -205,6 +207,9 @@ internal sealed class Options
 
     public IPAddress Bind { get; private set; } = IPAddress.Loopback;
 
+    /// <summary>The secret viewers have to give (--token); null if none was set. See <see cref="ViewerToken"/>.</summary>
+    public string? Token { get; private set; }
+
     public List<string> AllowedOrigins { get; } = [];
 
     public string? Stun { get; private set; }
@@ -241,6 +246,13 @@ internal sealed class Options
     public string? ConfigFile { get; private set; }
 
     /// <summary>
+    /// Whether <see cref="ConfigFile"/> was found in the current folder rather than given with
+    /// --config or found next to capture.exe: said at startup, since whoever can put a file
+    /// there can change the settings.
+    /// </summary>
+    public bool ConfigFromCurrentFolder { get; private set; }
+
+    /// <summary>
     /// Reads the configuration file, then the command line on top of it. Throws
     /// <see cref="ArgumentException"/> with a user-facing message on bad input.
     /// </summary>
@@ -250,7 +262,13 @@ internal sealed class Options
         bool help = args.Any(argument => ByName.TryGetValue(argument, out var known)
             && (known.Option.Names.Contains("--help") || known.Option.Names.Contains("--version")));
         string? configFile = help ? null : FindConfigFile(args);
-        var options = new Options { ConfigFile = configFile };
+        var options = new Options
+        {
+            ConfigFile = configFile,
+            ConfigFromCurrentFolder = configFile is not null
+                && !args.Any(argument => argument == "--config" || argument.StartsWith("--config=", StringComparison.Ordinal))
+                && !string.Equals(Path.GetDirectoryName(configFile), Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory), StringComparison.OrdinalIgnoreCase),
+        };
 
         if (configFile is not null)
         {
@@ -521,6 +539,27 @@ internal sealed class Options
         return IPAddress.TryParse(text, out IPAddress? address)
             ? address
             : throw new ArgumentException($"{name} must be an IP address such as 127.0.0.1 or 0.0.0.0 (got '{text}').");
+    }
+
+    internal const int MinTokenLength = 8;
+    internal const int MaxTokenLength = 128;
+
+    /// <summary>A token goes into the address as it is, so it may only use characters that need no escaping in a URL.</summary>
+    private static string ParseToken(string name, string text)
+    {
+        string token = text.Trim();
+        // The message leaves the token out: it is a secret, and the error may end up in a log.
+        if (token.Length is < MinTokenLength or > MaxTokenLength)
+        {
+            throw new ArgumentException($"{name} must be {MinTokenLength}-{MaxTokenLength} characters long (got {token.Length}).");
+        }
+
+        if (!token.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.' or '_' or '~'))
+        {
+            throw new ArgumentException($"{name} may only use letters, digits and - . _ ~ (it goes into the viewer's address as it is).");
+        }
+
+        return token;
     }
 
     private static string ParseText(string name, string text) =>

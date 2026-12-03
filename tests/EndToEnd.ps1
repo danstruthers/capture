@@ -172,6 +172,32 @@ function Write-Skipped([string]$what) { Write-Host "  (skipped: $what)" }
 
 function Assert-That([string]$what, [bool]$condition, [string]$detail = '') { Write-Result $condition $what $detail }
 
+# Connects to the capture client as a plain WebSocket client (no browser, so no Origin) and returns
+# the first message it sends, and whether it closed the connection straight after.
+function Get-Greeting([string]$url) {
+    $socket = [System.Net.WebSockets.ClientWebSocket]::new()
+    try {
+        $timeout = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(10))
+        $socket.ConnectAsync([Uri]$url, $timeout.Token).GetAwaiter().GetResult()
+        $buffer = [byte[]]::new(64KB)
+        $text = [IO.MemoryStream]::new()
+        do {
+            # A long message (the state) comes in several frames.
+            $part = $socket.ReceiveAsync([ArraySegment[byte]]::new($buffer), $timeout.Token).GetAwaiter().GetResult()
+            $text.Write($buffer, 0, $part.Count)
+        } while (-not $part.EndOfMessage)
+        $message = [Text.Encoding]::UTF8.GetString($text.ToArray()) | ConvertFrom-Json
+        $next = $socket.ReceiveAsync([ArraySegment[byte]]::new($buffer), $timeout.Token).GetAwaiter().GetResult()
+        [pscustomobject]@{ Message = $message; Closed = $next.MessageType -eq 'Close' }
+    }
+    catch {
+        [pscustomobject]@{ Message = $null; Closed = $false; Error = $_.Exception.Message }
+    }
+    finally {
+        $socket.Dispose()
+    }
+}
+
 function Invoke-Click([string]$selector) { Get-Js "document.querySelector(`"$selector`").click()" | Out-Null }
 
 function Set-Field([string]$id, [string]$value) {
@@ -203,11 +229,14 @@ try {
         Assert-That "$($option -join ' ') is refused as a mistake in the options" ($run.ExitCode -eq 2 -and $message -match '--list-devices') "exit code $($run.ExitCode): $message"
     }
 
+    # Viewers have to give this: a check below also makes sure that one without it is turned away.
+    $token = "end-to-end-$([guid]::NewGuid().ToString('N'))"
+
     Write-Host "Starting the capture client, the viewer host and Edge (output in $work)"
     # The duration is a safety net: capture.exe ends by itself if this script dies without stopping it.
     function Start-Capture([string]$log) {
         Start-Process -FilePath $captureExe -WorkingDirectory $work -PassThru -WindowStyle Hidden `
-            -ArgumentList @('--config', $config, '--bind', $Bind, '--port', $CapturePort, '--layout', 'separate', '--no-record', '--output-dir', '.', '--stats', '0', '--duration', '600') `
+            -ArgumentList @('--config', $config, '--bind', $Bind, '--port', $CapturePort, '--layout', 'separate', '--no-record', '--output-dir', '.', '--stats', '0', '--duration', '600', '--token', $token) `
             -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     }
     $capture = Start-Capture $captureLog
@@ -218,7 +247,8 @@ try {
     Wait-Port $ViewerPort $viewer
 
     $captureHost = if ($Bind -eq '127.0.0.1') { 'localhost' } else { $Bind }
-    $pageUrl = "http://localhost:$ViewerPort/?autoconnect&url=ws://${captureHost}:$CapturePort/"
+    $captureUrl = "ws://${captureHost}:$CapturePort/"
+    $pageUrl = "http://localhost:$ViewerPort/?autoconnect&url=$([Uri]::EscapeDataString("$($captureUrl)?token=$token"))"
     $edge = Start-Process -FilePath $edgeExe -PassThru -ArgumentList @(
         '--headless=new', "--remote-debugging-port=$DebugPort", "--user-data-dir=`"$(Join-Path $work 'edge-profile')`"",
         '--autoplay-policy=no-user-gesture-required', '--no-first-run', '--window-size=1500,1000', $pageUrl)
@@ -248,6 +278,28 @@ try {
     else {
         Write-Skipped 'the audio checks: the capture client has no audio'
     }
+
+    Write-Host 'Clients without the token'
+    foreach ($client in @(@{ What = 'a client without the token'; Url = $captureUrl }, @{ What = 'a client with the wrong token'; Url = "$($captureUrl)?token=not-the-token" })) {
+        $greeting = Get-Greeting $client.Url
+        $told = $greeting.Message.type -eq 'error' -and $greeting.Message.code -eq 'refused' -and $greeting.Message.message -match 'token'
+        Assert-That "$($client.What) is told why and turned away" ($told -and $greeting.Closed) "got $($greeting.Message | ConvertTo-Json -Compress), closed: $($greeting.Closed) $($greeting.Error)"
+    }
+    Assert-That 'a client with the token is let in' ((Get-Greeting "$($captureUrl)?token=$token").Message.type -eq 'state')
+
+    # The viewer page, in a tab of its own, with the wrong token.
+    $refusedUrl = "http://localhost:$ViewerPort/?refused&autoconnect&url=$([Uri]::EscapeDataString("$($captureUrl)?token=not-the-token"))"
+    $tab = Invoke-RestMethod -Method Put "http://127.0.0.1:$DebugPort/json/new?$([Uri]::EscapeDataString($refusedUrl))"
+    if (Connect-Page 'refused' "http://localhost:$ViewerPort/?refused*") {
+        Assert-Eventually 'the viewer page says why it was turned away' "document.getElementById('status').textContent.includes('refused the connection') && document.getElementById('status').textContent.includes('token')"
+        Start-Sleep -Seconds 3
+        Assert-That 'and does not keep trying' ((Get-Js "document.getElementById('connect').textContent") -eq 'Connect') "the button says $(Get-Js "document.getElementById('connect').textContent")"
+    }
+    else {
+        Assert-That 'the viewer page opens in a tab of its own' $false
+    }
+    Invoke-RestMethod "http://127.0.0.1:$DebugPort/json/close/$($tab.id)" | Out-Null
+    Use-Page 'main'
 
     Write-Host 'WebRTC recovery'
     Assert-Eventually 'the WebRTC session has a number' "${stats}?.webrtcSession > 0"

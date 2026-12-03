@@ -884,6 +884,12 @@ async function handleMessage(s, data) {
     if (message.type === 'state') {
       applyState(s, message);
     } else if (message.type === 'error') {
+      if (message.code === 'refused') {
+        // Not let in (no token, the wrong one, too many viewers): the capture client closes the
+        // connection next, and trying the same address again would only be refused again.
+        fail(s, `The capture client refused the connection: ${message.message}`);
+        return;
+      }
       log(message.message, 'error');
       if (s.audioPending && message.request === s.audioPending.request) {
         // The audio change just asked for was refused: the list goes back to what is recorded.

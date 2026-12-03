@@ -80,7 +80,7 @@ internal static class Program
 
         if (options.ConfigFile is not null && !options.ListDevices)
         {
-            Log.Info($"Configuration: {options.ConfigFile}");
+            Log.Info($"Configuration: {options.ConfigFile}{(options.ConfigFromCurrentFolder ? " (found in the current folder)" : string.Empty)}");
         }
 
         try

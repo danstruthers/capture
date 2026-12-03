@@ -3,6 +3,8 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using Capture.Audio;
 using Capture.Video;
 using SIPSorcery.Media;
@@ -29,7 +31,8 @@ internal interface IRemoteControl
 internal sealed class ListenFailedException(string message, Exception inner) : Exception(message, inner);
 
 /// <param name="RemoteControl">Whether viewers may control the capture, or only watch.</param>
-internal sealed record StreamSettings(IPAddress BindAddress, int Port, IReadOnlyList<string> AllowedOrigins, string? StunServer, H264Profile Profile, bool RemoteControl);
+/// <param name="Token">The secret a client has to give (?token=) to connect; null lets in any client that passes the origin check.</param>
+internal sealed record StreamSettings(IPAddress BindAddress, int Port, IReadOnlyList<string> AllowedOrigins, string? StunServer, H264Profile Profile, bool RemoteControl, string? Token = null);
 
 /// <summary>A video stream offered to viewers: a screen, the whole desktop, or the camera.</summary>
 /// <param name="Number">
@@ -55,6 +58,12 @@ internal sealed record StreamSource(string Id, int Number, Action RequestKeyFram
 /// </summary>
 internal sealed class StreamServer : IDisposable
 {
+    /// <summary>
+    /// The most clients connected at once: a viewer page uses one per window, so this is plenty,
+    /// and each one costs a thread and, in H.264 mode, a WebRTC session.
+    /// </summary>
+    internal const int MaxClients = 16;
+
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(2);
 
     private readonly ConcurrentDictionary<ViewerConnection, byte> _connections = new();
@@ -308,12 +317,58 @@ internal sealed class StreamServer : IDisposable
     /// A WebSocket is not covered by the browser's same-origin policy: any web page can open one to
     /// localhost. Checking the Origin header keeps arbitrary sites from watching or controlling
     /// the capture. Clients that send no Origin (anything that is not a browser) are not restricted by this.
+    /// <para>
+    /// A page of this PC is one from localhost or a loopback address, on any port (the viewer
+    /// page's port can be changed). Not <see cref="Uri.IsLoopback"/>, nor <see cref="Uri.Host"/>:
+    /// <see cref="Uri"/> turns the name "loopback" into "localhost", and another machine on the
+    /// network could answer to that name. So a name is read from the origin as it was sent.
+    /// </para>
     /// </summary>
     internal static bool IsOriginAllowed(string? origin, IReadOnlyList<string> allowedOrigins) =>
         string.IsNullOrEmpty(origin)
         || allowedOrigins.Contains("*")
         || allowedOrigins.Contains(origin, StringComparer.OrdinalIgnoreCase)
-        || (Uri.TryCreate(origin, UriKind.Absolute, out Uri? uri) && uri.Scheme is "http" or "https" && uri.IsLoopback);
+        || (Uri.TryCreate(origin, UriKind.Absolute, out Uri? uri) && uri.Scheme is "http" or "https" && IsThisPc(origin, uri));
+
+    private static bool IsThisPc(string origin, Uri uri)
+    {
+        if (uri.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6)
+        {
+            return IPAddress.TryParse(uri.IdnHost, out IPAddress? address) && IPAddress.IsLoopback(address);
+        }
+
+        // scheme://host[:port][/]
+        string host = origin[(origin.IndexOf("://", StringComparison.Ordinal) + 3)..];
+        int end = host.IndexOfAny([':', '/']);
+        return (end < 0 ? host : host[..end]).Equals("localhost", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Whether a client gave the token; compared in constant time, so that timing gives nothing away.</summary>
+    internal static bool TokenMatches(string? given, string expected) =>
+        given is not null && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(expected));
+
+    /// <summary>A token for viewers when none was set: 128 random bits, in characters that need no escaping in a URL.</summary>
+    internal static string NewToken() =>
+        Convert.ToBase64String(RandomNumberGenerator.GetBytes(16)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    /// <summary>
+    /// Why a client that passed the origin check may not connect, for it and for the log; null if
+    /// it may. The count is checked without a lock: two clients arriving together can take it one
+    /// or two over the limit, which does no harm.
+    /// </summary>
+    internal string? Admit(string? token)
+    {
+        if (Settings.Token is { } expected && !TokenMatches(token, expected))
+        {
+            return token is null
+                ? "This capture client needs a token. Connect with the address it shows at startup, which ends in ?token=..."
+                : "The token in the address is not this capture client's. Use the address it shows at startup.";
+        }
+
+        return _connections.Count >= MaxClients
+            ? $"The capture client already has {MaxClients} clients connected, the most it takes. Close a viewer window and try again."
+            : null;
+    }
 
     /// <summary>A newly connected viewer: it gets the state, and a WebRTC offer if streaming in H.264 mode.</summary>
     internal ViewerConnection Add(ViewerSocket socket)

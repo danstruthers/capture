@@ -1,5 +1,6 @@
 using System.Net;
 using Capture.Output;
+using Capture.Video;
 
 namespace Capture.Tests;
 
@@ -11,7 +12,10 @@ public sealed class StreamServerTests
     [InlineData("http://localhost:5174", true)]
     [InlineData("http://127.0.0.1:5174", true)]
     [InlineData("https://[::1]:8443", true)]
+    [InlineData("http://LocalHost:5174", true)]
+    [InlineData("http://127.0.0.2:5174", true)]       // all of 127.x is this PC
     [InlineData("http://localhost.example.com", false)] // looks local, is not
+    [InlineData("http://loopback:5174", false)]       // a name: another machine could answer to it
     [InlineData("http://192.168.1.20:5174", false)]
     [InlineData("null", false)]                       // a sandboxed page
     [InlineData("file:///C:/viewer/index.html", false)]
@@ -28,6 +32,34 @@ public sealed class StreamServerTests
         Assert.False(StreamServer.IsOriginAllowed("http://192.168.1.21:5174", ["http://192.168.1.20:5174"]));
         Assert.True(StreamServer.IsOriginAllowed("https://anywhere.example", ["*"]));
     }
+
+    [Fact]
+    public void With_a_token_only_clients_that_give_it_are_let_in()
+    {
+        StreamServer open = Server(token: null);
+        StreamServer guarded = Server(token: "s3cret-token");
+
+        Assert.Null(open.Admit(null));
+        Assert.Null(open.Admit("anything"));
+        Assert.Null(guarded.Admit("s3cret-token"));
+        Assert.Contains("needs a token", guarded.Admit(null));
+        Assert.Contains("not this capture client's", guarded.Admit("s3cret-tokeN"));
+        Assert.Contains("not this capture client's", guarded.Admit("s3cret-token-and-more"));
+        Assert.Contains("not this capture client's", guarded.Admit(string.Empty));
+    }
+
+    [Fact]
+    public void A_made_up_token_is_long_new_each_time_and_fit_for_an_address()
+    {
+        string[] tokens = [.. Enumerable.Range(0, 20).Select(_ => StreamServer.NewToken())];
+
+        Assert.Equal(tokens.Length, tokens.Distinct().Count());
+        Assert.All(tokens, token => Assert.Matches("^[A-Za-z0-9_-]{22}$", token)); // 128 bits
+        Assert.All(tokens, token => Assert.Equal(token, Uri.EscapeDataString(token)));
+    }
+
+    private static StreamServer Server(string? token) =>
+        new(new StreamSettings(IPAddress.Loopback, 8081, [], null, H264Profile.Baseline, RemoteControl: true, token), null!, StreamingState.Streaming, VideoMode.H264, hasAudio: false);
 
     [Fact]
     public void Listening_on_every_address_names_each_one_viewers_can_use()
