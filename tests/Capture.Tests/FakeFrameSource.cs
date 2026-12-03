@@ -75,6 +75,12 @@ internal unsafe class FakeFrameSource : IFrameSource
     /// <summary>When set, <see cref="Capture"/> throws it, as a source that broke for good.</summary>
     public Exception? FailWith { get; set; }
 
+    /// <summary>When true the picture stands still: captures leave it as it is and say so, as a still screen's do.</summary>
+    public bool Still { get; set; }
+
+    /// <inheritdoc/>
+    public bool Changed { get; private set; } = true;
+
     public bool Capture(out string? problem)
     {
         int count = Interlocked.Increment(ref _captures);
@@ -89,7 +95,12 @@ internal unsafe class FakeFrameSource : IFrameSource
             return false;
         }
 
-        *(int*)_pixels = count;
+        Changed = !Still;
+        if (!Still)
+        {
+            *(int*)_pixels = count;
+        }
+
         problem = null;
         return true;
     }

@@ -592,9 +592,20 @@ on changes.
 - HDR screens are captured as SDR: the recording and the stream are 8-bit SDR video, and HDR
   highlights are clipped. A graphics adapter older than Direct3D 11 cannot run the conversion;
   the capture client then warns that the screen will look too bright (`--capture gdi` avoids it).
-- Capture cost is dominated by reading each frame back from the GPU; every stream adds its share,
-  and the desktop stream also pays for scaling when it is wider than 4096 pixels. The status line
-  shows the time per frame of each stream.
+- Measured on a 2560×1440 and a 1920×1080 screen, the cost per frame is mostly not capturing but
+  what follows: copying the picture for the encoders, converting it to NV12 (the most), and
+  encoding it. A picture that has not changed (a still screen, with the mouse pointer where it
+  was; a camera slower than the frame rate) is therefore not copied or converted again: H.264
+  encodes the previous picture again, so recordings and WebRTC keep their full, constant frame
+  rate, and JPEG viewers keep the picture they have, with the same one sent again once a second.
+  Every stream adds its share, and the desktop stream also pays for scaling when it is wider than
+  4096 pixels.
+- The status line (`--stats`) shows, for each stream, the share of unchanged pictures and the
+  time per frame of each step: `screen1 30.0 fps (65% unchanged), capture 3.6 ms, copy 2.0 ms,
+  H.264 2385 kbit/s (convert 5.6 ms, encode 6.3 ms, deliver 0.1 ms, 20 ms behind)`. "deliver" is
+  handing the frame to the recorder and the viewers; "behind" is how long after its capture a
+  frame came out of the encoder. For JPEG it also counts pictures replaced by newer ones before
+  the encoder could take them.
 - Changes to the screens (a screen added or removed, moved, rotated or set to another resolution)
   are picked up within about two seconds: the streams are set up again, so a recording continues
   in new files and viewers get a new WebRTC session.

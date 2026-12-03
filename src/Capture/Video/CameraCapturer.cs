@@ -145,6 +145,9 @@ internal sealed unsafe class CameraCapturer : ICameraSource
         }
     }
 
+    /// <inheritdoc/>
+    public bool Changed { get; private set; } = true;
+
     public bool Capture(out string? problem)
     {
         long lastSign = Volatile.Read(ref _lastSign);
@@ -165,6 +168,8 @@ internal sealed unsafe class CameraCapturer : ICameraSource
                 return false;
             }
 
+            // A camera slower than the frame rate delivers nothing new at some ticks: the picture is repeated.
+            Changed = _fresh;
             if (_fresh)
             {
                 Buffer.MemoryCopy((void*)_latest, (void*)_pixels, SizeInBytes, SizeInBytes);

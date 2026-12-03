@@ -39,6 +39,14 @@ internal interface IFrameSource : IDisposable
     string? Problem { get; }
 
     /// <summary>
+    /// Whether the picture the last successful <see cref="Capture"/> left in <see cref="Pixels"/>
+    /// differs from the one before: false only when the source knows it is the same (a still
+    /// screen, with the pointer where it was; a camera that has delivered nothing new). Then the
+    /// pipeline need not copy, convert or encode it again. True when unsure.
+    /// </summary>
+    bool Changed { get; }
+
+    /// <summary>
     /// Puts the newest picture in <see cref="Pixels"/>. Returns false when there is none to be had
     /// right now (the lock screen, a camera that was unplugged), with <paramref name="problem"/> saying
     /// why; the previous picture then stays in place.

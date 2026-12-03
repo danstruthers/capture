@@ -33,7 +33,12 @@ internal readonly record struct VideoStats(
     double CaptureMs,
     double ConvertMs,
     double EncodeMs,
-    double JpegMs);
+    double JpegMs,
+    double CopyMs,
+    double DeliverMs,
+    double LatencyMs,
+    long JpegReplaced,
+    long FramesUnchanged);
 
 /// <summary>
 /// One video stream: a frame source (a screen, the whole desktop or a camera) → BGRX frame → H.264 and/or JPEG.
@@ -66,6 +71,12 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private const int MaxEncodeHeight = 2304;
 
     private static readonly TimeSpan IdleCheckInterval = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// How often a JPEG picture of an unchanged source is sent all the same (session clock), so
+    /// that a viewer who joins, or missed a picture, has the current one within a second.
+    /// </summary>
+    private const long JpegRefreshInterval = MediaClock.TicksPerSecond;
 
     // Long enough for an encoder being replaced (a hardware encoder's self-test takes up to three seconds).
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
@@ -113,6 +124,16 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private long _convertTicks;
     private long _encodeTicks;
     private long _jpegTicks;
+    private long _copyTicks;          // copying captured pictures for the encoders, apart from capturing them
+    private long _deliverTicks;       // handing encoded frames to the recorder and the viewers
+    private long _inlineDeliverTicks; // the part of that on the H.264 thread, which encodeTicks includes
+    private long _latencyTicks;       // from capture to encoded frame, summed over the frames (session clock)
+    private long _jpegReplaced;       // JPEG pictures replaced by a newer one before the encoder took them
+    private long _framesUnchanged;    // captures the source said were the same picture as the one before
+
+    // The last picture converted for H.264, kept so that an unchanged picture can be encoded again
+    // without being copied and converted again. Only the H.264 thread uses it.
+    private IMFSample* _lastConverted;
 
     /// <param name="source">What to capture. The pipeline owns it from here on, and disposes it, even if this throws.</param>
     /// <param name="createEncoder">
@@ -259,8 +280,13 @@ internal sealed unsafe class VideoPipeline : IDisposable
             Interlocked.Read(ref _jpegBytes),
             Interlocked.Read(ref _captureTicks) * toMs,
             Interlocked.Read(ref _convertTicks) * toMs,
-            Interlocked.Read(ref _encodeTicks) * toMs,
-            Interlocked.Read(ref _jpegTicks) * toMs);
+            (Interlocked.Read(ref _encodeTicks) - Interlocked.Read(ref _inlineDeliverTicks)) * toMs,
+            Interlocked.Read(ref _jpegTicks) * toMs,
+            Interlocked.Read(ref _copyTicks) * toMs,
+            Interlocked.Read(ref _deliverTicks) * toMs,
+            MediaClock.ToMilliseconds(Interlocked.Read(ref _latencyTicks)),
+            Interlocked.Read(ref _jpegReplaced),
+            Interlocked.Read(ref _framesUnchanged));
     }
 
     public void Dispose()
@@ -298,6 +324,8 @@ internal sealed unsafe class VideoPipeline : IDisposable
         Interlocked.Exchange(ref _jpegPending, null)?.Release();
 
         RetireEncoder(drain: true);
+        Com.Release(_lastConverted);
+        _lastConverted = null;
         _converter.Dispose();
         _capturer.Dispose();
         _h264Queue.Dispose();
@@ -363,6 +391,12 @@ internal sealed unsafe class VideoPipeline : IDisposable
             long next = _clock.Now;
             bool unavailable = false;
 
+            // Whether the encoders have the current picture: then an unchanged one need not be
+            // copied again. H.264 re-encodes the picture it has; JPEG viewers keep theirs, with a
+            // fresh one at least every JpegRefreshInterval.
+            bool h264HasPicture = false;
+            long jpegSentAt = long.MinValue;
+
             while (!_stopping)
             {
                 bool wantH264 = _wantH264;
@@ -374,6 +408,8 @@ internal sealed unsafe class VideoPipeline : IDisposable
                     _demand.Wait(IdleCheckInterval);
                     _captureProblem = null; // nothing is known about pictures nobody takes
                     next = _clock.Now;
+                    h264HasPicture = false;
+                    jpegSentAt = long.MinValue;
                     continue;
                 }
 
@@ -404,6 +440,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
                 long started = Stopwatch.GetTimestamp();
                 bool captured = _capturer.Capture(out string? problem);
+                long capturedAt = Stopwatch.GetTimestamp();
                 bool hasPicture = _capturer.HasPicture;
                 _captureProblem = captured ? null : problem ?? "it cannot be captured right now";
                 if (captured != !unavailable)
@@ -423,30 +460,61 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 if (!hasPicture)
                 {
                     // A camera that is still starting: nothing to send yet, not even black.
-                    Interlocked.Add(ref _captureTicks, Stopwatch.GetTimestamp() - started);
+                    Interlocked.Add(ref _captureTicks, capturedAt - started);
                     next = now + interval;
                     continue;
                 }
 
-                if (wantH264)
+                bool changed = _capturer.Changed;
+                if (!changed)
+                {
+                    Interlocked.Increment(ref _framesUnchanged);
+                }
+
+                if (!wantH264)
+                {
+                    h264HasPicture = false;
+                }
+                else if (!changed && h264HasPicture)
+                {
+                    // No sample: the H.264 thread encodes the last picture again, at this time.
+                    if (!_h264Queue.TryAdd((default, now)))
+                    {
+                        Interlocked.Increment(ref _framesDropped);
+                    }
+                }
+                else
                 {
                     ComPtr<IMFSample> sample = Com.Own(CopyFrame(now, interval));
-                    if (!_h264Queue.TryAdd((sample, now)))
+                    h264HasPicture = _h264Queue.TryAdd((sample, now));
+                    if (!h264HasPicture)
                     {
+                        // Dropped: the next picture has to be sent in full, even if it is the same.
                         sample.Dispose();
                         Interlocked.Increment(ref _framesDropped);
                     }
                 }
 
-                if (wantJpeg)
+                if (!wantJpeg)
                 {
+                    jpegSentAt = long.MinValue;
+                }
+                else if (changed || now - jpegSentAt >= JpegRefreshInterval)
+                {
+                    jpegSentAt = now;
                     // One slot, newest frame wins: JPEG viewers get the latest picture the encoder has time for.
                     var pending = new PendingFrame(CopyFrame(now, interval), now);
-                    Interlocked.Exchange(ref _jpegPending, pending)?.Release();
+                    if (Interlocked.Exchange(ref _jpegPending, pending) is { } replaced)
+                    {
+                        replaced.Release();
+                        Interlocked.Increment(ref _jpegReplaced);
+                    }
+
                     _jpegSignal.Set();
                 }
 
-                Interlocked.Add(ref _captureTicks, Stopwatch.GetTimestamp() - started);
+                Interlocked.Add(ref _captureTicks, capturedAt - started);
+                Interlocked.Add(ref _copyTicks, Stopwatch.GetTimestamp() - capturedAt);
                 Interlocked.Increment(ref _framesCaptured);
 
                 next += interval;
@@ -468,6 +536,27 @@ internal sealed unsafe class VideoPipeline : IDisposable
         }
     }
 
+    /// <summary>
+    /// A new sample around the buffer of an earlier one, with a time of its own. The buffer is only
+    /// read from once the converter has filled it, so samples can share it.
+    /// </summary>
+    private static IMFSample* Repeat(IMFSample* earlier, long timestamp, long duration)
+    {
+        IMFMediaBuffer* buffer = null;
+        Mf.Check(earlier->GetBufferByIndex(0, &buffer), "IMFSample.GetBufferByIndex");
+        try
+        {
+            IMFSample* sample = Mf.CreateSample(buffer);
+            sample->SetSampleTime(timestamp);
+            sample->SetSampleDuration(duration);
+            return sample;
+        }
+        finally
+        {
+            Com.Release(buffer);
+        }
+    }
+
     /// <summary>A sample holding a copy of the frame just captured: the capturer reuses its buffer for the next one.</summary>
     private IMFSample* CopyFrame(long timestamp, long duration) =>
         Mf.CreateSample(new ReadOnlySpan<byte>((void*)_capturer.Pixels, _capturer.SizeInBytes), timestamp, duration);
@@ -484,7 +573,23 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 {
                     FollowFrameRate(); // not timed: setting up an encoder is not converting
                     started = Stopwatch.GetTimestamp();
-                    converted = _converter.Convert(sample.Get(), timestamp, _config.FrameDuration);
+                    if (sample.Get() is null)
+                    {
+                        // The picture has not changed: the last one is encoded again, at this time.
+                        if (_lastConverted is null)
+                        {
+                            continue;
+                        }
+
+                        converted = Repeat(_lastConverted, timestamp, _config.FrameDuration);
+                    }
+                    else
+                    {
+                        converted = _converter.Convert(sample.Get(), timestamp, _config.FrameDuration);
+                        Com.Release(_lastConverted);
+                        ((IUnknown*)converted)->AddRef(); // one reference kept here, one handed to the encoder
+                        _lastConverted = converted;
+                    }
                 }
                 finally
                 {
@@ -665,7 +770,19 @@ internal sealed unsafe class VideoPipeline : IDisposable
             Interlocked.Increment(ref _keyFrames);
         }
 
+        Interlocked.Add(ref _latencyTicks, _clock.Now - frame.Timestamp);
+
+        // Handing the frame on (the recorder, the viewers) is timed apart from encoding. A software
+        // encoder delivers on the H.264 thread, inside the encode call: that part is taken out of
+        // the encode time. A hardware encoder delivers on a thread of its own.
+        long started = Stopwatch.GetTimestamp();
         FrameEncoded?.Invoke(frame);
+        long spent = Stopwatch.GetTimestamp() - started;
+        Interlocked.Add(ref _deliverTicks, spent);
+        if (Thread.CurrentThread == _h264Thread)
+        {
+            Interlocked.Add(ref _inlineDeliverTicks, spent);
+        }
     }
 
     private void Fail(Exception exception)

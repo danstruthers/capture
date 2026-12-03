@@ -45,6 +45,8 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
     private HCURSOR _hotspotCursor;
     private int _hotspotX;
     private int _hotspotY;
+    private Pointer? _drawnPointer; // the pointer as it was drawn into Pixels, if it was
+    private bool _hasPicture;       // Pixels holds a whole picture of the area
     private bool _disposed;
 
     public ScreenCapturer(CaptureArea area, bool drawCursor, CaptureMethod method)
@@ -139,6 +141,9 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
     /// <summary>How many screens the area has.</summary>
     internal int ScreenCount => _outputs.Length;
 
+    /// <inheritdoc/>
+    public bool Changed { get; private set; } = true;
+
     public string Method
     {
         get
@@ -169,6 +174,17 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
             output.Ready = UpdateDuplication(output, now);
         }
 
+        // Nothing new on any screen, and the pointer where it was drawn: the picture in Pixels is
+        // still the right one, so it is neither read nor drawn on again. (A screen copied with GDI
+        // cannot say whether it changed, so it always counts as changed.)
+        Pointer? pointer = _drawCursor ? FindPointer() : null;
+        if (_hasPicture && pointer == _drawnPointer && _outputs.All(output => output.Ready && !output.Duplication!.ImageChanged))
+        {
+            Changed = false;
+            ScreensDuplicated = _outputs.Length;
+            return true;
+        }
+
         foreach (Output output in _outputs)
         {
             if (output.Ready)
@@ -192,15 +208,18 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
             }
         }
 
-        if (_drawCursor)
+        if (pointer is { } shown)
         {
             // Duplicated frames do not contain the pointer, and neither does a GDI copy.
-            DrawCursor();
+            DrawIconEx(_memoryDc, shown.X, shown.Y, (HICON)shown.Handle, 0, 0, 0, HBRUSH.NULL, DI.DI_NORMAL);
         }
 
         // GDI batches drawing calls; flush before the pixels are read directly.
         GdiFlush();
         ScreensDuplicated = duplicated;
+        Changed = true;
+        _drawnPointer = pointer;
+        _hasPicture = captured; // a screen GDI could not copy kept an old picture: read everything next time
         return captured;
     }
 
@@ -400,12 +419,13 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
         RetryLater(output, now);
     }
 
-    private void DrawCursor()
+    /// <summary>The mouse pointer: its shape, and where its top-left corner is in the area; null when it is hidden.</summary>
+    private Pointer? FindPointer()
     {
         var info = new CURSORINFO { cbSize = (uint)sizeof(CURSORINFO) };
         if (!GetCursorInfo(&info) || (info.flags & CURSOR_SHOWING) == 0 || info.hCursor == HCURSOR.NULL)
         {
-            return;
+            return null;
         }
 
         if (info.hCursor != _hotspotCursor)
@@ -414,7 +434,7 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
             ICONINFO icon = default;
             if (!GetIconInfo((HICON)info.hCursor, &icon))
             {
-                return;
+                return null;
             }
 
             if (icon.hbmMask != HBITMAP.NULL)
@@ -432,10 +452,11 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
             _hotspotY = (int)icon.yHotspot;
         }
 
-        int x = info.ptScreenPos.x - _area.Left - _hotspotX;
-        int y = info.ptScreenPos.y - _area.Top - _hotspotY;
-        DrawIconEx(_memoryDc, x, y, (HICON)info.hCursor, 0, 0, 0, HBRUSH.NULL, DI.DI_NORMAL);
+        return new Pointer(info.hCursor, info.ptScreenPos.x - _area.Left - _hotspotX, info.ptScreenPos.y - _area.Top - _hotspotY);
     }
+
+    /// <summary>The mouse pointer as drawn: its shape, and the area position of its top-left corner.</summary>
+    private readonly record struct Pointer(HCURSOR Handle, int X, int Y);
 
     /// <summary>One screen of the area and where its picture goes in the bitmap.</summary>
     private sealed class Output(DisplayInfo display, int x, int y)

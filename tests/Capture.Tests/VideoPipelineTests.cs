@@ -241,6 +241,66 @@ public sealed unsafe class VideoPipelineTests
     }
 
     [FactNeeding(Needs.MediaFoundation)]
+    public void A_still_picture_is_encoded_at_the_full_frame_rate_without_being_copied_and_converted_again()
+    {
+        var source = new FakeFrameSource();
+        using var frames = new BlockingCollection<EncodedVideoFrame>();
+        using VideoPipeline pipeline = StartPipeline(source, frames, EncoderPreference.Software);
+        Assert.True(frames.TryTake(out _, Patience), "no video");
+
+        source.Still = true;
+        Thread.Sleep(200); // frames on their way before it stood still
+        VideoStats before = pipeline.GetStats();
+        Thread.Sleep(1000);
+        VideoStats after = pipeline.GetStats();
+
+        // Recordings and viewers still get every frame: the frame rate does not drop.
+        long encoded = after.FramesEncoded - before.FramesEncoded;
+        Assert.InRange(encoded, 10, 20); // 15 fps
+        Assert.Equal(after.FramesCaptured - before.FramesCaptured, after.FramesUnchanged - before.FramesUnchanged);
+
+        // Repeating the picture costs no copy, and no conversion to speak of.
+        Assert.True((after.CopyMs - before.CopyMs) / encoded < 0.1, $"copying took {(after.CopyMs - before.CopyMs) / encoded:0.00} ms a frame");
+
+        // When it moves again, every picture is new again.
+        source.Still = false;
+        Thread.Sleep(100);
+        long unchanged = pipeline.GetStats().FramesUnchanged;
+        Thread.Sleep(500);
+        Assert.Equal(unchanged, pipeline.GetStats().FramesUnchanged);
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void JPEG_viewers_of_a_still_picture_get_it_again_once_a_second_and_a_change_at_once()
+    {
+        var source = new FakeFrameSource { Still = false };
+        using var frames = new BlockingCollection<EncodedVideoFrame>();
+        using var pictures = new BlockingCollection<JpegFrame>();
+        using VideoPipeline pipeline = NewPipeline(source, frames, EncoderPreference.Software);
+        pipeline.JpegEncoded += pictures.Add;
+        pipeline.Start();
+        pipeline.SetDemand(h264: false, jpeg: true);
+        Assert.True(pictures.TryTake(out _, Patience), "no JPEG picture");
+
+        source.Still = true;
+        Thread.Sleep(300);
+        while (pictures.TryTake(out _))
+        {
+        }
+
+        // Two and a half seconds of a still picture: two or three refreshes, not the 37 pictures of 15 fps.
+        Thread.Sleep(2500);
+        Assert.InRange(pictures.Count, 2, 4);
+
+        while (pictures.TryTake(out _))
+        {
+        }
+
+        source.Still = false;
+        Assert.True(pictures.TryTake(out _, TimeSpan.FromMilliseconds(500)), "the changed picture was not sent at once");
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
     public void The_pipeline_disposes_its_source_even_when_it_cannot_be_built()
     {
         var used = new FakeFrameSource();

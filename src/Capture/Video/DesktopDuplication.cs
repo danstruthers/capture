@@ -114,12 +114,19 @@ internal sealed unsafe class DesktopDuplication : IDisposable
     }
 
     /// <summary>
+    /// Whether the last <see cref="Update"/> that returned Ready brought a new image: false when
+    /// nothing on the screen changed, or only the mouse pointer moved (which the image leaves out).
+    /// </summary>
+    public bool ImageChanged { get; private set; }
+
+    /// <summary>
     /// Picks up the screen's current image and queues its copy to the CPU-readable texture, without
     /// waiting for the copy. Calling this for every screen before <see cref="Read"/> lets the
     /// transfers of several screens overlap.
     /// </summary>
     public DuplicationStatus Update()
     {
+        ImageChanged = false;
         bool whiteLevelChanged = RefreshWhiteLevel();
 
         // The first image can take a moment to arrive; afterwards just pick up whatever is new.
@@ -140,6 +147,7 @@ internal sealed unsafe class DesktopDuplication : IDisposable
             if (whiteLevelChanged)
             {
                 ConvertToStaging();
+                ImageChanged = true;
             }
 
             return DuplicationStatus.Ready;
@@ -188,6 +196,7 @@ internal sealed unsafe class DesktopDuplication : IDisposable
                 }
 
                 _hasImage = true;
+                ImageChanged = true;
             }
         }
         finally

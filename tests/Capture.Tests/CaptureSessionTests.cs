@@ -127,6 +127,26 @@ public sealed class CaptureSessionTests : IDisposable
         Assert.All(files, file => Assert.True(Mp4File.Read(Path.Combine(_directory, file)).VideoFrames > 0, file));
     }
 
+    [FactNeeding(Needs.MediaFoundation)]
+    public void A_screen_that_stands_still_is_recorded_at_the_full_frame_rate_all_the_same()
+    {
+        var machine = new FakeSessionHost(screens: 1);
+        using (CaptureSession session = Session(machine))
+        {
+            session.Start();
+            FakeScreen screen = machine.Screens.Single();
+            WaitForFrames([screen]);
+
+            // Most of the recording is the same picture over and over, which is not converted again.
+            screen.Still = true;
+            Thread.Sleep(2000);
+        }
+
+        Mp4File file = Mp4File.Read(Path.Combine(_directory, "take.mp4"));
+        Assert.InRange(file.VideoFrames / file.VideoSeconds, 13, 17); // 15 fps throughout
+        Assert.True(file.VideoSeconds >= 2, $"only {file.VideoSeconds:0.0} s of video");
+    }
+
     /// <summary>A session on the stand-in machine: no server, no audio, recording from the start to the test's folder at 15 fps.</summary>
     private CaptureSession Session(FakeSessionHost machine, params string[] extra)
     {

@@ -124,8 +124,13 @@ internal sealed class StatusLine : IDisposable
         }
     }
 
-    /// <summary>"screen1 29.8 fps, capture 7.1 ms, H.264 2400 kbit/s (convert 3.0 ms, encode 9.2 ms)", or null if it captured nothing.</summary>
-    private static string? DescribeStream(string id, VideoStats stats, VideoStats last, double seconds)
+    /// <summary>
+    /// "screen1 29.8 fps, capture 7.1 ms, copy 1.2 ms, H.264 2400 kbit/s (convert 3.0 ms, encode
+    /// 9.2 ms, deliver 0.4 ms, 45 ms behind)", or null if it captured nothing. Every time is an
+    /// average per frame over the interval; "behind" is how long after its capture a frame came
+    /// out of the encoder.
+    /// </summary>
+    internal static string? DescribeStream(string id, VideoStats stats, VideoStats last, double seconds)
     {
         long captured = stats.FramesCaptured - last.FramesCaptured;
         if (captured == 0)
@@ -136,18 +141,22 @@ internal sealed class StatusLine : IDisposable
         long encoded = stats.FramesEncoded - last.FramesEncoded;
         long pictures = stats.JpegFrames - last.JpegFrames;
         long dropped = stats.FramesDropped - last.FramesDropped;
+        long replaced = stats.JpegReplaced - last.JpegReplaced;
+        long unchanged = stats.FramesUnchanged - last.FramesUnchanged;
 
-        string line = $"{id} {captured / seconds:0.0} fps, capture {Milliseconds((stats.CaptureMs - last.CaptureMs) / captured)} ms";
+        string line = $"{id} {captured / seconds:0.0} fps{(unchanged > 0 ? $" ({unchanged * 100 / captured}% unchanged)" : string.Empty)}, " +
+                      $"capture {Milliseconds((stats.CaptureMs - last.CaptureMs) / captured)} ms, copy {Milliseconds((stats.CopyMs - last.CopyMs) / captured)} ms";
         if (encoded > 0)
         {
             line += $", H.264 {(stats.BytesEncoded - last.BytesEncoded) * 8 / seconds / 1000:0} kbit/s " +
-                    $"(convert {Milliseconds((stats.ConvertMs - last.ConvertMs) / encoded)} ms, encode {Milliseconds((stats.EncodeMs - last.EncodeMs) / encoded)} ms)";
+                    $"(convert {Milliseconds((stats.ConvertMs - last.ConvertMs) / encoded)} ms, encode {Milliseconds((stats.EncodeMs - last.EncodeMs) / encoded)} ms, " +
+                    $"deliver {Milliseconds((stats.DeliverMs - last.DeliverMs) / encoded)} ms, {(stats.LatencyMs - last.LatencyMs) / encoded:0} ms behind)";
         }
 
         if (pictures > 0)
         {
             line += $", JPEG {pictures / seconds:0.0} fps {(stats.JpegBytes - last.JpegBytes) * 8 / seconds / 1000:0} kbit/s " +
-                    $"({Milliseconds((stats.JpegMs - last.JpegMs) / pictures)} ms)";
+                    $"({Milliseconds((stats.JpegMs - last.JpegMs) / pictures)} ms{(replaced > 0 ? $", {replaced} replaced by newer ones before they were encoded" : string.Empty)})";
         }
 
         if (dropped > 0)
