@@ -544,10 +544,14 @@ TerraFX.Interop.Windows.dll, about 29 MB, which declares the whole Windows SDK. 
 serves the page from the `wwwroot` folder next to it, or from `wwwroot` in the current folder when
 there is one. `capture --version` and the state's `version` say which commit a copy was built from.
 
+## Licence
+
+MIT: see [LICENSE](LICENSE). The components below have licences of their own.
+
 ## Third-party components
 
 - [TerraFX.Interop.Windows](https://github.com/terrafx/terrafx.interop.windows) (MIT): C# declarations
-  of the Windows SDK, used for Media Foundation.
+  of the Windows SDK, used for all the native calls (Media Foundation, Direct3D, Core Audio, Win32).
 - [SIPSorcery](https://github.com/sipsorcery-org/sipsorcery) (WebRTC). Its licence is BSD 3-Clause
   with an additional use restriction; read its `LICENSE.md` before distributing.
 - System.Drawing.Common (GDI+ JPEG encoding).
