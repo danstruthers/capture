@@ -9,7 +9,7 @@ namespace Capture.Output;
 
 /// <summary>
 /// One MP4 file being written with a Media Foundation sink writer: H.264 video passed straight
-/// through (no second encode), and optionally the audio.
+/// through (no second encode), and optionally the audio, laid out as <see cref="ContainerFormat"/> says.
 /// <para>
 /// The MPEG-4 sink cannot store linear PCM, so the 8 kHz PCM is encoded to AAC-LC; the Microsoft
 /// AAC encoder only runs at 44.1/48 kHz, so the audio is upsampled to 48 kHz first.
@@ -58,7 +58,7 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
     private long WrittenAudioEnd => (_audioOrigin ?? 0) + _audioSamplesWritten * MediaClock.TicksPerSecond / AacSampleRate;
 
     /// <summary>Creates the file; see <see cref="RecordingFileFactory"/>.</summary>
-    public static Mp4FileWriter Create(string path, H264EncoderConfig video, byte[] sequenceHeader, bool withAudio)
+    public static Mp4FileWriter Create(string path, H264EncoderConfig video, byte[] sequenceHeader, bool withAudio, ContainerFormat format)
     {
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
 
@@ -78,6 +78,14 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
 
                 // The input is live: never let the writer hold the capture threads back to pace them.
                 Mf.Check(Mf.SetUInt32(attributes, MF_SINK_WRITER_DISABLE_THROTTLING, 1), "Set MF_SINK_WRITER_DISABLE_THROTTLING");
+
+                // Fragmented: the writer adds a fragment, with its own index, every few frames, so
+                // what is on disk plays even if Finish never runs.
+                if (format == ContainerFormat.Fmp4)
+                {
+                    Mf.Check(Mf.SetGuid(attributes, MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType.MFTranscodeContainerType_FMPEG4), "Set MF_TRANSCODE_CONTAINERTYPE");
+                }
+
                 Mf.Check(MFCreateSinkWriterFromURL(url, file, attributes, &writer), $"Create the MP4 writer for {path}");
             }
 
@@ -156,8 +164,10 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
     }
 
     /// <summary>
-    /// Writes the index that makes the file playable, and closes it. Logs the outcome rather than
-    /// throwing: it runs in the background, and there is nobody to throw to.
+    /// Writes the rest of the file (for <see cref="ContainerFormat.Mp4"/> the index that makes it
+    /// playable; for <see cref="ContainerFormat.Fmp4"/> the last fragment and the index that
+    /// speeds up seeking), and closes it. Logs the outcome rather than throwing: it runs in the
+    /// background, and there is nobody to throw to.
     /// </summary>
     public void Finish()
     {

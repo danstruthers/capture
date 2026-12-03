@@ -113,7 +113,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             }
 
             TimeSpan? segment = options.SegmentSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null;
-            _recorder = new Mp4Recorder(options.OutputDirectory, options.Output, segment, options.Overwrite, _audio is not null);
+            _recorder = new Mp4Recorder(options.OutputDirectory, options.Output, segment, options.Overwrite, _audio is not null, format: options.Container);
             _recorder.StateChanged += OnStateChanged;
             Log.Info($"Recordings are saved in {_recorder.Folder}");
 

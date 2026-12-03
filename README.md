@@ -90,6 +90,7 @@ the program's own defaults apply until you change one.
   "audioSource": "microphone",   // Windows' default devices: "microphone", "desktop", "both" or "none"
   "audioDevice": ["Headset"],    // particular devices, by number or part of the name (see below)
   "outputDir": "D:\\Recordings", // where recordings are saved (default: Capture in Videos)
+  "container": "fmp4",           // "fmp4" (fragmented: survives a crash) or "mp4" (the usual layout)
   "record": true,                // start recording at launch
   "stream": true,                // start streaming at launch
   "bind": "127.0.0.1",
@@ -115,9 +116,10 @@ capture --no-server --segment 600 --output-dir D:\Recordings --log-file D:\Recor
 capture --stop                            # from another console or a script: stop it cleanly
 ```
 
-- `--segment 600` starts a new file every 10 minutes, so a crash or a power cut costs at most the
-  file being written. Every file is finalized on stop, Ctrl+C, `capture --stop`, closing the
-  console window, signing out and shutting Windows down.
+- `--segment 600` starts a new file every 10 minutes, which keeps files a manageable size. Every
+  file is finalized on stop, Ctrl+C, `capture --stop`, closing the console window, signing out
+  and shutting Windows down; one that is not (a crash, the process killed) still plays up to its
+  last second (see [Recording](#recording)).
 - `capture --stop` (with the same `--port`, 8081 unless set) asks the capture client to stop as
   Ctrl+C would, and returns once its recordings are saved.
 - `--log-file` adds the log to the end of a file, each line with its date, and errors with their
@@ -306,10 +308,16 @@ upsampled to 48 kHz and encoded as AAC-LC.
 - Every start makes new files (`name-2-screen1.mp4`, ...), and so does a layout change, or
   switching the camera on, off or to another one, while recording.
 - A pause leaves no gap: the files' timeline continues at the point of resuming.
-- An MP4 file is only playable once finalized: on stop, Ctrl+C, closing the console window,
-  signing out or shutting Windows down. Killing the process, a crash or a power cut leaves the
-  current files unplayable; `--segment <seconds>` starts new files every N seconds
-  (`name-screen1-001.mp4`, ...) so that such an end costs at most one segment.
+- The files are fragmented MP4: the video and audio go to disk in fragments of about a third
+  of a second, each with its own index. A recording ends properly on stop, Ctrl+C, closing the
+  console window, signing out or shutting Windows down. If instead the process is killed or
+  crashes, the files still play up to their last fragment: File Explorer shows no length for
+  such a file, but players and browsers play it and can seek in it. A power cut can also lose
+  what Windows had not yet written to the disk. The fragments add well under 1% to the size.
+- `--container mp4` (`"container": "mp4"`) writes the usual MP4 layout instead, with one index
+  at the end, for a program that cannot read fragmented MP4 (some older video editors). Such a
+  file is only playable once finalized: a crash leaves it unplayable, so `--segment <seconds>`
+  (new files every N seconds: `name-screen1-001.mp4`, ...) is the way to limit what one costs.
 - A stream's video can change format while recording: a new frame rate, or the software encoder
   taking over from a hardware encoder that failed. An MP4 video track holds one format, so the
   recording carries on in a new file, `name-screen1-part2.mp4`, `-part3`, ... (or the next
@@ -425,7 +433,8 @@ and PowerShell 7 (`pwsh`).
 
 The round-trip tests encode synthetic frames, record them and decode the MP4 files again to check
 the picture (colours, orientation), frame counts, durations, audio, one file per stream, and new
-files after a change of streams. The screen capture tests compare desktop duplication with GDI,
+files after a change of streams, in both MP4 layouts; and that a fragmented file read before it
+is finished, as a crash would leave it, plays. The screen capture tests compare desktop duplication with GDI,
 for one screen and for the composed desktop (on an HDR screen this checks the HDR conversion
 against what apps drew). The HDR conversion is also tested on its own with synthetic scRGB
 pictures, on WARP (Windows' software rasterizer), so it is covered on any machine.

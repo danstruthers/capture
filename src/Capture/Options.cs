@@ -94,6 +94,8 @@ internal sealed class Options
                 (o, name, value) => o.OutputDirectory = ParseFolder(name, value)),
             Value("-o|--output", "<file>", "File name (default: capture-<date>-<time>.mp4), in the output folder unless it is a full path. With several streams, one file each: name-screen1.mp4, ...",
                 (o, name, value) => o.Output = ParseOutputName(name, value)),
+            Value("--container", "<type>", "fmp4 or mp4 (default: fmp4). Fragmented MP4 (fmp4) still plays up to its last second if the program is killed or crashes before finishing the file; the usual layout (mp4) then does not play at all, but suits programs that cannot read fmp4.",
+                (o, name, value) => o.Container = ParseEnum<ContainerFormat>(name, value)),
             Value("--segment", "<seconds>", "Start a new file every N seconds (name-001.mp4, ...)",
                 (o, name, value) => o.SegmentSeconds = ParseDouble(name, value, 1, 86_400)),
             Switch("--overwrite", "Replace the output file if it exists", (o, on) => o.Overwrite = on),
@@ -190,6 +192,8 @@ internal sealed class Options
 
     /// <summary>The recording's file name or path; a relative one is relative to <see cref="OutputDirectory"/>.</summary>
     public string? Output { get; private set; }
+
+    public ContainerFormat Container { get; private set; } = ContainerFormat.Fmp4;
 
     public double? SegmentSeconds { get; private set; }
 

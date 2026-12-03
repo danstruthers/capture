@@ -32,6 +32,11 @@
   // work, e.g. "%USERPROFILE%\\Recordings".
   // "outputDir": "D:\\Recordings",
 
+  // How the MP4 files are laid out. "fmp4" (fragmented MP4): a file still plays up to its last
+  // second if the program is killed or crashes. "mp4": the usual layout, which then does not play
+  // at all, for programs that cannot read fragmented MP4.
+  // "container": "fmp4",
+
   // Whether recording and streaming start at launch. Either can be started later from a viewer.
   // "record": true,
   // "stream": true,

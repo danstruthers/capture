@@ -41,6 +41,16 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal(8081, options.Port);
         Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "Capture"), options.OutputDirectory);
         Assert.Null(options.Output);
+        Assert.Equal(ContainerFormat.Fmp4, options.Container);
+    }
+
+    [Fact]
+    public void The_container_can_be_the_usual_mp4_layout()
+    {
+        Assert.Equal(ContainerFormat.Mp4, Load("--container", "mp4").Container);
+        Assert.Equal(ContainerFormat.Mp4, Options.Load(["--config", Config("""{ "container": "MP4" }""")]).Container);
+        Assert.Equal(ContainerFormat.Fmp4, Options.Load(["--config", Config("""{ "container": "mp4" }"""), "--container=fmp4"]).Container);
+        Assert.Contains("fmp4, mp4", Assert.Throws<ArgumentException>(() => Load("--container", "mkv")).Message);
     }
 
     [Fact]

@@ -22,11 +22,13 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
 
     public void Dispose() => Directory.Delete(_directory, recursive: true);
 
-    [FactNeeding(Needs.MediaFoundation)]
-    public void A_recording_plays_back_with_the_right_picture_sound_and_length()
+    [TheoryNeeding(Needs.MediaFoundation)]
+    [InlineData("fmp4")]
+    [InlineData("mp4")]
+    public void A_recording_plays_back_with_the_right_picture_sound_and_length(string container)
     {
         string path = Path.Combine(_directory, "plain.mp4");
-        using (var rig = new Rig(path))
+        using (var rig = new Rig(path, Format(container)))
         {
             rig.Recorder.Start();
             rig.Feed(frames: 45); // three seconds
@@ -57,11 +59,13 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
         Assert.InRange(file.AudioRms, 4000, 7000);
     }
 
-    [FactNeeding(Needs.MediaFoundation)]
-    public void Several_streams_are_recorded_to_one_file_each_with_the_audio_in_every_file()
+    [TheoryNeeding(Needs.MediaFoundation)]
+    [InlineData("fmp4")]
+    [InlineData("mp4")]
+    public void Several_streams_are_recorded_to_one_file_each_with_the_audio_in_every_file(string container)
     {
         string path = Path.Combine(_directory, "multi.mp4");
-        using (var rig = new Rig(path, "screen1", "screen2"))
+        using (var rig = new Rig(path, Format(container), "screen1", "screen2"))
         {
             rig.Recorder.Start();
             Assert.Equal(["multi-screen1.mp4", "multi-screen2.mp4"], rig.Recorder.GetStatus().Files.Select(Path.GetFileName));
@@ -78,11 +82,13 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
         }
     }
 
-    [FactNeeding(Needs.MediaFoundation)]
-    public void Changing_the_streams_while_recording_continues_in_new_files()
+    [TheoryNeeding(Needs.MediaFoundation)]
+    [InlineData("fmp4")]
+    [InlineData("mp4")]
+    public void Changing_the_streams_while_recording_continues_in_new_files(string container)
     {
         string path = Path.Combine(_directory, "switch.mp4");
-        using (var rig = new Rig(path, "desktop"))
+        using (var rig = new Rig(path, Format(container), "desktop"))
         {
             rig.Recorder.Start();
             rig.Feed(frames: 15);
@@ -98,11 +104,13 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
         Assert.Equal(30, Mp4File.Read(Path.Combine(_directory, "switch-2-screen2.mp4")).VideoFrames);
     }
 
-    [FactNeeding(Needs.MediaFoundation)]
-    public void A_pause_is_cut_out_of_the_file()
+    [TheoryNeeding(Needs.MediaFoundation)]
+    [InlineData("fmp4")]
+    [InlineData("mp4")]
+    public void A_pause_is_cut_out_of_the_file(string container)
     {
         string path = Path.Combine(_directory, "paused.mp4");
-        using (var rig = new Rig(path))
+        using (var rig = new Rig(path, Format(container)))
         {
             rig.Recorder.Start();
             rig.Feed(frames: 30);          // 2 s recorded
@@ -124,18 +132,20 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
     [FactNeeding(Needs.MediaFoundation)]
     public void Pausing_or_resuming_a_stopped_recording_is_refused()
     {
-        using var rig = new Rig(Path.Combine(_directory, "never.mp4"));
+        using var rig = new Rig(Path.Combine(_directory, "never.mp4"), ContainerFormat.Fmp4);
 
         Assert.Throws<RefusedException>(rig.Recorder.Pause);
         Assert.Throws<RefusedException>(rig.Recorder.Resume);
         Assert.Equal(RecordingState.Stopped, rig.Recorder.State);
     }
 
-    [FactNeeding(Needs.MediaFoundation)]
-    public void Every_start_makes_a_new_file()
+    [TheoryNeeding(Needs.MediaFoundation)]
+    [InlineData("fmp4")]
+    [InlineData("mp4")]
+    public void Every_start_makes_a_new_file(string container)
     {
         string path = Path.Combine(_directory, "take.mp4");
-        using (var rig = new Rig(path))
+        using (var rig = new Rig(path, Format(container)))
         {
             rig.Recorder.Start();
             rig.Feed(frames: 15);
@@ -152,11 +162,13 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
         Assert.Equal(30, Mp4File.Read(Path.Combine(_directory, "take-2.mp4")).VideoFrames);
     }
 
-    [FactNeeding(Needs.MediaFoundation)]
-    public void A_segment_length_splits_the_recording_into_playable_files()
+    [TheoryNeeding(Needs.MediaFoundation)]
+    [InlineData("fmp4")]
+    [InlineData("mp4")]
+    public void A_segment_length_splits_the_recording_into_playable_files(string container)
     {
         string path = Path.Combine(_directory, "long.mp4");
-        using (var rig = new Rig(path, segmentLength: TimeSpan.FromSeconds(2)))
+        using (var rig = new Rig(path, Format(container), TimeSpan.FromSeconds(2)))
         {
             rig.Recorder.Start();
             rig.Feed(frames: 75); // five seconds -> 2 s + 2 s + 1 s
@@ -169,6 +181,52 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
         Assert.Equal(75, frames.Sum());
         Assert.InRange(frames[0], 29, 32);
         Assert.InRange(frames[1], 29, 32);
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void A_fragmented_file_that_is_never_finished_still_plays_up_to_its_last_fragment()
+    {
+        string path = Path.Combine(_directory, "crashed.mp4");
+        string leftOver = Path.Combine(_directory, "left-over.mp4");
+        Mp4File? unfinished = null;
+        using (var rig = new Rig(path, ContainerFormat.Fmp4))
+        {
+            rig.Recorder.Start();
+            rig.Feed(frames: 45); // three seconds
+
+            // What a crash would leave: the file as it is on disk while still being written. The
+            // writer works in the background, so give it a moment to catch up.
+            long deadline = Environment.TickCount64 + 5000;
+            while (true)
+            {
+                using (var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var copy = File.Create(leftOver))
+                {
+                    source.CopyTo(copy);
+                }
+
+                try
+                {
+                    unfinished = Mp4File.Read(leftOver);
+                    if (unfinished.VideoFrames >= 30 || Environment.TickCount64 > deadline)
+                    {
+                        break;
+                    }
+                }
+                catch (Exception) when (Environment.TickCount64 <= deadline)
+                {
+                }
+
+                Thread.Sleep(100);
+            }
+        }
+
+        // Everything but the last fragment or so (Windows writes one about every 10 frames).
+        Assert.NotNull(unfinished);
+        Assert.InRange(unfinished.VideoFrames, 30, 45);
+        Assert.True(unfinished.HasAudio);
+        Assert.InRange(unfinished.AudioSeconds, 1.5, 3.2);
+        Assert.InRange(unfinished.AudioRms, 4000, 7000);
     }
 
     [FactNeeding(Needs.MediaFoundation)]
@@ -248,6 +306,9 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
         Assert.Equal([elsewhere], absolute.GetStatus().Files);
     }
 
+    /// <summary>The theories name the layout as text, as the command line does ("fmp4", "mp4").</summary>
+    private static ContainerFormat Format(string container) => Enum.Parse<ContainerFormat>(container, ignoreCase: true);
+
     private static void AssertColour(Mp4File file, int x, int y, bool red, bool green, bool blue)
     {
         (int b, int g, int r) = file.FirstFramePixel(x, y);
@@ -270,13 +331,13 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
         private int _nextVideoFrame;
         private long _nextAudioFrame;
 
-        public Rig(string path, params string[] sourceIds)
-            : this(path, null, sourceIds)
+        public Rig(string path, ContainerFormat format, params string[] sourceIds)
+            : this(path, format, null, sourceIds)
         {
         }
 
-        public Rig(string path, TimeSpan? segmentLength, params string[] sourceIds)
-            : this(new Mp4Recorder(Path.GetDirectoryName(path)!, path, segmentLength, overwrite: false, hasAudio: true), sourceIds)
+        public Rig(string path, ContainerFormat format, TimeSpan? segmentLength, params string[] sourceIds)
+            : this(new Mp4Recorder(Path.GetDirectoryName(path)!, path, segmentLength, overwrite: false, hasAudio: true, format: format), sourceIds)
         {
         }
 

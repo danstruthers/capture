@@ -27,8 +27,9 @@ internal sealed record RecordingSource(string Id, Func<H264EncoderConfig> VideoC
 /// Recording can be started, paused, resumed and stopped at any time; the commands apply to all
 /// streams together. Each start makes new files, and so does a change of the set of streams while
 /// recording. A pause leaves no gap in the files (their timeline simply continues at the resume
-/// point). An MP4 file is only playable once it has been finalized, so with a segment length set a
-/// new file is started on a key frame every N seconds and a crash costs at most the current segment.
+/// point). With a segment length set, a new file is started on a key frame every N seconds. (A
+/// file in the usual MP4 layout is only playable once it has been finalized, so there segments
+/// are what limits the cost of a crash; a fragmented MP4 file plays up to its last fragment.)
 /// </para>
 /// <para>
 /// Audio reaches the recorder a little later than the video it belongs with (the mixer waits for
@@ -79,6 +80,7 @@ internal sealed class Mp4Recorder : IDisposable
     /// <param name="exists">Whether a file of that name exists already: <see cref="File.Exists"/>, unless a test says otherwise.</param>
     /// <param name="freeSpace">The free space where the files go, or null if unknown: <see cref="Win32.FreeSpace"/>, unless a test says otherwise.</param>
     /// <param name="createFolder">Creates the folder the files go to, or throws: <see cref="Directory.CreateDirectory(string)"/>, unless a test says otherwise.</param>
+    /// <param name="format">How the MP4 files are laid out; a <paramref name="createFile"/> given in its place decides for itself.</param>
     public Mp4Recorder(
         string directory,
         string? outputPath,
@@ -88,12 +90,13 @@ internal sealed class Mp4Recorder : IDisposable
         RecordingFileFactory? createFile = null,
         Func<string, bool>? exists = null,
         Func<string, long?>? freeSpace = null,
-        Action<string>? createFolder = null)
+        Action<string>? createFolder = null,
+        ContainerFormat format = ContainerFormat.Fmp4)
     {
         _names = new RecordingNames(directory, outputPath, segmentLength is not null, overwrite);
         _segmentLength = segmentLength?.Ticks;
         _hasAudio = hasAudio;
-        _createFile = createFile ?? Mp4FileWriter.Create;
+        _createFile = createFile ?? ((path, video, sequenceHeader, withAudio) => Mp4FileWriter.Create(path, video, sequenceHeader, withAudio, format));
         _exists = exists ?? File.Exists;
         _freeSpace = freeSpace ?? Win32.FreeSpace;
         _createFolder = createFolder ?? (folder => Directory.CreateDirectory(folder));
@@ -130,8 +133,8 @@ internal sealed class Mp4Recorder : IDisposable
 
     /// <summary>
     /// The free space recording leaves alone: it will not start with less, and stops when there is
-    /// less, while finalizing the files (which writes their index) still has room. An MP4 file that
-    /// runs out of space before it is finalized cannot be played at all.
+    /// less, while finalizing the files (which writes their index) still has room. A file in the
+    /// usual MP4 layout that runs out of space before it is finalized cannot be played at all.
     /// </summary>
     internal long FreeSpaceReserve { get; init; } = 500L * 1024 * 1024;
 
