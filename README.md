@@ -468,6 +468,12 @@ this PC's real devices: every connected device is recorded at once. The viewer p
 accepted and refused, the state's JSON, the binary framing), the origin check, RTP packetization
 and the command-line options have tests of their own.
 
+A viewer's connection is tested through a stand-in for its WebSocket (`FakeViewerSocket`), which
+can stop reading or fail: who is let in (the token, the limit on clients), what a viewer asks for
+up front and later, what a slow viewer is sent (the newest picture of each stream, the last
+second of audio), letting go of a viewer that stopped reading or whose send failed, remote
+control and its refusals, and that a real WebRTC offer names the stream of each video section.
+
 Camera modes are chosen, and cameras found by number and name, in tests with made-up cameras;
 with a real camera, tests check that it delivers pictures only while they are wanted and that its
 stream is encoded at its own frame rate.

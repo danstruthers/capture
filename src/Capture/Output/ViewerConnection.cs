@@ -36,7 +36,7 @@ internal sealed class ViewerConnection
     private const int MaxLoggedRequestLength = 200;
 
     private readonly StreamServer _server;
-    private readonly ViewerSocket _socket;
+    private readonly IViewerSocket _socket;
     private readonly object _peerLock = new();
     private readonly object _selectionLock = new();
 
@@ -53,7 +53,7 @@ internal sealed class ViewerConnection
     private volatile bool _closed;
     private volatile bool _overflowed; // MaxQueuedTextMessages reached
 
-    public ViewerConnection(StreamServer server, ViewerSocket socket)
+    public ViewerConnection(StreamServer server, IViewerSocket socket)
     {
         _server = server;
         _socket = socket;
@@ -585,8 +585,30 @@ internal sealed class ViewerConnection
     }
 }
 
+/// <summary>
+/// What a <see cref="ViewerConnection"/> needs of its viewer's WebSocket: <see cref="ViewerSocket"/>,
+/// or a stand-in that a test can inspect.
+/// </summary>
+internal interface IViewerSocket
+{
+    /// <summary>The viewer's address and port, for the log.</summary>
+    string RemoteEndPoint { get; }
+
+    /// <summary>A value from the query string of the address the viewer connected to (?select=, ?token=).</summary>
+    string? QueryValue(string name);
+
+    /// <summary>Sends now, on the calling thread; false if it failed. Only the connection's sender thread calls this.</summary>
+    bool SendText(string text);
+
+    /// <summary>Sends now, on the calling thread; false if it failed. Only the connection's sender thread calls this.</summary>
+    bool SendBytes(byte[] data);
+
+    /// <summary>Closes the WebSocket; never throws.</summary>
+    void Disconnect();
+}
+
 /// <summary>The WebSocket of one viewer. WebSocketSharp makes one for each connection; it hands everything to its <see cref="ViewerConnection"/>.</summary>
-internal sealed class ViewerSocket : WebSocketBehavior
+internal sealed class ViewerSocket : WebSocketBehavior, IViewerSocket
 {
     // Set on the thread that opens the connection, read on the one that receives from it.
     private volatile ViewerConnection? _connection;
@@ -642,30 +664,13 @@ internal sealed class ViewerSocket : WebSocketBehavior
     protected override void OnOpen()
     {
         RemoteEndPoint = Context.UserEndPoint?.ToString() ?? "client";
-        if (Server.Admit(QueryValue("token")) is { } refusal)
-        {
-            // Said before closing, so that the viewer can show why and stop trying.
-            AppLog.Warn($"Refused client {RemoteEndPoint}: {refusal}");
-            SendText(ViewerProtocol.Error(refusal, code: ErrorCodes.Refused));
-            Disconnect();
-            return;
-        }
+        _connection = Server.Open(this);
 
-        try
+        // The socket receives (and can close) while Open runs, and a close then found no
+        // connection to end; end it here instead.
+        if (_connection is not null && Context.WebSocket.ReadyState != WebSocketState.Open)
         {
-            _connection = Server.Add(this);
-
-            // The socket receives (and can close) while Add runs, and a close then found no
-            // connection to end; end it here instead.
-            if (Context.WebSocket.ReadyState != WebSocketState.Open)
-            {
-                _connection.Close("client disconnected");
-            }
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error($"Could not set up client {RemoteEndPoint}: {ex.Message}");
-            Disconnect();
+            _connection.Close("client disconnected");
         }
     }
 

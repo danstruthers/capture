@@ -1,0 +1,152 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using Capture.Output;
+using Capture.Video;
+
+namespace Capture.Tests;
+
+/// <summary>
+/// A viewer's WebSocket for <see cref="ViewerConnection"/> tests: keeps what is sent to it, can
+/// stop reading for a while (<see cref="Hold"/>) or fail every send, and knows whether it was closed.
+/// </summary>
+internal sealed class FakeViewerSocket(string query = "") : IViewerSocket
+{
+    private static int _next;
+
+    private readonly BlockingCollection<object> _received = [];
+    private readonly ManualResetEventSlim _reading = new(true);
+    private int _disconnects;
+
+    public string RemoteEndPoint { get; } = $"10.0.0.{Interlocked.Increment(ref _next) % 250}:50000";
+
+    /// <summary>Every send fails from now on, as when the network went away.</summary>
+    public bool FailSends { get; set; }
+
+    public int Disconnects => Volatile.Read(ref _disconnects);
+
+    public bool Disconnected => Disconnects > 0;
+
+    public string? QueryValue(string name) =>
+        query.Split('&', StringSplitOptions.RemoveEmptyEntries)
+            .Select(pair => pair.Split('=', 2))
+            .Where(pair => pair[0] == name)
+            .Select(pair => pair.Length > 1 ? Uri.UnescapeDataString(pair[1]) : string.Empty)
+            .FirstOrDefault();
+
+    public bool SendText(string text) => Deliver(text);
+
+    public bool SendBytes(byte[] data) => Deliver(data);
+
+    public void Disconnect() => Interlocked.Increment(ref _disconnects);
+
+    /// <summary>The viewer stops reading: the next send waits until <see cref="Release"/>.</summary>
+    public void Hold() => _reading.Reset();
+
+    public void Release() => _reading.Set();
+
+    /// <summary>The next message, text (a string) or binary (a byte array); throws if none comes in time.</summary>
+    public object Next(int timeoutMs = 5000) =>
+        _received.TryTake(out object? message, timeoutMs) ? message : throw new TimeoutException("Nothing was sent to the viewer.");
+
+    /// <summary>The next text message, parsed; binary ones before it are skipped.</summary>
+    public JsonElement NextText(int timeoutMs = 5000)
+    {
+        while (true)
+        {
+            if (Next(timeoutMs) is string text)
+            {
+                return JsonDocument.Parse(text).RootElement.Clone();
+            }
+        }
+    }
+
+    /// <summary>The next text message of a type ("state", "error", "offer", ...), skipping others.</summary>
+    public JsonElement NextOfType(string type, int timeoutMs = 5000)
+    {
+        while (true)
+        {
+            JsonElement message = NextText(timeoutMs);
+            if (message.TryGetProperty("type", out JsonElement found) && found.GetString() == type)
+            {
+                return message;
+            }
+        }
+    }
+
+    /// <summary>What has been sent so far, waiting a moment for the sender thread to finish.</summary>
+    public List<object> Drain(int quietMs = 300)
+    {
+        var messages = new List<object>();
+        while (_received.TryTake(out object? message, quietMs))
+        {
+            messages.Add(message);
+        }
+
+        return messages;
+    }
+
+    /// <summary>
+    /// After <see cref="Hold"/>: makes the connection send its state, and waits until that send
+    /// is stuck. Whatever is queued from then on waits behind it, all together.
+    /// </summary>
+    public void StickNextSend(StreamServer server)
+    {
+        _stuck.Reset();
+        server.BroadcastState();
+        if (!_stuck.Wait(5000))
+        {
+            throw new TimeoutException("The connection sent nothing.");
+        }
+    }
+
+    private readonly ManualResetEventSlim _stuck = new(false);
+
+    private bool Deliver(object message)
+    {
+        if (!_reading.IsSet)
+        {
+            _stuck.Set();
+        }
+
+        _reading.Wait();
+        if (FailSends)
+        {
+            return false;
+        }
+
+        _received.Add(message);
+        return true;
+    }
+}
+
+/// <summary>The capture side of a <see cref="StreamServer"/> for tests: a fixed state, and the requests it was given.</summary>
+internal sealed class FakeRemoteControl : IRemoteControl
+{
+    public ConcurrentQueue<object> Requests { get; } = new();
+
+    /// <summary>Set to refuse every request with this message.</summary>
+    public string? Refusal { get; set; }
+
+    public StateMessage GetState() => new(
+        RemoteControl: true,
+        ScreenLayout.Separate,
+        new RecordingInfo(RecordingState.Stopped, [], @"C:\Videos\Capture", 0, 0, null),
+        new StreamingInfo(StreamingState.Streaming, 0, 0),
+        new VideoInfo(VideoMode.H264, 30, 60),
+        [],
+        AudioInfo.Off,
+        new CameraState(null, 30, null, null, []));
+
+    public void Execute(CommandRequest command) => Handle(command);
+
+    public void Configure(ConfigureRequest settings) => Handle(settings);
+
+    private void Handle(object request)
+    {
+        Requests.Enqueue(request);
+        if (Refusal is { } refusal)
+        {
+            throw new RefusedException(refusal);
+        }
+    }
+}

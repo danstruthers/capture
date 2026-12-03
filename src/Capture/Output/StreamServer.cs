@@ -419,9 +419,22 @@ internal sealed class StreamServer : IDisposable
             : null;
     }
 
-    /// <summary>A newly connected viewer: it gets the state, and a WebRTC offer if streaming in H.264 mode.</summary>
-    internal ViewerConnection Add(ViewerSocket socket)
+    /// <summary>
+    /// A client that has just connected (and passed the origin check): refused, told why and
+    /// disconnected if <see cref="Admit"/> says so; otherwise it becomes a viewer, which gets the
+    /// state, and a WebRTC offer if streaming in H.264 mode. Null if it was refused or could not be set up.
+    /// </summary>
+    internal ViewerConnection? Open(IViewerSocket socket)
     {
+        if (Admit(socket.QueryValue("token")) is { } refusal)
+        {
+            // Said before closing, so that the viewer can show why and stop trying.
+            AppLog.Warn($"Refused client {socket.RemoteEndPoint}: {refusal}");
+            socket.SendText(ViewerProtocol.Error(refusal, code: ErrorCodes.Refused));
+            socket.Disconnect();
+            return null;
+        }
+
         var connection = new ViewerConnection(this, socket);
         _connections[connection] = 0;
         AppLog.Info($"Client {connection.Name} connected. Clients: {_connections.Count}");
@@ -431,11 +444,12 @@ internal sealed class StreamServer : IDisposable
             connection.SendState(ViewerProtocol.Serialize(Control.GetState()));
             connection.Reconcile();
         }
-        catch
+        catch (Exception ex)
         {
             // Left registered, it would count as a viewer for ever and keep the screens captured.
+            AppLog.Error($"Could not set up client {connection.Name}: {ex.Message}");
             connection.Close("it could not be set up");
-            throw;
+            return null;
         }
 
         Changed?.Invoke();
