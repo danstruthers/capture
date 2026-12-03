@@ -28,6 +28,12 @@ internal sealed unsafe class Mp4File
 
     public double VideoSeconds { get; private set; }
 
+    /// <summary>When the first video frame starts, in seconds.</summary>
+    public double FirstVideoFrameStart { get; private set; }
+
+    /// <summary>When the last video frame starts, and how long it lasts, in seconds: what the file says, for messages.</summary>
+    public (double Start, double Duration) LastVideoFrame { get; private set; }
+
     public bool HasAudio { get; private set; }
 
     public int AudioSampleRate { get; private set; }
@@ -118,6 +124,11 @@ internal sealed unsafe class Mp4File
                 long duration = 0;
                 sample->GetSampleDuration(&duration);
                 end = Math.Max(end, time + duration);
+                LastVideoFrame = (time / (double)MediaClock.TicksPerSecond, duration / (double)MediaClock.TicksPerSecond);
+                if (VideoFrames == 0)
+                {
+                    FirstVideoFrameStart = time / (double)MediaClock.TicksPerSecond;
+                }
                 VideoFrames++;
                 Com.Release(sample);
             }
