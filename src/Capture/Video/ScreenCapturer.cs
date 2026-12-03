@@ -26,7 +26,7 @@ internal enum CaptureMethod
 /// screen: slower, but it works everywhere.
 /// </para>
 /// </summary>
-internal sealed unsafe class ScreenCapturer : IFrameSource
+internal sealed unsafe class ScreenCapturer : IScreenSource
 {
     // Desktop duplication that failed is tried again after 1 s, 2 s, 4 s, ... up to 30 s: each try
     // makes a Direct3D device on the capture thread.

@@ -474,6 +474,12 @@ up front and later, what a slow viewer is sent (the newest picture of each strea
 second of audio), letting go of a viewer that stopped reading or whose send failed, remote
 control and its refusals, and that a real WebRTC offer names the stream of each video section.
 
+The capture session is tested on a stand-in machine (`FakeSessionHost`: screens and a camera that
+exist only in the test, with the real encoder and recorder): a layout change, and the recording
+carrying on in new files; a layout that cannot be set up being refused with nothing changed; a
+camera that fails being dropped while the screens carry on; screens that fail ending the capture,
+said once; and shutting down saving playable files and letting go of every source.
+
 Camera modes are chosen, and cameras found by number and name, in tests with made-up cameras;
 with a real camera, tests check that it delivers pictures only while they are wanted and that its
 stream is encoded at its own frame rate.

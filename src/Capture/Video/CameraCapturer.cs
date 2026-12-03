@@ -25,7 +25,7 @@ namespace Capture.Video;
 /// <see cref="StallTimeout"/>, which aborts the read the reader thread is stuck in.
 /// </para>
 /// </summary>
-internal sealed unsafe class CameraCapturer : IFrameSource
+internal sealed unsafe class CameraCapturer : ICameraSource
 {
     private const uint FirstVideoStream = unchecked((uint)MF_SOURCE_READER_FIRST_VIDEO_STREAM);
 

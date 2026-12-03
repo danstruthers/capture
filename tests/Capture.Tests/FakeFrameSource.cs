@@ -8,7 +8,7 @@ namespace Capture.Tests;
 /// captures, so every frame differs. A test decides whether it has a picture and whether it can be
 /// captured right now, and can see how the pipeline drives it.
 /// </summary>
-internal sealed unsafe class FakeFrameSource : IFrameSource
+internal unsafe class FakeFrameSource : IFrameSource
 {
     private readonly object _lock = new();
     private readonly List<bool> _activeChanges = [];
@@ -72,9 +72,17 @@ internal sealed unsafe class FakeFrameSource : IFrameSource
 
     public bool IsDisposed { get; private set; }
 
+    /// <summary>When set, <see cref="Capture"/> throws it, as a source that broke for good.</summary>
+    public Exception? FailWith { get; set; }
+
     public bool Capture(out string? problem)
     {
         int count = Interlocked.Increment(ref _captures);
+        if (FailWith is { } failure)
+        {
+            throw failure;
+        }
+
         if (!_available)
         {
             problem = "unavailable";

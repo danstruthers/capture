@@ -51,3 +51,25 @@ internal interface IFrameSource : IDisposable
     /// </summary>
     void SetActive(bool active);
 }
+
+/// <summary>A screen, or the whole desktop: <see cref="ScreenCapturer"/>, or a stand-in in tests.</summary>
+internal interface IScreenSource : IFrameSource
+{
+    /// <summary>The part of the desktop it shows.</summary>
+    CaptureArea Area { get; }
+}
+
+/// <summary>A camera: <see cref="CameraCapturer"/>, or a stand-in in tests.</summary>
+internal interface ICameraSource : IFrameSource
+{
+    CameraDevice Device { get; }
+
+    /// <summary>Every mode the camera offers.</summary>
+    IReadOnlyList<CameraMode> Modes { get; }
+
+    /// <summary>The mode it runs in.</summary>
+    CameraMode Mode { get; }
+
+    /// <summary>The mode it would run in at this frame rate; null if it offers none.</summary>
+    CameraMode? ModeFor(int fps);
+}

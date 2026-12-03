@@ -1,0 +1,71 @@
+using System.Collections.Concurrent;
+using Capture.Video;
+
+namespace Capture.Tests;
+
+/// <summary>A screen or the desktop for <see cref="CaptureSession"/> tests: a <see cref="FakeFrameSource"/> of the area's size.</summary>
+internal sealed class FakeScreen(CaptureArea area) : FakeFrameSource(area.Id, area.Width, area.Height), IScreenSource
+{
+    public CaptureArea Area { get; } = area;
+}
+
+/// <summary>A camera for <see cref="CaptureSession"/> tests, with one mode.</summary>
+internal sealed class FakeCamera(CameraDevice device) : FakeFrameSource("camera", TestFrames.Width, TestFrames.Height), ICameraSource
+{
+    public static readonly CameraMode OnlyMode = new(Guid.Empty, TestFrames.Width, TestFrames.Height, 30);
+
+    public CameraDevice Device { get; } = device;
+
+    public IReadOnlyList<CameraMode> Modes { get; } = [OnlyMode];
+
+    public CameraMode Mode => OnlyMode;
+
+    public CameraMode? ModeFor(int fps) => OnlyMode;
+}
+
+/// <summary>
+/// A machine for <see cref="CaptureSession"/> tests: screens of the test frames' size side by side,
+/// cameras that exist only in name, the stand-in audio devices, and the real software encoder.
+/// Keeps every source it opened.
+/// </summary>
+internal sealed class FakeSessionHost
+{
+    public FakeSessionHost(int screens = 2, params string[] cameras)
+    {
+        Displays = [.. Enumerable.Range(0, screens).Select(i => new DisplayInfo(i, $@"\\.\DISPLAY{i + 1}", i * TestFrames.Width, 0, TestFrames.Width, TestFrames.Height, i == 0))];
+        Cameras = [.. cameras.Select((name, i) => new CameraDevice($"camera-id-{i}", name, i + 1))];
+        Host = new SessionHost(
+            SelectDisplays,
+            (area, _, _) => Keep(new FakeScreen(area)),
+            (device, _, _, _) => Keep(new FakeCamera(device)),
+            () => Cameras,
+            new FakeAudioEndpoints(),
+            (config, _) => H264Encoders.CreateSoftware(config));
+    }
+
+    public SessionHost Host { get; }
+
+    public IReadOnlyList<DisplayInfo> Displays { get; set; }
+
+    public IReadOnlyList<CameraDevice> Cameras { get; set; }
+
+    /// <summary>When set, looking up the screens fails with this, as when a screen named in the options was unplugged.</summary>
+    public string? ScreensMissing { get; set; }
+
+    /// <summary>Every source opened, in order.</summary>
+    public ConcurrentQueue<FakeFrameSource> Opened { get; } = new();
+
+    public IEnumerable<FakeScreen> Screens => Opened.OfType<FakeScreen>();
+
+    public IEnumerable<FakeCamera> CamerasOpened => Opened.OfType<FakeCamera>();
+
+    private IReadOnlyList<DisplayInfo> SelectDisplays(IReadOnlyCollection<int>? numbers) =>
+        ScreensMissing is { } missing ? throw new ArgumentException(missing) : Displays;
+
+    private T Keep<T>(T source)
+        where T : FakeFrameSource
+    {
+        Opened.Enqueue(source);
+        return source;
+    }
+}

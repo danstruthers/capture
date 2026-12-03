@@ -37,6 +37,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private const long ScreenCheckMilliseconds = 1000;
 
     private readonly Options _options;
+    private readonly SessionHost _host;
     private readonly MediaClock _clock = new();
     private readonly VideoSettings _videoSettings;
     private readonly AudioMixer? _audio;
@@ -78,9 +79,11 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// <param name="screens">The screens to capture, as the options name them (<see cref="DisplayInfo.Select"/>).</param>
     /// <param name="audioSelection">What to record audio from (<see cref="AudioSelection"/>), when audio is on.</param>
     /// <param name="camera">The camera to capture as well, if any. If it cannot be used, the capture starts without it and viewers are told why.</param>
-    public CaptureSession(Options options, IReadOnlyList<DisplayInfo> screens, IReadOnlyList<string> audioSelection, CameraDevice? camera = null)
+    /// <param name="host">The machine's screens, cameras, audio devices and encoders: <see cref="SessionHost.Real"/>, unless a test puts stand-ins in their place.</param>
+    public CaptureSession(Options options, IReadOnlyList<DisplayInfo> screens, IReadOnlyList<string> audioSelection, CameraDevice? camera = null, SessionHost? host = null)
     {
         _options = options;
+        _host = host ?? SessionHost.Real;
         _frameRate = options.Fps;
         _cameraFrameRate = options.CameraFps;
         _layout = options.Layout;
@@ -104,7 +107,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         {
             if (options.Audio)
             {
-                var supervisor = new AudioDeviceSupervisor(_clock, AudioDevices.System, audioSelection);
+                var supervisor = new AudioDeviceSupervisor(_clock, _host.AudioEndpoints, audioSelection);
                 _audio = new AudioMixer(_clock, supervisor);
                 Log.Info($"Audio: {DescribeAudioSelection(supervisor)} -> 16-bit PCM, {PcmFormat.SampleRate} Hz, mono");
             }
@@ -355,8 +358,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         }
 
         if (settings.Camera is { } camera && camera != ConfigureRequest.NoCamera
-            && (_camera?.Source as CameraCapturer)?.Device.Id != camera
-            && !CameraDevices.Enumerate().Any(device => device.Id == camera))
+            && (_camera?.Source as ICameraSource)?.Device.Id != camera
+            && !_host.ListCameras().Any(device => device.Id == camera))
         {
             throw new RefusedException("camera: that camera is not connected (any more).");
         }
@@ -365,7 +368,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         {
             try
             {
-                DisplayInfo.Select(_options.Screens);
+                _host.SelectDisplays(_options.Screens);
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
@@ -395,7 +398,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             IReadOnlyList<DisplayInfo> displays;
             try
             {
-                displays = DisplayInfo.Select(_options.Screens);
+                displays = _host.SelectDisplays(_options.Screens);
             }
             catch (ArgumentException ex)
             {
@@ -563,7 +566,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     {
         IFrameSource source = pipeline.Source;
         H264EncoderConfig config = pipeline.Config;
-        string where = source is ScreenCapturer screen ? $" at ({screen.Area.Left},{screen.Area.Top})" : string.Empty;
+        string where = source is IScreenSource screen ? $" at ({screen.Area.Left},{screen.Area.Top})" : string.Empty;
         Log.Info($"  {pipeline.Name}: {source.Width}x{source.Height}{where} -> {config.Width}x{config.Height} @ {config.Fps} fps, " +
                  $"H.264 {config.Profile} {config.BitrateBps / 1000} kbit/s; {pipeline.CaptureMethod}; " +
                  $"{pipeline.EncoderName} ({(pipeline.EncoderIsHardware ? "hardware" : "software")})");
@@ -588,8 +591,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         {
             foreach (CaptureArea area in areas)
             {
-                var capturer = new ScreenCapturer(area, _videoSettings.DrawCursor, _videoSettings.CaptureMethod);
-                created.Add(new VideoPipeline(capturer, _videoSettings with { Fps = _frameRate }, _clock));
+                IScreenSource capturer = _host.OpenScreen(area, _videoSettings.DrawCursor, _videoSettings.CaptureMethod);
+                created.Add(new VideoPipeline(capturer, _videoSettings with { Fps = _frameRate }, _clock, _host.CreateEncoder));
             }
         }
         catch
@@ -623,8 +626,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// </summary>
     private VideoPipeline CreateCameraPipeline(CameraDevice device, int fps, IReadOnlyList<CameraMode>? modes = null)
     {
-        var capturer = new CameraCapturer(device, fps, VideoPipeline.MaxOutputSize(_videoSettings), modes);
-        var pipeline = new VideoPipeline(capturer, _videoSettings with { Fps = fps }, _clock);
+        ICameraSource capturer = _host.OpenCamera(device, fps, VideoPipeline.MaxOutputSize(_videoSettings), modes);
+        var pipeline = new VideoPipeline(capturer, _videoSettings with { Fps = fps }, _clock, _host.CreateEncoder);
         Log.Info("Video: the camera");
         LogPipeline(pipeline);
         if (capturer.Mode.Fps + 0.1 < fps)
@@ -649,7 +652,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             _server?.SendVideo(id, frame);
         };
         pipeline.JpegEncoded += frame => _server?.SendPicture(id, frame);
-        if (pipeline.Source is CameraCapturer)
+        if (pipeline.Source is ICameraSource)
         {
             pipeline.Faulted += exception => OnCameraFaulted(pipeline, exception);
         }
@@ -673,13 +676,13 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
     /// <summary>Identifies a stream in binary messages.</summary>
     private static int NumberOf(VideoPipeline pipeline) =>
-        pipeline.Source is ScreenCapturer screen ? screen.Area.Number : CameraDevices.StreamNumber;
+        pipeline.Source is IScreenSource screen ? screen.Area.Number : CameraDevices.StreamNumber;
 
     /// <summary>The "sources" part of the state: one stream.</summary>
     private SourceInfo DescribeSource(VideoPipeline pipeline)
     {
         H264EncoderConfig config = pipeline.Config;
-        CaptureArea? area = (pipeline.Source as ScreenCapturer)?.Area;
+        CaptureArea? area = (pipeline.Source as IScreenSource)?.Area;
         SourceKind kind = area is null ? SourceKind.Camera : area.Id == CaptureArea.DesktopId ? SourceKind.Desktop : SourceKind.Screen;
         return new SourceInfo(
             pipeline.Id,
@@ -737,7 +740,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// <summary>The "camera" part of the state.</summary>
     private CameraState DescribeCamera()
     {
-        CameraCapturer? capturer = _pipelines.Select(p => p.Source).OfType<CameraCapturer>().FirstOrDefault();
+        ICameraSource? capturer = _pipelines.Select(p => p.Source).OfType<ICameraSource>().FirstOrDefault();
         var devices = ConnectedCameras().Select(camera => new CameraEntry(camera.Id, camera.Name, camera.Id == capturer?.Device.Id)).ToList();
         if (capturer is not null && !devices.Any(entry => entry.Selected))
         {
@@ -758,7 +761,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
     /// <summary>The connected cameras, listed again at most every two seconds.</summary>
     private IReadOnlyList<CameraDevice> ConnectedCameras() =>
-        Listed(ref _cameras, ref _camerasListedAt, CameraDevices.Enumerate, "cameras");
+        Listed(ref _cameras, ref _camerasListedAt, _host.ListCameras, "cameras");
 
     private IReadOnlyList<T> Listed<T>(ref IReadOnlyList<T> list, ref long? listedAt, Func<IReadOnlyList<T>> enumerate, string what)
     {
@@ -827,7 +830,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             return;
         }
 
-        if (_camera?.Source is CameraCapturer capturer && capturer.ModeFor(fps) != capturer.Mode)
+        if (_camera?.Source is ICameraSource capturer && capturer.ModeFor(fps) != capturer.Mode)
         {
             ReplaceCamera(capturer.Device, fps, capturer.Modes);
         }
@@ -857,9 +860,9 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                     Publish();
                 }
             }
-            else if ((_camera?.Source as CameraCapturer)?.Device.Id != id)
+            else if ((_camera?.Source as ICameraSource)?.Device.Id != id)
             {
-                CameraDevice device = CameraDevices.Enumerate().FirstOrDefault(camera => camera.Id == id)
+                CameraDevice device = _host.ListCameras().FirstOrDefault(camera => camera.Id == id)
                     ?? throw new RefusedException("That camera is not connected (any more).");
                 int opened = fps ?? _cameraFrameRate;
                 ReplaceCamera(device, opened);
@@ -1039,7 +1042,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             parts.Add($"{_server.ViewerCount} watching");
         }
 
-        if (_pipelines.Any(pipeline => pipeline.Source is CameraCapturer && pipeline.IsCapturing))
+        if (_pipelines.Any(pipeline => pipeline.Source is ICameraSource && pipeline.IsCapturing))
         {
             parts.Add("camera on");
         }
@@ -1078,7 +1081,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         IReadOnlyList<DisplayInfo> displays;
         try
         {
-            displays = DisplayInfo.Select(_options.Screens);
+            displays = _host.SelectDisplays(_options.Screens);
             _screenCheckFailure = null;
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
