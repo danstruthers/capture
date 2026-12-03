@@ -32,7 +32,11 @@ param(
     [string]$Bind = '127.0.0.1',
 
     # Keep the recordings and logs (in a folder under the temp directory) instead of deleting them.
-    [switch]$KeepOutput
+    [switch]$KeepOutput,
+
+    # This PC is meant to have everything the checks use (two screens, a camera, audio devices): a
+    # check that would be skipped for want of one fails instead. For the development PC.
+    [switch]$Require
 )
 
 $ErrorActionPreference = 'Stop'
@@ -166,7 +170,10 @@ function Assert-Eventually([string]$what, [string]$condition, [int]$timeoutSecon
     Write-Result $false $what "still false after $timeoutSeconds s: $condition$(if ($lastError) { " ($lastError)" })"
 }
 
-function Write-Skipped([string]$what) { Write-Host "  (skipped: $what)" }
+function Write-Skipped([string]$what) {
+    if ($Require) { Write-Result $false "not skipped, as -Require says: $what" }
+    else { Write-Host "  (skipped: $what)" }
+}
 
 function Assert-That([string]$what, [bool]$condition, [string]$detail = '') { Write-Result $condition $what $detail }
 

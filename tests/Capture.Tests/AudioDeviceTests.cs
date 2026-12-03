@@ -90,6 +90,21 @@ public sealed class AudioDeviceTests
 
         Assert.True(mixer.FramesProduced >= 25, $"only {mixer.FramesProduced} frames in 3 s");
 
+        // The mixer makes frames of silence too, so its count proves little: each device's audio
+        // has to land where it was captured, at the present on the session clock. A recording
+        // device always delivers; a playback device only while something plays.
+        Thread.Sleep(1000);
+        long now = PcmFormat.TimeToSample(clock.Now);
+        foreach (IAudioSource source in mixer.Devices.Current.Sources)
+        {
+            long end = source.Timeline.End;
+            if (source is RecordingDeviceSource || end >= 0)
+            {
+                long behindMs = (now - end) * 1000 / PcmFormat.SampleRate;
+                Assert.True(Math.Abs(behindMs) <= 300, $"{source.Name}: its newest audio is {behindMs} ms away from the present (at sample {end}, the present is {now})");
+            }
+        }
+
         mixer.SetActive(false);
         Assert.All(mixer.Devices.GetEntries(), input => Assert.Equal(AudioEntryState.Idle, input.State));
         Assert.True(mixer.Devices.WaitUntilSettled(TimeSpan.FromSeconds(10)), "the devices are still closing after 10 s");

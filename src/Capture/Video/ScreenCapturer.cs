@@ -133,6 +133,12 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
     /// <summary>A screen always has a picture to send, even if only the last one before the lock screen.</summary>
     public bool HasPicture => true;
 
+    /// <summary>For tests: how many of the area's screens the last <see cref="Capture(out int)"/> read through desktop duplication (the rest came from GDI).</summary>
+    internal int ScreensDuplicated { get; private set; }
+
+    /// <summary>How many screens the area has.</summary>
+    internal int ScreenCount => _outputs.Length;
+
     public string Method
     {
         get
@@ -154,6 +160,7 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
     {
         errorCode = 0;
         bool captured = true;
+        int duplicated = 0;
         long now = Stopwatch.GetTimestamp();
 
         // Queue the GPU copies of every screen first, then read them back, so the transfers overlap.
@@ -169,6 +176,7 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
                 IntPtr destination = Pixels + output.Y * Stride + output.X * 4;
                 if (output.Duplication!.Read(destination, Stride))
                 {
+                    duplicated++;
                     continue;
                 }
 
@@ -192,6 +200,7 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
 
         // GDI batches drawing calls; flush before the pixels are read directly.
         GdiFlush();
+        ScreensDuplicated = duplicated;
         return captured;
     }
 

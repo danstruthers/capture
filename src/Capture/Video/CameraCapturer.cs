@@ -50,6 +50,7 @@ internal sealed unsafe class CameraCapturer : ICameraSource
     private bool _fresh;
     private bool _hasPicture;
     private long _framesReceived;
+    private int _timesOpened;
     private string? _problem;
     private volatile bool _active;
     private volatile bool _stopping;
@@ -69,6 +70,7 @@ internal sealed unsafe class CameraCapturer : ICameraSource
         if (modes is null)
         {
             using CameraReader reader = CameraReader.Open(device);
+            _timesOpened++;
             modes = reader.ListModes();
         }
 
@@ -127,6 +129,9 @@ internal sealed unsafe class CameraCapturer : ICameraSource
 
     /// <summary>How many pictures the camera has delivered.</summary>
     public long FramesReceived => Interlocked.Read(ref _framesReceived);
+
+    /// <summary>For tests: how many times the camera has been opened, to list its modes or to read from it.</summary>
+    internal int TimesOpened => Volatile.Read(ref _timesOpened);
 
     /// <summary>Why the camera is not delivering pictures right now, or null.</summary>
     public string? Problem
@@ -271,6 +276,7 @@ internal sealed unsafe class CameraCapturer : ICameraSource
                     try
                     {
                         reader = CameraReader.Open(Device);
+                        Interlocked.Increment(ref _timesOpened);
                         lock (_readerLock)
                         {
                             _reader = reader;

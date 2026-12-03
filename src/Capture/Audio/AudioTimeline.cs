@@ -23,6 +23,18 @@ internal sealed class AudioTimeline
     private readonly object _lock = new();
     private long _end = -1; // absolute index one past the newest sample; -1 until the first write
 
+    /// <summary>For tests: the position one past the newest sample (in samples on the session clock), or -1 before the first write.</summary>
+    internal long End
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _end;
+            }
+        }
+    }
+
     /// <summary>Adds samples that were captured starting at <paramref name="captureTime"/> on the session clock.</summary>
     public void Write(long captureTime, ReadOnlySpan<short> samples)
     {

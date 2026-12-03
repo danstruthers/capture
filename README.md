@@ -489,6 +489,19 @@ screens, audio devices, a camera, Media Foundation (Windows Server and N edition
 Without them those tests are reported as skipped, with the reason; they never pass without
 checking.
 
+A skip can also hide a fault: if finding the camera broke, the camera tests would quietly skip.
+On a PC that has these things, say so, and they become failures instead:
+
+```powershell
+$env:CAPTURE_TEST_REQUIRE = 'Screen,TwoScreens,DesktopDuplication,AudioDevices,Camera,MediaFoundation'
+dotnet test                     # a test that needs one of them runs even if it seems to be missing
+./tests/EndToEnd.ps1 -Require   # a check that would be skipped fails instead
+```
+
+The hardware tests check what their names say: that desktop duplication really read every screen
+(not GDI standing in for it), that a camera is opened only when its pictures are wanted, and that
+each recording device's audio lands at the present on the session clock.
+
 The end-to-end test also chooses screens, zooms, pops a screen out into its own window and back,
 ticks and unticks audio devices, switches between the two layouts, and (with a camera) captures
 the camera at its own frame rate, records it, shows it as JPEG and switches it off. It runs the capture client

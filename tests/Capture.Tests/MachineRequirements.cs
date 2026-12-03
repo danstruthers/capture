@@ -139,8 +139,24 @@ internal static unsafe class Machine
 
     public static bool HasMediaFoundation => s_mediaFoundation.Value;
 
-    /// <summary>Why this machine cannot run a test that needs <paramref name="needs"/>, or null if it can.</summary>
-    public static string? Lacks(Needs needs)
+    /// <summary>
+    /// What this machine must have, from CAPTURE_TEST_REQUIRE (names of <see cref="Needs"/>, separated
+    /// by commas: "Camera,DesktopDuplication,TwoScreens"). On a machine that is meant to have them, a
+    /// test that needs one is never skipped: if the thing is missing, or the product cannot find it
+    /// any more, the test runs and fails rather than passing quietly as skipped.
+    /// </summary>
+    public static Needs Required { get; } = ReadRequired(out s_unknownRequirements);
+
+    /// <summary>Names in CAPTURE_TEST_REQUIRE that are not <see cref="Needs"/>; a test reports them.</summary>
+    public static IReadOnlyList<string> UnknownRequirements => s_unknownRequirements;
+
+    private static readonly IReadOnlyList<string> s_unknownRequirements;
+
+    /// <summary>Why a test that needs <paramref name="needs"/> is skipped on this machine, or null if it runs.</summary>
+    public static string? Lacks(Needs needs) => Missing(needs & ~Required);
+
+    /// <summary>Why this machine cannot do what <paramref name="needs"/> says, or null if it can; whatever is required.</summary>
+    public static string? Missing(Needs needs)
     {
         if (needs.HasFlag(Needs.Screen) && Displays.Count == 0)
         {
@@ -178,6 +194,26 @@ internal static unsafe class Machine
         }
 
         return null;
+    }
+
+    private static Needs ReadRequired(out IReadOnlyList<string> unknown)
+    {
+        var required = (Needs)0;
+        var notNeeds = new List<string>();
+        foreach (string name in (Environment.GetEnvironmentVariable("CAPTURE_TEST_REQUIRE") ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (Enum.TryParse(name, ignoreCase: true, out Needs need) && Enum.IsDefined(need))
+            {
+                required |= need;
+            }
+            else
+            {
+                notNeeds.Add(name);
+            }
+        }
+
+        unknown = notNeeds;
+        return required;
     }
 
     /// <summary>A point of the desktop rectangle that no screen covers, if there is one.</summary>

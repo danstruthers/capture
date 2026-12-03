@@ -85,15 +85,20 @@ public class ScreenCaptureTests
             Assert.Equal((area.Width, area.Height), (duplication.Width, duplication.Height));
 
             // GDI's top-down BGRX copy is the reference. The desktop may change between the two grabs,
-            // so compare coarse cell averages and allow a few attempts.
+            // so compare coarse cell averages and allow a few attempts. A screen whose duplication
+            // was not ready, or was lost, is copied with GDI instead: such an attempt compares GDI
+            // with GDI, and does not count.
             double difference = double.MaxValue;
-            for (int attempt = 0; attempt < 5 && difference > 6; attempt++)
+            for (int attempt = 0; attempt < 10 && (difference > 6 || duplication.ScreensDuplicated < duplication.ScreenCount); attempt++)
             {
                 Assert.True(duplication.Capture(out _));
                 Assert.True(gdi.Capture(out _));
                 difference = MeanDifference(CellAverages(duplication), CellAverages(gdi));
             }
 
+            Assert.True(
+                duplication.ScreensDuplicated == duplication.ScreenCount,
+                $"Only {duplication.ScreensDuplicated} of {duplication.ScreenCount} screens were read through desktop duplication; the others fell back to GDI ({duplication.Method}).");
             Assert.True(difference <= 6, $"The two capture methods differ by {difference:0.0} levels on average: the duplicated picture of {area} is flipped, shifted or has its colour channels in another order.");
         }
     }

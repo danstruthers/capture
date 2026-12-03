@@ -99,11 +99,13 @@ public sealed class CameraTests
     {
         using var camera = new CameraCapturer(Machine.Cameras[0], 30);
         Assert.Equal((camera.Mode.Width & ~1, camera.Mode.Height & ~1), (camera.Width, camera.Height));
-        Assert.Equal(0, camera.FramesReceived); // not opened until wanted
+        Assert.Equal(1, camera.TimesOpened); // only to list its modes: not for pictures until they are wanted
+        Assert.Equal(0, camera.FramesReceived);
         Assert.False(camera.HasPicture);
 
         camera.SetActive(true);
         Assert.True(SpinWait.SpinUntil(() => camera.FramesReceived >= 10, Patience), $"no pictures from {camera.Name}: {camera.Problem}");
+        Assert.Equal(2, camera.TimesOpened);
         Assert.True(camera.Capture(out string? problem), problem);
         Assert.True(camera.HasPicture);
         Assert.Null(camera.Problem);
@@ -129,6 +131,8 @@ public sealed class CameraTests
         Assert.Same(first.Modes, second.Modes);
         Assert.Equal(second.ModeFor(15), second.Mode);
         Assert.True(second.Mode.Width <= first.Mode.Width);
+        Thread.Sleep(500); // time enough to open it, if it wrongly were
+        Assert.Equal(0, second.TimesOpened);
         Assert.Equal(0, second.FramesReceived);
     }
 
