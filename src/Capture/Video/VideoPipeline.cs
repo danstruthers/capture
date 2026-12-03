@@ -395,7 +395,8 @@ internal sealed unsafe class VideoPipeline : IDisposable
             // copied again. H.264 re-encodes the picture it has; JPEG viewers keep theirs, with a
             // fresh one at least every JpegRefreshInterval.
             bool h264HasPicture = false;
-            long jpegSentAt = long.MinValue;
+            bool jpegHasPicture = false;
+            long jpegSentAt = 0;
 
             while (!_stopping)
             {
@@ -409,7 +410,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
                     _captureProblem = null; // nothing is known about pictures nobody takes
                     next = _clock.Now;
                     h264HasPicture = false;
-                    jpegSentAt = long.MinValue;
+                    jpegHasPicture = false;
                     continue;
                 }
 
@@ -497,11 +498,13 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
                 if (!wantJpeg)
                 {
-                    jpegSentAt = long.MinValue;
+                    jpegHasPicture = false;
                 }
-                else if (changed || now - jpegSentAt >= JpegRefreshInterval)
+                else if (changed || !jpegHasPicture || now - jpegSentAt >= JpegRefreshInterval)
                 {
+                    jpegHasPicture = true;
                     jpegSentAt = now;
+
                     // One slot, newest frame wins: JPEG viewers get the latest picture the encoder has time for.
                     var pending = new PendingFrame(CopyFrame(now, interval), now);
                     if (Interlocked.Exchange(ref _jpegPending, pending) is { } replaced)

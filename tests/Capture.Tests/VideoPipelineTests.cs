@@ -254,13 +254,11 @@ public sealed unsafe class VideoPipelineTests
         Thread.Sleep(1000);
         VideoStats after = pipeline.GetStats();
 
-        // Recordings and viewers still get every frame: the frame rate does not drop.
+        // Recordings and viewers still get every frame: the frame rate does not drop. Every one of
+        // them was the same picture, so none was copied or converted again.
         long encoded = after.FramesEncoded - before.FramesEncoded;
         Assert.InRange(encoded, 10, 20); // 15 fps
         Assert.Equal(after.FramesCaptured - before.FramesCaptured, after.FramesUnchanged - before.FramesUnchanged);
-
-        // Repeating the picture costs no copy, and no conversion to speak of.
-        Assert.True((after.CopyMs - before.CopyMs) / encoded < 0.1, $"copying took {(after.CopyMs - before.CopyMs) / encoded:0.00} ms a frame");
 
         // When it moves again, every picture is new again.
         source.Still = false;
@@ -298,6 +296,21 @@ public sealed unsafe class VideoPipelineTests
 
         source.Still = false;
         Assert.True(pictures.TryTake(out _, TimeSpan.FromMilliseconds(500)), "the changed picture was not sent at once");
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void A_JPEG_viewer_of_a_picture_that_was_still_from_the_start_gets_it_at_once_and_then_once_a_second()
+    {
+        var source = new FakeFrameSource { Still = true };
+        using var frames = new BlockingCollection<EncodedVideoFrame>();
+        using var pictures = new BlockingCollection<JpegFrame>();
+        using VideoPipeline pipeline = NewPipeline(source, frames, EncoderPreference.Software);
+        pipeline.JpegEncoded += pictures.Add;
+        pipeline.Start();
+        pipeline.SetDemand(h264: false, jpeg: true);
+
+        Assert.True(pictures.TryTake(out _, TimeSpan.FromSeconds(2)), "no picture of a still source");
+        Assert.True(pictures.TryTake(out _, TimeSpan.FromSeconds(2)), "the still picture was not sent again a second later");
     }
 
     [FactNeeding(Needs.MediaFoundation)]

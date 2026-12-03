@@ -17,14 +17,17 @@ internal sealed class StatusLine : IDisposable
     private readonly Mp4Recorder _recorder;
     private readonly AudioMixer? _audio;
     private readonly StreamServer? _server;
-    private readonly Timer _timer;
+    private readonly Thread _thread;
+    private readonly ManualResetEventSlim _stop = new(false);
 
-    // The figures at the last line, to report the change since. Only the timer thread uses them.
+    // The figures at the last line, to report the change since. Only the status line's thread uses them.
     // By pipeline, not by stream id: a stream that is rebuilt (a new camera, a new layout) keeps its id but starts counting again.
     private readonly Dictionary<VideoPipeline, VideoStats> _lastStats = [];
     private long _lastAudioFrames;
     private long _lastTime;
     private bool _wasIdle;
+    private volatile bool _disposed;
+    private int _failed;
 
     /// <param name="pipelines">The current streams; they change with the layout.</param>
     public StatusLine(TimeSpan interval, MediaClock clock, Func<IReadOnlyList<VideoPipeline>> pipelines, Mp4Recorder recorder, AudioMixer? audio, StreamServer? server)
@@ -35,10 +38,26 @@ internal sealed class StatusLine : IDisposable
         _audio = audio;
         _server = server;
         _lastTime = clock.Now;
-        _timer = new Timer(_ => Print(), null, interval, interval);
+
+        // A thread of its own rather than a thread-pool timer, whose callbacks can wait for a free
+        // pool thread long enough for a short run to end without a single line.
+        _thread = new Thread(() =>
+        {
+            while (!_stop.Wait(interval))
+            {
+                Print();
+            }
+        })
+        { IsBackground = true, Name = "status-line" };
+        _thread.Start();
     }
 
-    public void Dispose() => _timer.Dispose();
+    public void Dispose()
+    {
+        _disposed = true;
+        _stop.Set();
+        _thread.Join(TimeSpan.FromSeconds(2));
+    }
 
     private static string Milliseconds(double value) => value.ToString("0.0", CultureInfo.InvariantCulture);
 
@@ -118,9 +137,17 @@ internal sealed class StatusLine : IDisposable
             _wasIdle = idle;
             _lastTime = now;
         }
-        catch (ObjectDisposedException)
+        catch (ObjectDisposedException) when (_disposed)
         {
-            // The timer fired while the capture client was shutting down.
+            // A line was being made while the capture client shut down.
+        }
+        catch (Exception ex)
+        {
+            // Said once, not every interval: the line is missing, and this says why.
+            if (Interlocked.Exchange(ref _failed, 1) == 0)
+            {
+                Log.Warn($"The status line could not be made: {ex.Message}", ex);
+            }
         }
     }
 
