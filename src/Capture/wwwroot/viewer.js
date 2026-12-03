@@ -94,6 +94,17 @@ const link = {
   lostReason: '',
 };
 
+/** JavaScript errors nothing handled: shown in the log, where they would otherwise go unseen, and kept for checks. */
+const pageErrors = [];
+
+function recordPageError(message) {
+  pageErrors.push(message);
+  log(`Page error: ${message}`, 'error');
+}
+
+window.addEventListener('error', (event) => recordPageError(event.error?.message ?? event.message));
+window.addEventListener('unhandledrejection', (event) => recordPageError(event.reason?.message ?? String(event.reason)));
+
 /** Whether the person has asked for silence; applies to both playback paths. */
 let muted = false;
 
@@ -2077,6 +2088,10 @@ window.captureViewer = {
   },
   get state() {
     return session?.state ?? null;
+  },
+  /** JavaScript errors nothing handled, since the page opened. */
+  get errors() {
+    return [...pageErrors];
   },
   /** For tests: ends the WebRTC session as if the connection had failed. */
   breakWebrtc() {

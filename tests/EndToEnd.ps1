@@ -239,6 +239,29 @@ try {
         Assert-That "$($option -join ' ') is refused as a mistake in the options" ($run.ExitCode -eq 2 -and $message -match '--list-devices') "exit code $($run.ExitCode): $message"
     }
 
+    Write-Host 'The help and the device list'
+    foreach ($info in @(@{ Option = '--help'; Expect = @('Usage: capture') }, @{ Option = '--list-devices'; Expect = @('Screens \(--screens\):', 'Cameras \(--camera\):', 'Audio devices \(--audio-device\):', 'H\.264 encoders \(--encoder\):') })) {
+        $out = Join-Path $work 'info.log'
+        $run = Start-Process -FilePath $captureExe -WorkingDirectory $work -PassThru -Wait -WindowStyle Hidden -ArgumentList @($info.Option) -RedirectStandardOutput $out
+        $text = Get-Content $out -Raw
+        $missing = @($info.Expect | Where-Object { $text -notmatch $_ })
+        Assert-That "capture $($info.Option) exits with 0 and prints what it is for" ($run.ExitCode -eq 0 -and $missing.Count -eq 0) "exit code $($run.ExitCode); missing: $($missing -join ', ')"
+    }
+
+    Write-Host 'Recording on its own, and stopping by itself'
+    $unattended = Join-Path $work 'unattended'
+    $unattendedLog = Join-Path $work 'unattended.log'
+    $run = Start-Process -FilePath $captureExe -WorkingDirectory $work -PassThru -Wait -WindowStyle Hidden `
+        -ArgumentList @('--config', $config, '--no-server', '--duration', '5', '--segment', '2', '--layout', 'desktop', '--output-dir', $unattended, '-o', 'short.mp4', '--stats', '1', '--encoder', $Encoder) `
+        -RedirectStandardOutput $unattendedLog -RedirectStandardError "$unattendedLog.err"
+    $lines = @(Get-Content $unattendedLog)
+    $files = @(Get-ChildItem $unattended -Filter 'short-*.mp4' -ErrorAction SilentlyContinue)
+    $saved = @($lines | Select-String 'Saved .*short-\d+\.mp4')
+    Assert-That 'it exits with 0 when its time is up' ($run.ExitCode -eq 0 -and ($lines | Select-String -SimpleMatch 'Stopped.')) "exit code $($run.ExitCode)"
+    Assert-That 'every segment is saved, and says so' ($files.Count -ge 2 -and $saved.Count -eq $files.Count -and -not ($files | Where-Object Length -lt 10KB)) "files: $(($files | ForEach-Object { "$($_.Name) $($_.Length) bytes" }) -join ', '); 'Saved' lines: $($saved.Count)"
+    $negative = @($lines | Select-String '(?<![\w.])-\d+(\.\d+)? (fps|kbit/s|samples/s)')
+    Assert-That 'the status line shows its figures, and none of them negative' (($lines | Select-String ' fps, capture ') -and $negative.Count -eq 0) ($negative -join ' / ')
+
     # Viewers have to give this: a check below also makes sure that one without it is turned away.
     $token = "end-to-end-$([guid]::NewGuid().ToString('N'))"
 
@@ -296,6 +319,21 @@ try {
     }
     Assert-That 'a client with the token is let in' ((Get-Greeting "$($captureUrl)?token=$token").Message.type -eq 'state')
 
+    # A viewer that vanishes without closing (a crashed browser, a pulled cable) has to be let go,
+    # or it keeps its place among the clients, and its streams captured, for ever.
+    for ($i = 0; $i -lt 5; $i++) {
+        $vanishing = [System.Net.WebSockets.ClientWebSocket]::new()
+        $vanishing.ConnectAsync([Uri]"$($captureUrl)?token=$token", [Threading.CancellationToken]::None).GetAwaiter().GetResult() | Out-Null
+        $vanishing.Abort()
+        $vanishing.Dispose()
+    }
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+        Start-Sleep -Milliseconds 500
+        $clients = (Get-Greeting "$($captureUrl)?token=$token").Message.streaming.clients
+    } while ($clients -ne 2 -and (Get-Date) -lt $deadline)
+    Assert-That 'viewers that vanish without closing are let go' ($clients -eq 2) "$clients clients counted; the page and this check make 2"
+
     $headers = (Invoke-WebRequest $pageRoot -UseBasicParsing).Headers
     Assert-That 'the viewer page may not be put in another site''s frame' ("$($headers['Content-Security-Policy'])" -eq "frame-ancestors 'none'" -and "$($headers['X-Frame-Options'])" -eq 'DENY') "CSP: $($headers['Content-Security-Policy']), X-Frame-Options: $($headers['X-Frame-Options'])"
     $missing = Invoke-WebRequest "$($pageRoot)capture.json" -UseBasicParsing -SkipHttpErrorCheck
@@ -312,6 +350,10 @@ try {
         Assert-Eventually 'the viewer page says why it was turned away' "document.getElementById('status').textContent.includes('refused the connection') && document.getElementById('status').textContent.includes('token')"
         Start-Sleep -Seconds 3
         Assert-That 'and does not keep trying' ((Get-Js "document.getElementById('connect').textContent") -eq 'Connect') "the button says $(Get-Js "document.getElementById('connect').textContent")"
+
+        # The page notices errors nothing handled (the check at the end relies on it).
+        Get-Js "setTimeout(() => { throw new Error('a deliberate error'); }); Promise.reject(new Error('a deliberate rejection')); true" | Out-Null
+        Assert-Eventually 'an error nothing handled is caught and shown in the log' "captureViewer.errors.length === 2 && document.getElementById('log').textContent.includes('Page error: a deliberate error')" 5
     }
     else {
         Assert-That 'the viewer page opens in a tab of its own' $false
@@ -538,6 +580,13 @@ try {
 
     Assert-That 'the page shows no control error' ((Get-Js "document.getElementById('control-note').dataset.kind") -ne 'error') (Get-Js "document.getElementById('control-note').textContent")
 
+    Write-Host 'The page''s own helpers'
+    $codecs = "{mimeType:'video/H264', sdpFmtpLine:'profile-level-id=42e01f'}, {mimeType:'video/H264', sdpFmtpLine:'profile-level-id=4d001f'}, {mimeType:'video/H264', sdpFmtpLine:'profile-level-id=64001f'}, {mimeType:'audio/PCMU', clockRate:8000}"
+    $shown = Get-Js "import('./format.js').then(f => [f.formatBitRate(2500000), f.formatBitRate(96000), f.formatBytes(3 * 1048576), f.formatBytes(2048), f.formatDuration(3725000), f.formatDuration(65000), ...[$codecs].map(f.describeCodec)].join('|'))"
+    Assert-That 'rates, sizes, times and codecs are shown as people read them' ($shown -eq "2.50 Mbit/s|96 kbit/s|3.0 MB|2 KB|1:02:05|01:05|H.264 Constrained Baseline|H.264 Main|H.264 High|G.711 $([char]0xB5)-law, 8 kHz") $shown
+    $read = Get-Js "import('./protocol.js').then(p => { const m = p.parseMediaMessage(new Uint8Array([1, 3, 16, 0, 0, 0, 0, 0, 0, 0, 0xAB, 0xCD]).buffer); return [m.type, m.number, m.payload.length, m.payload[0], p.parseMediaMessage(new Uint8Array(9).buffer) === null].join('|'); })"
+    Assert-That 'binary media messages are read by their header, and a short one is not read at all' ($read -eq '1|3|2|171|true') $read
+
     Write-Host 'Reconnecting after the capture client restarts'
     Invoke-Click ".tile[data-source='$first'] .tile-popout"
     $reconnectPopout = Connect-Page 'popout3' "*popout=$first*"
@@ -561,6 +610,10 @@ try {
         Use-Page 'main'
         Assert-Eventually "closing the pop-out brings $first back" "$stats.tiles.includes('$first')" 10
     }
+
+    Use-Page 'main'
+    $pageErrors = Get-Js 'captureViewer.errors.join(" / ")'
+    Assert-That 'the page had no JavaScript errors in the whole run' ([string]::IsNullOrEmpty($pageErrors)) $pageErrors
 
     Write-Host 'Stopping'
     $stop = Start-Process -FilePath $captureExe -WorkingDirectory $work -ArgumentList @('--stop', '--port', $CapturePort) -PassThru -Wait -WindowStyle Hidden

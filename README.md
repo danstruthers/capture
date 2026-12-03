@@ -170,6 +170,8 @@ messages, `zoom.js`, `pcm-player.js` and `format.js` the parts that stand on the
   page's origin (`--allow-origin`). The page can also be opened as a file; it then connects
   only when asked, to `ws://localhost:8081/` unless `?url=` says otherwise.
 - In the browser console, `captureViewer.stats` and `captureViewer.state` hold the latest numbers.
+  A JavaScript error the page did not handle is shown in its log as "Page error: …", and kept in
+  `captureViewer.errors`.
 
 ## Watching from another PC
 
@@ -445,10 +447,14 @@ unknown fields and message types in JSON.
 ```powershell
 dotnet test                 # unit and Media Foundation round-trip tests
 ./tests/EndToEnd.ps1        # capture client + viewer in headless Edge, driven through every control
+./tests/Churn.ps1           # 200 viewers come and go; the capture client must let go of each
 ```
 
 The end-to-end test needs a build (`dotnet build`), an interactive desktop session, Microsoft Edge
-and PowerShell 7 (`pwsh`).
+and PowerShell 7 (`pwsh`). The churn test needs the same but no browser: it connects, reads,
+chooses streams, changes the frame rate and leaves (closing, or dropping the connection at once or
+midway), a few hundred times, then checks that no client is left over and that the capture
+client's handles, threads and memory are about where they were.
 
 The round-trip tests encode synthetic frames, record them and decode the MP4 files again to check
 the picture (colours, orientation), frame counts, durations, audio, one file per stream, and new
@@ -513,6 +519,12 @@ ticks and unticks audio devices, switches between the two layouts, and (with a c
 the camera at its own frame rate, records it, shows it as JPEG and switches it off. It runs the capture client
 with an empty configuration file, so a local `capture.json` does not change what it tests. When a
 check fails it shows the logs and keeps its output folder.
+
+Before that it runs the capture client on its own: `--help` and `--list-devices`, and a recording
+with no server that stops by itself (`--duration 5 --segment 2`), checking the exit code, that
+every segment was saved and said so, and the status line. It also checks the page's own helpers
+(`format.js`, `protocol.js`), that viewers which vanish without closing are let go, and that the
+page met no JavaScript error in the whole run.
 
 GitHub builds every push to `main` and every pull request and runs `dotnet test`
 (`.github/workflows/build.yml`). Its runners have no screen, camera or audio device, so the tests
