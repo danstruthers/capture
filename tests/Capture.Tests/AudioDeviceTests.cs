@@ -59,6 +59,50 @@ public sealed class AudioDeviceTests
         Assert.Contains("No audio device", Assert.Throws<ArgumentException>(() => AudioDevices.Find("no device is called this")).Message);
     }
 
+    private static readonly AudioDeviceInfo[] Connected =
+    [
+        new("{in-1}", "Microphone (USB Audio)", AudioDeviceKind.Input) { Number = 1, IsDefault = true },
+        new("{in-2}", "Microphone Array (Realtek)", AudioDeviceKind.Input) { Number = 2 },
+        new("{out-1}", "Speakers (Realtek)", AudioDeviceKind.Output) { Number = 3, IsDefault = true },
+        new("{out-2}", "Speakers", AudioDeviceKind.Output) { Number = 4 },
+    ];
+
+    private static readonly AudioDeviceInfo[] Unplugged = [new("{in-3}", "Headset (Bluetooth)", AudioDeviceKind.Input) { IsConnected = false }];
+
+    [Theory]
+    [InlineData("2", "{in-2}")]
+    [InlineData("speakers", "{out-2}")]            // the exact name wins over the names that contain it
+    [InlineData(" usb ", "{in-1}")]                // part of one name; spaces round it do not count
+    [InlineData("headset", "{in-3}")]              // not connected: found among the unplugged ones, recorded once it is back
+    public void A_device_is_found_by_number_exact_name_or_part_of_a_name(string selector, string id)
+    {
+        Assert.Equal(id, AudioDevices.Find(Connected, () => Unplugged, selector).Id);
+    }
+
+    [Theory]
+    [InlineData("5", "Audio device 5 does not exist")]
+    [InlineData("realtek", "matches 2 audio devices")]
+    [InlineData("hdmi", "No audio device has a name containing \"hdmi\"")]
+    public void A_device_that_is_not_there_or_not_named_clearly_is_reported(string selector, string expected)
+    {
+        Assert.Contains(expected, Assert.Throws<ArgumentException>(() => AudioDevices.Find(Connected, () => Unplugged, selector)).Message);
+    }
+
+    [Fact]
+    public void The_unplugged_devices_are_looked_up_only_when_no_connected_one_matches()
+    {
+        int lookedUp = 0;
+        IReadOnlyList<AudioDeviceInfo> Unplugged2()
+        {
+            lookedUp++;
+            return Unplugged;
+        }
+
+        AudioDevices.Find(Connected, Unplugged2, "usb");
+        AudioDevices.Find(Connected, Unplugged2, "1");
+        Assert.Equal(0, lookedUp);
+    }
+
     [FactNeeding(Needs.AudioDevices | Needs.MediaFoundation)]
     public void Every_device_can_be_recorded_at_once()
     {

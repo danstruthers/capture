@@ -476,7 +476,11 @@ hardware` runs the whole client on it.
 
 The audio mixer is tested with stand-in devices (which devices are open when, default-device
 entries, refusals, slow devices, devices that stop or will not open, the mix itself) and with
-this PC's real devices: every connected device is recorded at once. The viewer protocol (what is
+this PC's real devices: every connected device is recorded at once. Its timing is tested on a
+clock the test moves itself, so nothing waits for real time: each 20 ms window mixed once and
+only when complete, catching up after a short stall and starting again at the present after a
+long one, clipping, a failed device left out at once, retries after 2, 4, 8 ... seconds up to a
+limit, and a device that does not answer in time being refused. The viewer protocol (what is
 accepted and refused, the state's JSON, the binary framing), the origin check, RTP packetization
 and the command-line options have tests of their own.
 

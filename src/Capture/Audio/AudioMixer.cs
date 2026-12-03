@@ -151,6 +151,17 @@ internal sealed class AudioMixer : IDisposable
         }
     }
 
+    /// <summary>
+    /// For tests, with the mixer not started: mixes the next frame as the mixer thread would, if it
+    /// is due by the clock; null if it is not (or the mixer is not active).
+    /// </summary>
+    internal AudioFrame? MixNext()
+    {
+        Span<short> scratch = stackalloc short[PcmFormat.SamplesPerFrame];
+        Span<int> sum = stackalloc int[PcmFormat.SamplesPerFrame];
+        return TryMixNextFrame(scratch, sum);
+    }
+
     /// <summary>Mixes the next 20 ms window if it is far enough in the past to be complete.</summary>
     private AudioFrame? TryMixNextFrame(Span<short> scratch, Span<int> sum)
     {

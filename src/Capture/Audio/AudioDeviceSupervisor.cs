@@ -51,17 +51,20 @@ internal sealed record OpenAudioSources(IReadOnlyList<IAudioSource> Sources, lon
 internal sealed class AudioDeviceSupervisor : IDisposable
 {
     private static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(2);
-    private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan DefaultMaxRetryDelay = TimeSpan.FromMinutes(1);
 
     /// <summary>How long a device has to record before it counts as working again (see MarkProvenLocked).</summary>
     private static readonly TimeSpan ProvenAfter = TimeSpan.FromSeconds(10);
 
     /// <summary>How long a newly selected device may take to open before the selection is refused.</summary>
-    private static readonly TimeSpan OpenTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan DefaultOpenTimeout = TimeSpan.FromSeconds(15);
 
     private readonly MediaClock _clock;
     private readonly IAudioEndpoints _endpoints;
     private readonly TimeSpan _checkInterval;
+    private readonly TimeProvider _time;
+    private readonly TimeSpan _openTimeout;
+    private readonly TimeSpan _maxRetryDelay;
     private readonly Timer _checkTimer;
     private readonly object _lock = new();
 
@@ -80,11 +83,24 @@ internal sealed class AudioDeviceSupervisor : IDisposable
 
     /// <param name="selection">Device IDs and <see cref="AudioSelection.DefaultInput"/> / <see cref="AudioSelection.DefaultOutput"/>.</param>
     /// <param name="checkInterval">How often the devices are looked at while active; tests turn it off (infinite) and call <see cref="CheckDevices"/> themselves.</param>
-    public AudioDeviceSupervisor(MediaClock clock, IAudioEndpoints endpoints, IEnumerable<string> selection, TimeSpan? checkInterval = null)
+    /// <param name="time">What time it is, for retries and for how long a device has been recording; tests move it on themselves.</param>
+    /// <param name="openTimeout">How long a newly selected device may take to open (15 s).</param>
+    /// <param name="maxRetryDelay">The longest wait before a device that would not open is tried again (a minute).</param>
+    public AudioDeviceSupervisor(
+        MediaClock clock,
+        IAudioEndpoints endpoints,
+        IEnumerable<string> selection,
+        TimeSpan? checkInterval = null,
+        TimeProvider? time = null,
+        TimeSpan? openTimeout = null,
+        TimeSpan? maxRetryDelay = null)
     {
         _clock = clock;
         _endpoints = endpoints;
         _checkInterval = checkInterval ?? CheckInterval;
+        _time = time ?? TimeProvider.System;
+        _openTimeout = openTimeout ?? DefaultOpenTimeout;
+        _maxRetryDelay = maxRetryDelay ?? DefaultMaxRetryDelay;
         _selection = AudioSelection.Normalize(selection);
         _resolved = ResolveAll(_selection);
         _checkTimer = new Timer(_ => CheckDevices(), null, Timeout.Infinite, Timeout.Infinite);
@@ -92,6 +108,8 @@ internal sealed class AudioDeviceSupervisor : IDisposable
 
     /// <summary>The devices open right now; read by the mixer without locking.</summary>
     public OpenAudioSources Current => _current;
+
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     /// <summary>The entries being recorded: device IDs and the stand-ins for the default devices.</summary>
     public IReadOnlyList<string> Selection
@@ -462,7 +480,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
     }
 
     /// <summary>
-    /// Opens devices side by side and waits for all of them, for at most <see cref="OpenTimeout"/>.
+    /// Opens devices side by side and waits for all of them, for at most the open timeout (15 s).
     /// If one fails or does not answer, closes the others (and that one, should it ever answer) and
     /// throws why.
     /// </summary>
@@ -471,7 +489,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
         (AudioDeviceInfo Device, Task<IAudioSource> Task)[] opening = [.. devices.Select(device => (device, OnOwnThread(() => _endpoints.Open(device, _clock))))];
         try
         {
-            Task.WaitAll([.. opening.Select(item => item.Task)], OpenTimeout);
+            Task.WaitAll([.. opening.Select(item => item.Task)], _openTimeout);
         }
         catch (AggregateException)
         {
@@ -487,7 +505,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
 
             string reason = failed.Task.IsFaulted
                 ? failed.Task.Exception!.InnerException!.Message
-                : $"it did not respond within {OpenTimeout.TotalSeconds:0} s.";
+                : $"it did not respond within {_openTimeout.TotalSeconds:0.#} s.";
             throw new RefusedException($"{failed.Device.Name} cannot be recorded: {reason}", failed.Task.Exception?.InnerException);
         }
 
@@ -502,7 +520,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
     private void Reconcile()
     {
         Dictionary<string, AudioDeviceInfo> wanted = Wanted();
-        DateTime now = DateTime.UtcNow;
+        DateTime now = Now;
 
         foreach ((string id, IAudioSource source) in _open.ToArray())
         {
@@ -644,7 +662,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
     private void MarkOpenedLocked(string id, IAudioSource source)
     {
         _open[id] = source;
-        _openedAt[id] = DateTime.UtcNow;
+        _openedAt[id] = Now;
         _openFailures.Remove(id);
         Log.Debug($"Recording {source.Name} ({source.Format}).");
     }
@@ -675,9 +693,9 @@ internal sealed class AudioDeviceSupervisor : IDisposable
     private void RetryLaterLocked(string id)
     {
         TimeSpan delay = _retries.TryGetValue(id, out Retry previous)
-            ? TimeSpan.FromTicks(Math.Min(previous.Delay.Ticks * 2, MaxRetryDelay.Ticks))
+            ? TimeSpan.FromTicks(Math.Min(previous.Delay.Ticks * 2, _maxRetryDelay.Ticks))
             : CheckInterval;
-        _retries[id] = new Retry(DateTime.UtcNow + delay, delay);
+        _retries[id] = new Retry(Now + delay, delay);
     }
 
     /// <summary>Logs a problem once rather than at every check. Called holding _lock.</summary>

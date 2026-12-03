@@ -144,17 +144,20 @@ internal static unsafe class AudioDevices
     /// it is back. Numbers count connected devices only. Throws <see cref="ArgumentException"/> if
     /// the selector matches no device or several.
     /// </summary>
-    public static AudioDeviceInfo Find(string selector)
+    public static AudioDeviceInfo Find(string selector) => Find(Enumerate(), () => List(Wasapi.DisconnectedStates), selector);
+
+    /// <summary><see cref="Find(string)"/> among these devices: the connected ones, and (asked for only when needed) those that are not.</summary>
+    internal static AudioDeviceInfo Find(IReadOnlyList<AudioDeviceInfo> connected, Func<IReadOnlyList<AudioDeviceInfo>> disconnected, string selector)
     {
         string text = selector.Trim();
         if (int.TryParse(text, out int number))
         {
-            return Enumerate().FirstOrDefault(device => device.Number == number)
+            return connected.FirstOrDefault(device => device.Number == number)
                 ?? throw new ArgumentException($"Audio device {number} does not exist.");
         }
 
-        return FindByName(Enumerate(), text)
-            ?? FindByName(List(Wasapi.DisconnectedStates), text)
+        return FindByName(connected, text)
+            ?? FindByName(disconnected(), text)
             ?? throw new ArgumentException($"No audio device has a name containing \"{text}\".");
     }
 

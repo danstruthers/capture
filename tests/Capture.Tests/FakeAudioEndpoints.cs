@@ -142,9 +142,10 @@ internal sealed class FakeAudioEndpoints : IAudioEndpoints
             _attempts.Add(device.Id);
         }
 
-        if (fake.HeldBack)
+        // Bounded, so that a regression that waits for a held-back device fails instead of hanging.
+        if (fake.HeldBack && !_release.Wait(TimeSpan.FromSeconds(10)))
         {
-            _release.Wait();
+            throw new TimeoutException($"{device.Id} was held back and never let open.");
         }
 
         lock (_lock)
@@ -166,15 +167,26 @@ internal sealed class FakeAudioEndpoints : IAudioEndpoints
     }
 }
 
-/// <summary>Has recorded three seconds of its level, from just before it was opened.</summary>
+/// <summary>
+/// Records its level from half a second before it was opened, and always has a second's more than
+/// the clock says: its timeline is filled up whenever it is read, so it never runs dry however
+/// slowly a test runs (the timeline holds only four seconds, so one write could not do).
+/// </summary>
 internal sealed class FakeAudioSource : IAudioSource
 {
+    private readonly object _lock = new();
+    private readonly AudioTimeline _timeline = new();
+    private readonly MediaClock _clock;
+    private readonly short _level;
+    private long _nextSample;
+
     public FakeAudioSource(AudioDeviceInfo device, short level, MediaClock clock)
     {
         Device = device;
-        short[] samples = new short[PcmFormat.SampleRate * 3];
-        Array.Fill(samples, level);
-        Timeline.Write(clock.Now - MediaClock.FromSeconds(0.5), samples);
+        _clock = clock;
+        _level = level;
+        _nextSample = Math.Max(0, PcmFormat.TimeToSample(clock.Now - MediaClock.FromSeconds(0.5)));
+        FillUp();
     }
 
     public AudioDeviceInfo Device { get; }
@@ -185,11 +197,36 @@ internal sealed class FakeAudioSource : IAudioSource
 
     public long Latency => 20 * 10_000;
 
-    public AudioTimeline Timeline { get; } = new();
+    public AudioTimeline Timeline
+    {
+        get
+        {
+            FillUp();
+            return _timeline;
+        }
+    }
 
     public Exception? Failure { get; set; }
 
     public bool Disposed { get; private set; }
 
     public void Dispose() => Disposed = true;
+
+    private void FillUp()
+    {
+        lock (_lock)
+        {
+            long until = PcmFormat.TimeToSample(_clock.Now + MediaClock.FromSeconds(1));
+            _nextSample = Math.Max(_nextSample, until - PcmFormat.SampleRate * 3); // what a slow test skipped has gone by
+            if (until <= _nextSample)
+            {
+                return;
+            }
+
+            short[] samples = new short[until - _nextSample];
+            Array.Fill(samples, _level);
+            _timeline.Write(_nextSample * MediaClock.TicksPerSecond / PcmFormat.SampleRate, samples);
+            _nextSample = until;
+        }
+    }
 }

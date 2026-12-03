@@ -64,6 +64,34 @@ public class CaptureAreaTests
         Assert.Equal((width, height), OutputSize(CaptureArea.ForScreen(Primary), Settings(maxWidth, maxHeight)));
     }
 
+    [Fact]
+    public void Screens_are_chosen_by_number_and_none_named_means_all()
+    {
+        DisplayInfo[] both = [Primary, Left];
+
+        Assert.Equal(both, DisplayInfo.Select(both, null));
+        Assert.Equal(both, DisplayInfo.Select(both, []));
+        Assert.Equal([Left], DisplayInfo.Select(both, [2]));
+        Assert.Equal(both, DisplayInfo.Select(both, [2, 1])); // in the screens' own order
+    }
+
+    [Theory]
+    [InlineData(3, 2, "Screen 3 does not exist: this computer has screens 1 to 2.")]
+    [InlineData(0, 2, "Screen 0 does not exist: this computer has screens 1 to 2.")]
+    [InlineData(2, 1, "Screen 2 does not exist: this computer has only screen 1.")]
+    public void A_screen_that_is_not_there_is_reported(int number, int screens, string expected)
+    {
+        DisplayInfo[] displays = new[] { Primary, Left }[..screens];
+
+        Assert.Equal(expected, Assert.Throws<ArgumentException>(() => DisplayInfo.Select(displays, [number])).Message);
+    }
+
+    [Fact]
+    public void With_no_screen_at_all_nothing_can_be_captured()
+    {
+        Assert.Contains("No screen", Assert.Throws<InvalidOperationException>(() => DisplayInfo.Select([], null)).Message);
+    }
+
     private static (int Width, int Height) OutputSize(CaptureArea area, VideoSettings settings) =>
         VideoPipeline.ChooseOutputSize(area.Width, area.Height, area.Name, settings);
 }

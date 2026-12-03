@@ -10,9 +10,18 @@ internal sealed class MediaClock
 {
     public const long TicksPerSecond = 10_000_000;
 
-    private readonly long _origin = Stopwatch.GetTimestamp();
+    private readonly Func<long> _now;
 
-    public long Now => (long)((Stopwatch.GetTimestamp() - _origin) * ((double)TicksPerSecond / Stopwatch.Frequency));
+    public MediaClock()
+    {
+        long origin = Stopwatch.GetTimestamp();
+        _now = () => (long)((Stopwatch.GetTimestamp() - origin) * ((double)TicksPerSecond / Stopwatch.Frequency));
+    }
+
+    /// <summary>For tests: a clock that says what <paramref name="now"/> says, so that a test can move time on itself.</summary>
+    internal MediaClock(Func<long> now) => _now = now;
+
+    public long Now => _now();
 
     public static long FromSeconds(double seconds) => (long)(seconds * TicksPerSecond);
 

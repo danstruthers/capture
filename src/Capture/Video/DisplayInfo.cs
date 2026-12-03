@@ -58,9 +58,11 @@ internal sealed unsafe record DisplayInfo(int Index, string DeviceName, int Left
     /// The screens with the given numbers, or all of them when no numbers are given. Throws
     /// <see cref="ArgumentException"/> if a number names no screen.
     /// </summary>
-    public static IReadOnlyList<DisplayInfo> Select(IReadOnlyCollection<int>? numbers)
+    public static IReadOnlyList<DisplayInfo> Select(IReadOnlyCollection<int>? numbers) => Select(Enumerate(), numbers);
+
+    /// <summary><see cref="Select(IReadOnlyCollection{int}?)"/> among these screens.</summary>
+    internal static IReadOnlyList<DisplayInfo> Select(IReadOnlyList<DisplayInfo> displays, IReadOnlyCollection<int>? numbers)
     {
-        IReadOnlyList<DisplayInfo> displays = Enumerate();
         if (displays.Count == 0)
         {
             throw new InvalidOperationException("No screen is attached to this session.");

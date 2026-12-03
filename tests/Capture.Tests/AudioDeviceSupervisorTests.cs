@@ -117,15 +117,15 @@ public sealed class AudioDeviceSupervisorTests : IDisposable
     }
 
     [Fact]
-    public void A_slow_device_does_not_hold_up_the_others()
+    public async Task A_slow_device_does_not_hold_up_the_others()
     {
         _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true);
         _endpoints.Add("monitor", AudioDeviceKind.Output, isDefault: true).HeldBack = true;
         AudioDeviceSupervisor devices = Devices("mic", "monitor");
 
-        var started = DateTime.UtcNow;
-        devices.SetActive(true);
-        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(1), "turning audio on waited for the devices");
+        // Turning audio on returns while a device is still opening (held back until OpenAll, below);
+        // if it waited for that device, this would time out.
+        await Task.Run(() => devices.SetActive(true)).WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.True(SpinWait.SpinUntil(() => devices.GetEntries()[0].State == AudioEntryState.Capturing, TimeSpan.FromSeconds(5)));
         Assert.Equal(AudioEntryState.Starting, devices.GetEntries()[1].State);
