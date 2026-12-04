@@ -272,9 +272,9 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   continue from their first key frame. A recording in progress continues in a new file if the new
   encoder's parameters differ.
 - **Layout changes** set the streams up again from scratch: viewers get a new WebRTC session with
-  the new set of tracks, and a recording in progress continues in new files. Setting the layout
-  also looks the screens up again, so it picks up screens that were added, removed or rearranged.
-  The camera's stream is not touched.
+  the new set of tracks, and a recording in progress carries on with the new streams (see
+  [Recording](#recording)). Setting the layout also looks the screens up again, so it picks up
+  screens that were added, removed or rearranged. The camera's stream is not touched.
 - **The camera** runs at its own pace on a thread of its own, and its stream reads the newest
   picture at the camera's frame rate. Of the modes the camera offers, among those at least as fast
   as that rate (if none is, the fastest, whose pictures are repeated to make up the rate), it runs
@@ -289,7 +289,8 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   seconds until it delivers. A change of the camera's frame rate keeps its mode when that still
   fits, and replaces only the encoder, as for the screens; otherwise the camera's stream is set up
   again in the better mode. Switching the camera on, off or to another one is a change of streams
-  like a layout change: viewers get a new WebRTC session and a recording continues in new files.
+  for the viewers watching the camera, who get a new WebRTC session; the others keep theirs, and
+  a recording carries on with the screens' files untouched (see [Recording](#recording)).
   The new stream is set up before the old one is taken down, so a camera that cannot be used is
   refused and the one before carries on. If the camera's stream fails (its encoder, say), the
   capture carries on without it and the viewer says why; a screen's failure still ends the
@@ -318,8 +319,17 @@ lowest rate the Microsoft AAC encoder offers).
   is added if it is missing); a relative `-o` is in the output folder, a full path is used as
   it is.
 - The camera has a file of its own too: `...-camera.mp4`.
-- Every start makes new files (`name-2-screen1.mp4`, ...), and so does a layout change, or
-  switching the camera on, off or to another one, while recording.
+- Every start makes new files (`name-2-screen1.mp4`, ...). A change of streams while recording
+  touches only the streams that changed; the recording carries on under the same name:
+  - switching the camera on adds `name-camera.mp4` (with its id, even when the recording had a
+    single stream until then); switching it off finishes that file; switching to another
+    camera, or switching it on again, carries on in its next file, `name-camera-part2.mp4`;
+  - the screens' files carry on, untouched;
+  - a layout change, or a change of the screens, finishes the old streams' files. A stream with
+    the same id as one before (`screen1`, set up again) carries on in its next file; a new one
+    (`desktop`, say) gets its own (`name-desktop.mp4`).
+- A name an earlier run left in the folder is passed over (`-part3` after an old `-part2`)
+  unless `--overwrite` is given.
 - A pause leaves no gap: the files' timeline continues at the point of resuming.
 - The files are fragmented MP4: the video and audio go to disk in fragments of about a third
   of a second, each with its own index. A recording ends properly on stop, Ctrl+C, closing the

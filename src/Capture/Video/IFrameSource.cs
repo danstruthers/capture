@@ -10,6 +10,11 @@ internal interface IFrameSource : IDisposable
     /// <summary>The stream id: "screen1", "desktop", "camera".</summary>
     string Id { get; }
 
+    /// <summary>Identifies the stream in binary messages (0-255): the screen number, 0 for the desktop, 100 for the camera.</summary>
+    int Number { get; }
+
+    SourceKind Kind { get; }
+
     /// <summary>For people: "Screen 1", or the camera's name.</summary>
     string Name { get; }
 
@@ -80,4 +85,12 @@ internal interface ICameraSource : IFrameSource
 
     /// <summary>The mode it would run in at this frame rate; null if it offers none.</summary>
     CameraMode? ModeFor(int fps);
+}
+
+/// <summary>What a stream shows.</summary>
+internal enum SourceKind
+{
+    Screen,
+    Desktop,
+    Camera,
 }

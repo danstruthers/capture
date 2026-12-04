@@ -400,7 +400,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// <summary>
     /// Switches between one stream per screen and one stream for the whole desktop. The screens are
     /// looked up again, so this also picks up screens that were added, removed or rearranged. A
-    /// recording in progress continues in new files. The camera's stream is not touched.
+    /// recording in progress carries on with the new streams (<see cref="Mp4Recorder.SetSources"/>).
+    /// The camera's stream is not touched.
     /// </summary>
     public void SetLayout(ScreenLayout layout)
     {
@@ -679,31 +680,29 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     }
 
     /// <summary>
-    /// Makes the screens and the camera the current streams and tells the outputs about them: a
-    /// recording continues in new files, and viewers' WebRTC sessions are set up again.
+    /// Makes the screens and the camera the current streams and tells the outputs about them. Each
+    /// output works out for itself which streams are new or put in place of others, and touches
+    /// only those: a recording starts files for them, and the viewers watching them get a new
+    /// WebRTC session.
     /// </summary>
     private void Publish()
     {
         VideoPipeline[] pipelines = _camera is null ? _screens : [.. _screens, _camera];
         _pipelines = pipelines;
-        _recorder.SetSources([.. pipelines.Select(p => new RecordingSource(p.Id, () => p.Config, p.RequestKeyFrame))]);
-        _server?.SetSources([.. pipelines.Select(p => new StreamSource(p.Id, NumberOf(p), p.RequestKeyFrame))]);
+        EncodedStream[] streams = [.. pipelines.Select(pipeline => pipeline.Stream)];
+        _recorder.SetSources(streams);
+        _server?.SetSources(streams);
     }
-
-    /// <summary>Identifies a stream in binary messages.</summary>
-    private static int NumberOf(VideoPipeline pipeline) =>
-        pipeline.Source is IScreenSource screen ? screen.Area.Number : CameraDevices.StreamNumber;
 
     /// <summary>The "sources" part of the state: one stream.</summary>
     private SourceInfo DescribeSource(VideoPipeline pipeline)
     {
         H264EncoderConfig config = pipeline.Config;
         CaptureArea? area = (pipeline.Source as IScreenSource)?.Area;
-        SourceKind kind = area is null ? SourceKind.Camera : area.Id == CaptureArea.DesktopId ? SourceKind.Desktop : SourceKind.Screen;
         return new SourceInfo(
             pipeline.Id,
-            NumberOf(pipeline),
-            kind,
+            pipeline.Source.Number,
+            pipeline.Source.Kind,
             pipeline.Name,
             area is null ? [] : [.. area.Displays.Select(display => display.Number)],
             area?.IsPrimary ?? false,

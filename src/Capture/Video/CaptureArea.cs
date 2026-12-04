@@ -55,6 +55,8 @@ internal sealed class CaptureArea
 
     public int Height { get; }
 
+    public SourceKind Kind => Id == DesktopId ? SourceKind.Desktop : SourceKind.Screen;
+
     public bool IsPrimary => Displays.Count == 1 && Displays[0].IsPrimary;
 
     /// <summary>The name of the monitor showing a single screen, when Windows has one; null for the desktop.</summary>

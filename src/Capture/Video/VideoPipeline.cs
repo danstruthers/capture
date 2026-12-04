@@ -178,6 +178,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
             throw;
         }
 
+        Stream = new EncodedStream(source.Id, source.Number, () => _config, RequestKeyFrame);
         _captureThread = NewThread(CaptureLoop, $"{source.Id}-capture");
         _h264Thread = NewThread(H264Loop, $"{source.Id}-h264");
         _jpegThread = NewThread(JpegLoop, $"{source.Id}-jpeg");
@@ -194,6 +195,9 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
     /// <summary>The stream id: "screen1", "desktop", "camera".</summary>
     public string Id => _capturer.Id;
+
+    /// <summary>The stream as the recorder and the viewers see it: the same object for as long as this pipeline lasts.</summary>
+    public EncodedStream Stream { get; }
 
     public string Name => _capturer.Name;
 

@@ -119,6 +119,10 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
 
     public string Id => _area.Id;
 
+    public int Number => _area.Number;
+
+    public SourceKind Kind => _area.Kind;
+
     public string Name => _area.Name;
 
     public int Width { get; }

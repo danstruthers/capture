@@ -93,7 +93,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
     [TheoryNeeding(Needs.MediaFoundation)]
     [InlineData("fmp4")]
     [InlineData("mp4")]
-    public void Changing_the_streams_while_recording_continues_in_new_files(string container)
+    public void Changing_the_streams_while_recording_carries_on_in_the_same_recording(string container)
     {
         string path = Path.Combine(_directory, "switch.mp4");
         using (var rig = new Rig(path, Format(container), "desktop"))
@@ -106,10 +106,10 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
             rig.Feed(frames: 30);
         }
 
-        Assert.Equal(["switch-2-screen1.mp4", "switch-2-screen2.mp4", "switch.mp4"], Directory.GetFiles(_directory).Select(Path.GetFileName).Order());
+        Assert.Equal(["switch-screen1.mp4", "switch-screen2.mp4", "switch.mp4"], Directory.GetFiles(_directory).Select(Path.GetFileName).Order());
         Assert.Equal(15, Mp4File.Read(path).VideoFrames);
-        Assert.Equal(30, Mp4File.Read(Path.Combine(_directory, "switch-2-screen1.mp4")).VideoFrames);
-        Assert.Equal(30, Mp4File.Read(Path.Combine(_directory, "switch-2-screen2.mp4")).VideoFrames);
+        Assert.Equal(30, Mp4File.Read(Path.Combine(_directory, "switch-screen1.mp4")).VideoFrames);
+        Assert.Equal(30, Mp4File.Read(Path.Combine(_directory, "switch-screen2.mp4")).VideoFrames);
     }
 
     [TheoryNeeding(Needs.MediaFoundation)]
@@ -242,7 +242,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
     {
         string path = Path.Combine(_directory, "existing.mp4");
         File.WriteAllText(path, "not a video");
-        RecordingSource[] sources = [new RecordingSource("screen1", () => TestFrames.Config, () => { })];
+        EncodedStream[] sources = [new EncodedStream("screen1", 1, () => TestFrames.Config, () => { })];
 
         using (var careful = new Mp4Recorder(_directory, path, null, overwrite: false, hasAudio: false))
         {
@@ -265,7 +265,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
         string path = Path.Combine(_directory, "take.mp4");
         File.WriteAllText(path, "not a video");
         using var recorder = new Mp4Recorder(_directory, path, null, overwrite: false, hasAudio: false);
-        recorder.SetSources([new RecordingSource("screen1", () => TestFrames.Config, () => { })]);
+        recorder.SetSources([new EncodedStream("screen1", 1, () => TestFrames.Config, () => { })]);
 
         Assert.Throws<RefusedException>(recorder.Start);
         File.Delete(path); // the person moves the old file away and tries again
@@ -306,7 +306,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
 
         foreach (Mp4Recorder recorder in new[] { relative, absolute })
         {
-            recorder.SetSources([new RecordingSource("screen1", () => TestFrames.Config, () => { })]);
+            recorder.SetSources([new EncodedStream("screen1", 1, () => TestFrames.Config, () => { })]);
             recorder.Start();
         }
 
@@ -367,7 +367,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
 
             _streams.Clear();
             _streams.AddRange(sourceIds.Select(id => new Stream(id, Recorder)));
-            Recorder.SetSources([.. _streams.Select(s => new RecordingSource(s.Id, () => TestFrames.Config, s.Encoder.RequestKeyFrame))]);
+            Recorder.SetSources([.. _streams.Select(s => new EncodedStream(s.Id, 1, () => TestFrames.Config, s.Encoder.RequestKeyFrame))]);
         }
 
         /// <summary>Advances the timeline by a number of video frames, delivering the audio that falls before each one first.</summary>

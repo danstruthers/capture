@@ -136,7 +136,7 @@ internal sealed class ViewerConnection
     }
 
     /// <summary>Offers a picture. Only the newest one of each stream waits: a slow viewer gets fewer pictures, not older ones.</summary>
-    public void QueuePicture(StreamSource source, byte[] message)
+    public void QueuePicture(EncodedStream source, byte[] message)
     {
         if (Mode == VideoMode.Jpeg && Receives(source.Id))
         {
@@ -400,7 +400,7 @@ internal sealed class ViewerConnection
         _server.NotifyChanged();
 
         // So that the new viewer has pictures straight away.
-        foreach (StreamSource source in _server.Sources)
+        foreach (EncodedStream source in _server.Sources)
         {
             if (IsSelected(source.Id))
             {
@@ -468,7 +468,7 @@ internal sealed class ViewerConnection
     /// <summary>What this viewer wants to be sent from now on.</summary>
     private void HandleSelect(SelectRequest request)
     {
-        List<StreamSource> added;
+        List<EncodedStream> added;
         lock (_selectionLock)
         {
             added = [.. _server.Sources.Where(source => !(_selection?.Contains(source.Id) ?? true) && (request.Sources?.Contains(source.Id) ?? true))];
@@ -499,7 +499,7 @@ internal sealed class ViewerConnection
         else
         {
             // A stream this viewer has not been receiving can only be decoded from a key frame.
-            foreach (StreamSource source in added)
+            foreach (EncodedStream source in added)
             {
                 _peer?.WaitForKeyFrame(source.Id);
                 source.RequestKeyFrame();

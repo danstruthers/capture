@@ -62,6 +62,66 @@ public sealed class RecorderTests
     }
 
     [Fact]
+    public void Switching_the_camera_on_off_or_to_another_leaves_the_screens_file_alone()
+    {
+        var files = new FakeRecordingFiles();
+        Mp4Recorder recorder = files.NewRecorder(hasAudio: false);
+        var screen = new Stream("screen1", recorder);
+        recorder.SetSources([screen.Source]);
+        recorder.Start();
+        screen.Frames(from: 0, count: 5);
+
+        // On: the camera joins the recording in a file of its own, named with its id; only it is asked for a key frame.
+        var camera = new Stream("camera", recorder);
+        recorder.SetSources([screen.Source, camera.Source]);
+        Assert.Equal((1, 1), (screen.KeyFramesRequested, camera.KeyFramesRequested));
+        screen.Frames(from: 5, count: 5);
+        camera.Frames(from: 5, count: 3);
+
+        // Another camera: the camera's next file.
+        var other = new Stream("camera", recorder);
+        recorder.SetSources([screen.Source, other.Source]);
+        screen.Frames(from: 10, count: 2);
+        other.Frames(from: 10, count: 2);
+
+        // Off, and on again: its next file once more.
+        recorder.SetSources([screen.Source]);
+        screen.Frames(from: 12, count: 2);
+        var again = new Stream("camera", recorder);
+        recorder.SetSources([screen.Source, again.Source]);
+        screen.Frames(from: 14, count: 2);
+        again.Frames(from: 14, count: 2);
+        Assert.Equal(Ms(1600), recorder.GetStatus().Duration);
+        recorder.Dispose();
+
+        Assert.Equal(
+            ["take.mp4", "take-camera.mp4", "take-camera-part2.mp4", "take-camera-part3.mp4"],
+            files.Created.Select(file => Path.GetFileName(file.Path)));
+        Assert.Equal(16, files.Named("take.mp4").Video.Count);
+        Assert.Equal([3, 2, 2], [.. files.Created.Skip(1).Select(file => file.Video.Count)]);
+        Assert.All(files.Created, file => Assert.Equal(1, file.TimesFinished));
+    }
+
+    [Fact]
+    public void A_stream_that_joins_later_passes_over_names_an_earlier_run_left()
+    {
+        var files = new FakeRecordingFiles();
+        files.Existing.Add(Path.Combine(FakeRecordingFiles.Folder, "take-camera.mp4"));
+        Mp4Recorder recorder = files.NewRecorder(hasAudio: false);
+        var screen = new Stream("screen1", recorder);
+        recorder.SetSources([screen.Source]);
+        recorder.Start();
+        screen.Frames(from: 0, count: 2);
+
+        var camera = new Stream("camera", recorder);
+        recorder.SetSources([screen.Source, camera.Source]);
+        camera.Frames(from: 2, count: 2);
+        recorder.Dispose();
+
+        Assert.Equal(["take.mp4", "take-camera-part2.mp4"], files.Created.Select(file => Path.GetFileName(file.Path)));
+    }
+
+    [Fact]
     public void A_segment_asks_for_a_key_frame_in_time_and_the_next_file_begins_with_it()
     {
         var files = new FakeRecordingFiles();
@@ -541,7 +601,8 @@ public sealed class RecorderTests
 
         public int KeyFramesRequested { get; private set; }
 
-        public RecordingSource Source => new(id, () => TestFrames.Config, () => KeyFramesRequested++);
+        /// <summary>The stream as the recorder sees it: one for the life of this stream, as a pipeline has.</summary>
+        public EncodedStream Source => field ??= new(id, 1, () => TestFrames.Config, () => KeyFramesRequested++);
 
         public void Frame(long time, bool key = false, byte[]? sequenceHeader = null) =>
             recorder.WriteVideo(id, new EncodedVideoFrame

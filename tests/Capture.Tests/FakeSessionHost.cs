@@ -4,13 +4,13 @@ using Capture.Video;
 namespace Capture.Tests;
 
 /// <summary>A screen or the desktop for <see cref="CaptureSession"/> tests: a <see cref="FakeFrameSource"/> of the area's size.</summary>
-internal sealed class FakeScreen(CaptureArea area) : FakeFrameSource(area.Id, area.Width, area.Height), IScreenSource
+internal sealed class FakeScreen(CaptureArea area) : FakeFrameSource(area.Id, area.Width, area.Height, area.Number, area.Kind), IScreenSource
 {
     public CaptureArea Area { get; } = area;
 }
 
 /// <summary>A camera for <see cref="CaptureSession"/> tests, with one mode.</summary>
-internal sealed class FakeCamera(CameraDevice device, (int Width, int Height) maxVideoSize) : FakeFrameSource("camera", TestFrames.Width, TestFrames.Height), ICameraSource
+internal sealed class FakeCamera(CameraDevice device, (int Width, int Height) maxVideoSize) : FakeFrameSource(CameraDevices.StreamId, TestFrames.Width, TestFrames.Height, CameraDevices.StreamNumber, SourceKind.Camera), ICameraSource
 {
     public static readonly CameraMode OnlyMode = new(Guid.Empty, TestFrames.Width, TestFrames.Height, 30);
 

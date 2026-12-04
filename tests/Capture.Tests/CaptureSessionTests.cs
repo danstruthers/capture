@@ -17,7 +17,7 @@ public sealed class CaptureSessionTests : IDisposable
     public void Dispose() => Directory.Delete(_directory, recursive: true);
 
     [FactNeeding(Needs.MediaFoundation)]
-    public void A_layout_change_rebuilds_the_streams_and_the_recording_continues_in_new_files()
+    public void A_layout_change_rebuilds_the_streams_and_the_recording_carries_on_with_the_new_ones()
     {
         var machine = new FakeSessionHost(screens: 2);
         using (CaptureSession session = Session(machine))
@@ -34,7 +34,7 @@ public sealed class CaptureSessionTests : IDisposable
             WaitForFrames(machine.Screens.Where(screen => screen.Id == "desktop"));
         }
 
-        Assert.Equal(["take-2.mp4", "take-screen1.mp4", "take-screen2.mp4"], Directory.GetFiles(_directory, "*.mp4").Select(Path.GetFileName).Order());
+        Assert.Equal(["take-desktop.mp4", "take-screen1.mp4", "take-screen2.mp4"], Directory.GetFiles(_directory, "*.mp4").Select(Path.GetFileName).Order());
         Assert.All(Directory.GetFiles(_directory, "*.mp4"), file => Assert.True(Mp4File.Read(file).VideoFrames > 0, file));
     }
 
@@ -109,6 +109,26 @@ public sealed class CaptureSessionTests : IDisposable
             Assert.Single(faults);
             Assert.Same(session.Failure, faults[0]);
         }
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void Switching_the_camera_on_while_recording_adds_its_file_and_leaves_the_screens_alone()
+    {
+        var machine = new FakeSessionHost(1, "Test Camera");
+        using (CaptureSession session = Session(machine))
+        {
+            session.Start();
+            WaitForFrames(machine.Screens);
+
+            session.Configure(Configure("""{"camera":"camera-id-0"}"""));
+
+            Assert.Equal(["screen1", "camera"], SourceIds(session));
+            WaitForFrames(machine.CamerasOpened);
+        }
+
+        string[] files = [.. Directory.GetFiles(_directory, "*.mp4").Select(Path.GetFileName).Order()!];
+        Assert.Equal(["take-camera.mp4", "take.mp4"], files);
+        Assert.All(files, file => Assert.True(Mp4File.Read(Path.Combine(_directory, file)).VideoFrames > 0, file));
     }
 
     [FactNeeding(Needs.MediaFoundation)]

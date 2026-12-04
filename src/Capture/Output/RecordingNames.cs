@@ -6,11 +6,14 @@ namespace Capture.Output;
 /// <list type="bullet">
 /// <item>a recording: take.mp4 (--output), then take-2.mp4, take-3.mp4, ... for the next ones;
 /// without --output, capture-&lt;date&gt;-&lt;time&gt;.mp4;</item>
-/// <item>a stream's file, with several streams: take-screen1.mp4, take-screen2.mp4;</item>
+/// <item>a stream's file, with several streams: take-screen1.mp4, take-screen2.mp4; a stream that joins
+/// the recording later (the camera, switched on) always has its id: take-camera.mp4;</item>
 /// <item>a stream's n-th file: take-001.mp4, take-002.mp4, ... with a segment length; otherwise
-/// take.mp4, then take-part2.mp4, ... if the encoder configuration changes.</item>
+/// take.mp4, then take-part2.mp4, ... if the encoder configuration changes, or another stream
+/// takes the place of this one (another camera).</item>
 /// </list>
-/// Only <see cref="ForRecording"/> looks at the disk, through the function it is given.
+/// Only <see cref="ForRecording"/> and <see cref="NextFile"/> look at the disk, through the
+/// function they are given.
 /// </summary>
 /// <param name="directory">The folder recordings go to.</param>
 /// <param name="output">The recording's name (relative to <paramref name="directory"/> unless it is a full path), or null for timestamped names.</param>
@@ -22,15 +25,33 @@ internal sealed class RecordingNames(string directory, string? output, bool segm
     /// <summary>The folder the recording files are written to.</summary>
     public string Folder => _output is null ? _directory : Path.GetDirectoryName(_output)!;
 
-    /// <summary>The name of a stream's files within a recording: the recording's own, plus the stream's id when there are several streams.</summary>
-    public static string ForStream(string recording, string streamId, int streamCount) =>
-        streamCount <= 1 ? recording : $"{Stem(recording)}-{streamId}{Path.GetExtension(recording)}";
+    /// <summary>The name of a stream's files within a recording: the recording's own, or with the stream's id added when there are <paramref name="several"/> streams (or may be: one joined later).</summary>
+    public static string ForStream(string recording, string streamId, bool several) =>
+        several ? $"{Stem(recording)}-{streamId}{Path.GetExtension(recording)}" : recording;
 
     /// <summary>The <paramref name="number"/>-th file of a stream, counting from 1.</summary>
     public string ForFile(string stream, int number) =>
         segmented ? $"{Stem(stream)}-{number:000}{Path.GetExtension(stream)}"
         : number == 1 ? stream
         : $"{Stem(stream)}-part{number}{Path.GetExtension(stream)}";
+
+    /// <summary>
+    /// The stream's next file after its <paramref name="last"/>-th (0 for its first): the next
+    /// number whose name is free, unless --overwrite. A recording's name is chosen so that its
+    /// streams' first files are free, but not the names of a stream that joins it later
+    /// (take-camera.mp4), nor those of later parts, which an earlier run may have left.
+    /// </summary>
+    public (string Path, int Number) NextFile(string stream, int last, Func<string, bool> exists)
+    {
+        for (int number = last + 1; ; number++)
+        {
+            string path = ForFile(stream, number);
+            if (overwrite || !exists(path))
+            {
+                return (path, number);
+            }
+        }
+    }
 
     /// <summary>
     /// The name of the <paramref name="number"/>-th recording (counting from 1) of the given
@@ -41,7 +62,7 @@ internal sealed class RecordingNames(string directory, string? output, bool segm
     public string ForRecording(int number, IReadOnlyList<string> streamIds, DateTime now, Func<string, bool> exists)
     {
         bool Taken(string recording) =>
-            streamIds.Any(id => exists(ForFile(ForStream(recording, id, streamIds.Count), 1)));
+            streamIds.Any(id => exists(ForFile(ForStream(recording, id, several: streamIds.Count > 1), 1)));
 
         if (_output is null)
         {

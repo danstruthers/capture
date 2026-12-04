@@ -37,13 +37,6 @@ internal sealed class ListenFailedException(string message, Exception inner) : E
 /// <param name="Token">The secret a client has to give (?token=) to connect; null lets in any client that passes the origin check.</param>
 internal sealed record StreamSettings(IPAddress BindAddress, int Port, IReadOnlyList<string> AllowedOrigins, string? StunServer, H264Profile Profile, bool RemoteControl, string? Token = null);
 
-/// <summary>A video stream offered to viewers: a screen, the whole desktop, or the camera.</summary>
-/// <param name="Number">
-/// Identifies the stream in binary messages (0-255): the screen number, 0 for the desktop, 100 for
-/// the camera. Viewers treat it as a handle, looked up in the state's sources.
-/// </param>
-internal sealed record StreamSource(string Id, int Number, Action RequestKeyFrame);
-
 /// <summary>
 /// The network side of the capture client: a WebSocket server that each viewer connects to (one
 /// <see cref="ViewerConnection"/> each), the streaming state, and the video mode. The messages are
@@ -75,7 +68,7 @@ internal sealed class StreamServer : IDisposable
     private HttpServer? _server;
     private StreamingState _state;
     private VideoMode _mode;
-    private volatile StreamSource[] _sources = [];
+    private volatile EncodedStream[] _sources = [];
 
     public StreamServer(StreamSettings settings, IRemoteControl control, StreamingState initialState, VideoMode initialMode, bool hasAudio)
     {
@@ -125,7 +118,7 @@ internal sealed class StreamServer : IDisposable
     internal bool HasAudio { get; }
 
     /// <summary>The video streams on offer.</summary>
-    internal IReadOnlyList<StreamSource> Sources => _sources;
+    internal IReadOnlyList<EncodedStream> Sources => _sources;
 
     /// <summary>Viewers receiving the given stream.</summary>
     public int ViewersOf(string sourceId) => _connections.Keys.Count(connection => connection.Receives(sourceId));
@@ -194,9 +187,9 @@ internal sealed class StreamServer : IDisposable
     /// theirs (a pop-out of one screen goes on when the camera is switched on, say). Viewers keep
     /// watching the streams they selected that still exist.
     /// </summary>
-    public void SetSources(IReadOnlyList<StreamSource> sources)
+    public void SetSources(IReadOnlyList<EncodedStream> sources)
     {
-        StreamSource[] before = _sources;
+        EncodedStream[] before = _sources;
         _sources = [.. sources];
         HashSet<string> changed = [.. sources.Where(source => !before.Contains(source)).Select(source => source.Id)];
         foreach (ViewerConnection connection in _connections.Keys)
@@ -599,7 +592,7 @@ internal sealed class StreamServer : IDisposable
             id => Find(id)?.RequestKeyFrame());
     }
 
-    private StreamSource? Find(string sourceId) => Array.Find(_sources, source => source.Id == sourceId);
+    private EncodedStream? Find(string sourceId) => Array.Find(_sources, source => source.Id == sourceId);
 
     /// <param name="from">Only change from this state (null: from any).</param>
     /// <param name="refusalWhenStopped">If set, streaming being stopped is a mistake: this is thrown. Checked under the lock, so a concurrent stop cannot slip in between.</param>
@@ -629,7 +622,7 @@ internal sealed class StreamServer : IDisposable
                 connection.WaitForKeyFrames();
             }
 
-            foreach (StreamSource source in _sources)
+            foreach (EncodedStream source in _sources)
             {
                 source.RequestKeyFrame();
             }

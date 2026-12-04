@@ -46,7 +46,7 @@ internal sealed class WebRtcPeer
     /// </param>
     public WebRtcPeer(
         int session,
-        IReadOnlyList<StreamSource> sources,
+        IReadOnlyList<EncodedStream> sources,
         bool hasAudio,
         RTCConfiguration configuration,
         string h264Parameters,
@@ -62,7 +62,7 @@ internal sealed class WebRtcPeer
         _connection = new RTCPeerConnection(configuration);
 
         int payloadType = FirstVideoPayloadType;
-        foreach (StreamSource source in sources)
+        foreach (EncodedStream source in sources)
         {
             var track = new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.H264, payloadType, VideoClockRate, h264Parameters), MediaStreamStatusEnum.SendOnly);
             _connection.addTrack(track);
@@ -93,7 +93,7 @@ internal sealed class WebRtcPeer
     public int Session { get; }
 
     /// <summary>Whether this session has a track for exactly this stream: the same one, not one since put in its place.</summary>
-    public bool Carries(StreamSource source) => _videos.TryGetValue(source.Id, out VideoTrack? video) && video.Source == source;
+    public bool Carries(EncodedStream source) => _videos.TryGetValue(source.Id, out VideoTrack? video) && video.Source == source;
 
     /// <summary>The H.264 payload type of each video section of an SDP description, by the section's media id (mid).</summary>
     internal static Dictionary<string, int> VideoPayloadTypesByMid(string sdp)
@@ -351,9 +351,9 @@ internal sealed class WebRtcPeer
     }
 
     /// <summary>One stream's video track.</summary>
-    private sealed class VideoTrack(StreamSource source, MediaStreamTrack track, int payloadType)
+    private sealed class VideoTrack(EncodedStream source, MediaStreamTrack track, int payloadType)
     {
-        public StreamSource Source { get; } = source;
+        public EncodedStream Source { get; } = source;
 
         public MediaStreamTrack Track { get; } = track;
 

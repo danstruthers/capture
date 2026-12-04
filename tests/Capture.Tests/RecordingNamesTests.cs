@@ -21,10 +21,22 @@ public sealed class RecordingNamesTests
     }
 
     [Fact]
+    public void A_streams_next_file_passes_over_names_an_earlier_run_left_unless_told_to_overwrite()
+    {
+        HashSet<string> disk = [In("take-camera.mp4"), In("take-camera-part2.mp4")];
+        var careful = new RecordingNames(Folder, "take.mp4", segmented: false, overwrite: false);
+        var overwriting = new RecordingNames(Folder, "take.mp4", segmented: false, overwrite: true);
+
+        Assert.Equal((In("take-camera-part3.mp4"), 3), careful.NextFile(In("take-camera.mp4"), 0, disk.Contains));
+        Assert.Equal((In("take-camera-part4.mp4"), 4), careful.NextFile(In("take-camera.mp4"), 3, disk.Contains));
+        Assert.Equal((In("take-camera.mp4"), 1), overwriting.NextFile(In("take-camera.mp4"), 0, disk.Contains));
+    }
+
+    [Fact]
     public void With_several_streams_each_files_name_has_the_streams_id()
     {
-        Assert.Equal(In("take.mp4"), RecordingNames.ForStream(In("take.mp4"), "screen1", streamCount: 1));
-        Assert.Equal(In("take-screen2.mp4"), RecordingNames.ForStream(In("take.mp4"), "screen2", streamCount: 2));
+        Assert.Equal(In("take.mp4"), RecordingNames.ForStream(In("take.mp4"), "screen1", several: false));
+        Assert.Equal(In("take-screen2.mp4"), RecordingNames.ForStream(In("take.mp4"), "screen2", several: true));
     }
 
     [Fact]

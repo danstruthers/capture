@@ -17,9 +17,11 @@ internal unsafe class FakeFrameSource : IFrameSource
     private volatile bool _available = true;
     private volatile bool _hasPicture = true;
 
-    public FakeFrameSource(string id = "screen1", int width = TestFrames.Width, int height = TestFrames.Height)
+    public FakeFrameSource(string id = "screen1", int width = TestFrames.Width, int height = TestFrames.Height, int number = 1, SourceKind kind = SourceKind.Screen)
     {
         Id = id;
+        Number = number;
+        Kind = kind;
         Width = width;
         Height = height;
         _pixels = (byte*)NativeMemory.Alloc((nuint)SizeInBytes);
@@ -27,6 +29,10 @@ internal unsafe class FakeFrameSource : IFrameSource
     }
 
     public string Id { get; }
+
+    public int Number { get; }
+
+    public SourceKind Kind { get; }
 
     public string Name => $"Fake {Id}";
 

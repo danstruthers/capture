@@ -83,7 +83,7 @@ internal static class ViewerProtocol
         message.TryGetProperty("session", out JsonElement value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int session) ? session : null;
 
     /// <summary>A binary media message: the header, then <paramref name="payload"/>.</summary>
-    /// <param name="number">The stream's <see cref="StreamSource.Number"/> (0-255); 0 for audio.</param>
+    /// <param name="number">The stream's <see cref="EncodedStream.Number"/> (0-255); 0 for audio.</param>
     public static byte[] MediaMessage(byte type, int number, long timestamp, ReadOnlySpan<byte> payload)
     {
         byte[] message = new byte[MediaHeaderLength + payload.Length];
@@ -155,13 +155,6 @@ internal sealed record StreamingInfo(StreamingState State, int Viewers, int Clie
 
 /// <param name="BitrateKbps">The H.264 bit rate set for every stream; null when each stream's is worked out from its size and frame rate (each source says what it is).</param>
 internal sealed record VideoInfo(VideoMode Mode, int FrameRate, int JpegQuality, int? BitrateKbps = null);
-
-internal enum SourceKind
-{
-    Screen,
-    Desktop,
-    Camera,
-}
 
 /// <summary>One video stream: a screen, the whole desktop, or the camera.</summary>
 /// <param name="Id">"screen1", "screen2", ..., "desktop" or "camera".</param>

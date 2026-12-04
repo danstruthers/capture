@@ -356,7 +356,7 @@ public sealed class ViewerConnectionTests : IDisposable
         return server;
     }
 
-    private static StreamSource Source(string id, int number) => new(id, number, () => { });
+    private static EncodedStream Source(string id, int number) => new(id, number, () => TestFrames.Config, () => { });
 
     private static JpegFrame Picture(byte marker) => new() { Data = [0xFF, 0xD8, marker], Timestamp = marker };
 }

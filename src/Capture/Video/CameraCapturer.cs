@@ -122,6 +122,10 @@ internal sealed unsafe class CameraCapturer : ICameraSource
 
     public string Id => CameraDevices.StreamId;
 
+    public int Number => CameraDevices.StreamNumber;
+
+    public SourceKind Kind => SourceKind.Camera;
+
     public string Name => Device.Name;
 
     public int Width { get; }
