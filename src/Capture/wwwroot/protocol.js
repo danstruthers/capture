@@ -34,6 +34,29 @@ export const PICTURE_MESSAGE = 1;
 export const AUDIO_MESSAGE = 2;
 const MEDIA_HEADER_LENGTH = 10;
 
+// Values in the state that the page compares against: the C# enums' names in lower case
+// (ViewerProtocol.cs), kept here once rather than spelled out wherever they are compared.
+
+/** recording.state and streaming.state (RecordingState, StreamingState) share these two. */
+export const STOPPED = 'stopped';
+export const PAUSED = 'paused';
+
+/** video.mode, and a window's own choice of it (VideoMode). */
+export const VIDEO_MODE = Object.freeze({ h264: 'h264', jpeg: 'jpeg' });
+
+/** layout (ScreenLayout). */
+export const LAYOUT = Object.freeze({ separate: 'separate', desktop: 'desktop' });
+
+/** sources[].kind (SourceKind). */
+export const SOURCE_KIND = Object.freeze({ screen: 'screen', desktop: 'desktop', camera: 'camera' });
+
+/** audio.devices[].kind (AudioDeviceKind) and .status (AudioEntryState). */
+export const DEVICE_KIND = Object.freeze({ input: 'input', output: 'output' });
+export const DEVICE_STATUS = Object.freeze({ idle: 'idle', starting: 'starting', capturing: 'capturing', unavailable: 'unavailable' });
+
+/** What the page's camera list and a configure request say for no camera (ConfigureRequest.NoCamera). */
+export const NO_CAMERA = 'none';
+
 /** The audio device entries that stand for Windows' default recording and playback device. */
 export const DEFAULT_DEVICE_IDS = ['default-input', 'default-output'];
 

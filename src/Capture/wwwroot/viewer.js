@@ -13,7 +13,8 @@
 import { describeCodec, EMPTY, formatBitRate, formatBytes, formatCount, formatDuration, formatFrameRate, formatMilliseconds } from './format.js';
 import { PcmPlayer } from './pcm-player.js';
 import {
-  addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, isDefaultDeviceEntry, parseMediaMessage, pcmSamples, PICTURE_MESSAGE, recordingsAddress, restartMessage, selectMessage,
+  addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, DEVICE_KIND, DEVICE_STATUS, isDefaultDeviceEntry, LAYOUT, NO_CAMERA, parseMediaMessage, PAUSED, pcmSamples,
+  PICTURE_MESSAGE, recordingsAddress, restartMessage, selectMessage, SOURCE_KIND, STOPPED, VIDEO_MODE,
 } from './protocol.js';
 import { Zoom } from './zoom.js';
 
@@ -94,7 +95,9 @@ const link = {
   reached: false,   // a connection to this address has worked: losing it is worth retrying
   attempts: 0,      // reconnections in a row that got no state, for the backoff
   timer: 0,         // the next attempt
+  retrySeconds: 0,  // how long until it
   lostReason: '',
+  problem: null,    // {state, text}: why there is no connection, when that is worth saying (see describeStatus)
 };
 
 /** JavaScript errors nothing handled: shown in the log, where they would otherwise go unseen, and kept for checks. */
@@ -116,7 +119,7 @@ let muted = false;
  * "h264", or null to follow the capture client's video method. Set by ?video=, and by the window
  * itself when WebRTC does not work here (see webrtcFailed).
  */
-let ownVideoMode = ['h264', 'jpeg'].includes(parameters.get('video')) ? parameters.get('video') : null;
+let ownVideoMode = Object.values(VIDEO_MODE).includes(parameters.get('video')) ? parameters.get('video') : null;
 
 /** A WebRTC session that fails this many times in a row makes the window fall back to JPEG pictures. */
 const WEBRTC_FAILURES_BEFORE_JPEG = 3;
@@ -161,7 +164,7 @@ function mainRole() {
     /** The streams to show: the screens in the order they are arranged, then the camera. */
     wantedSources: (sources) => sources
       .filter((source) => !deselected.has(source.id) && !popouts.has(source.id))
-      .sort((a, b) => (a.kind === 'camera') - (b.kind === 'camera') || a.left - b.left || a.top - b.top),
+      .sort((a, b) => (a.kind === SOURCE_KIND.camera) - (b.kind === SOURCE_KIND.camera) || a.left - b.left || a.top - b.top),
     /** Title and text for the stage while streaming is on but no stream is shown. */
     describeNothingShown(state) {
       if (state.sources.length === 0) {
@@ -236,9 +239,50 @@ function clearStats() {
   el.level.value = 0;
 }
 
-function setStatus(state, text) {
+/** The status line and the sound button, as describeStatus and soundBlocked say: cheap enough to call whenever either may have changed. */
+function renderStatus() {
+  const { state, text } = describeStatus();
   el.status.dataset.state = state;
   el.status.textContent = text;
+  el.unmute.hidden = !soundBlocked();
+}
+
+/**
+ * The line under the page title: what is going on right now, worked out from the connection
+ * (link) and the session; nothing sets it directly.
+ */
+function describeStatus() {
+  const s = session;
+  if (!s) {
+    if (link.timer) {
+      return { state: 'connecting', text: `Connection lost: ${link.lostReason}. Trying again in ${link.retrySeconds} s…` };
+    }
+    return link.problem ?? { state: 'idle', text: 'Not connected' };
+  }
+
+  const state = s.state;
+  if (!s.socketOpened) {
+    return { state: 'connecting', text: link.reached ? 'Reconnecting…' : 'Connecting…' };
+  } else if (!state) {
+    return { state: 'connecting', text: 'Connected, waiting for the capture client…' };
+  } else if (state.streaming.state === STOPPED) {
+    return { state: 'idle', text: 'Connected · streaming is stopped' };
+  } else if (state.streaming.state === PAUSED) {
+    return { state: 'idle', text: 'Connected · streaming is paused' };
+  } else if (videoMode(state) === VIDEO_MODE.jpeg) {
+    const live = [...s.media.pictures.values()].some((counters) => counters.shown > 0);
+    return live ? { state: 'live', text: 'Live · JPEG' } : { state: 'connecting', text: 'Waiting for pictures…' };
+  } else if (s.rtcFailure && s.rtc.peer?.connectionState !== 'connected') {
+    return { state: 'error', text: `The H.264 stream stopped: ${s.rtcFailure.reason}. ${s.rtcRetryTimer ? 'Trying again shortly…' : 'Trying again…'}` };
+  }
+  const connected = s.rtc.peer?.connectionState === 'connected';
+  return connected ? { state: 'live', text: 'Live · H.264' } : { state: 'connecting', text: 'Starting the stream…' };
+}
+
+/** Whether the browser is holding this window's sound back until someone clicks the page: the sound button shows then. */
+function soundBlocked() {
+  const s = session;
+  return !!s && (s.rtc.playBlocked || (s.media.pcm?.suspended ?? false));
 }
 
 function log(message, kind = 'info') {
@@ -424,7 +468,7 @@ class Tile {
 function renderTiles() {
   const s = session;
   const state = s?.state;
-  const wanted = state && state.streaming.state !== 'stopped' ? role.wantedSources(state.sources) : [];
+  const wanted = state && state.streaming.state !== STOPPED ? role.wantedSources(state.sources) : [];
   const wantedIds = new Set(wanted.map((source) => source.id));
 
   for (const [id, tile] of tiles) {
@@ -434,7 +478,7 @@ function renderTiles() {
     }
   }
 
-  const jpeg = videoMode(state) === 'jpeg';
+  const jpeg = videoMode(state) === VIDEO_MODE.jpeg;
   for (const source of wanted) {
     let tile = tiles.get(source.id);
     if (tile) {
@@ -471,7 +515,8 @@ function render() {
   showControls(state);
   renderAudioDevices(state);
   renderCamera(state);
-  el.pausedBadge.hidden = state?.streaming.state !== 'paused';
+  renderStatus();
+  el.pausedBadge.hidden = state?.streaming.state !== PAUSED;
 }
 
 function updatePlaceholder() {
@@ -489,7 +534,7 @@ function updatePlaceholder() {
     text = 'Start the capture client, then press Connect.';
   } else if (!state) {
     title = link.reached ? 'Reconnecting…' : 'Connecting…';
-  } else if (state.streaming.state === 'stopped') {
+  } else if (state.streaming.state === STOPPED) {
     title = 'Streaming is stopped';
     text = state.remoteControl ? 'Press Start under Streaming to watch.' : 'It has to be started on the capture client.';
   } else if (tiles.size === 0) {
@@ -575,7 +620,7 @@ function renderScreenList() {
     if (source.monitor) {
       parts.push(source.monitor);
     }
-    if (source.kind === 'camera') {
+    if (source.kind === SOURCE_KIND.camera) {
       parts.push('camera');
     }
     if (source.primary) {
@@ -733,6 +778,7 @@ class Session {
       trackToSource: new Map(), // track id -> stream id
       connectedAt: 0,
       disconnectedTimer: 0,     // gives a connection that dropped a few seconds to come back
+      playBlocked: false,       // the browser will not play its sound until someone clicks the page
     };
   }
 
@@ -758,7 +804,8 @@ const SILENCE_LIMIT_MS = 10000;
 /** Connects to the address in the form, or (reconnecting) to the one given. */
 function connect(url = el.url.value.trim()) {
   if (!/^wss?:\/\/\S+$/i.test(url)) {
-    setStatus('error', 'The address has to start with ws:// or wss://');
+    link.problem = { state: 'error', text: 'The address has to start with ws:// or wss://' };
+    renderStatus();
     el.url.focus();
     return;
   }
@@ -771,6 +818,7 @@ function connect(url = el.url.value.trim()) {
     link.attempts = 0;
   }
   link.wanted = true;
+  link.problem = null;
   disconnect();
 
   const s = new Session(url);
@@ -783,16 +831,14 @@ function connect(url = el.url.value.trim()) {
     s.socket = new WebSocket(address.href);
   } catch (error) {
     link.wanted = false;
-    setStatus('error', `That address cannot be used: ${error.message}`);
-    updatePlaybackControls();
+    link.problem = { state: 'error', text: `That address cannot be used: ${error.message}` };
+    render();
     return;
   }
 
   s.socket.binaryType = 'arraybuffer';
   session = s;
-  setStatus('connecting', link.reached ? 'Reconnecting…' : 'Connecting…');
-  updatePlaceholder();
-  updatePlaybackControls();
+  render();
   log(`Connecting to ${url}`);
 
   s.socket.onopen = () => {
@@ -800,7 +846,7 @@ function connect(url = el.url.value.trim()) {
     s.openedAt = performance.now();
     s.lastStateAt = s.openedAt;
     log('Connected to the capture client', 'good');
-    refreshStatus(s);
+    renderStatus();
   };
 
   s.socket.onmessage = (event) => {
@@ -851,22 +897,22 @@ function connectionLost(s, reason) {
   log(`Connection lost: ${reason}`, 'error');
   disconnect();
   if (!link.wanted) {
-    setStatus('idle', `Disconnected: ${reason}`);
+    link.problem = { state: 'idle', text: `Disconnected: ${reason}` };
+    render();
     return;
   }
 
   const seconds = RECONNECT_SECONDS[Math.min(link.attempts, RECONNECT_SECONDS.length - 1)];
   link.attempts++;
   link.lostReason = reason;
-  setStatus('connecting', `Connection lost: ${reason}. Trying again in ${seconds} s…`);
+  link.retrySeconds = seconds;
   link.timer = setTimeout(() => {
     link.timer = 0;
     if (link.wanted && !session) {
       connect(link.url);
     }
   }, seconds * 1000);
-  updatePlaceholder();
-  updatePlaybackControls();
+  render();
 }
 
 /** The person ends the connection (Disconnect, or leaving the page): no reconnecting, and the pop-outs close too. */
@@ -875,6 +921,7 @@ function stopConnecting() {
   clearTimeout(link.timer);
   link.timer = 0;
   disconnect();
+  renderStatus(); // disconnect() draws only when there was a session
   closePopouts();
 }
 
@@ -941,7 +988,6 @@ async function handleMessage(s, data) {
           webrtcFailed(s, message.reason, message.session);
         }
         render();
-        refreshStatus(s);
       }
     } else if (message.candidate) {
       // The capture client sends a session's candidates after its offer, and messages are handled
@@ -961,8 +1007,8 @@ function fail(s, message) {
   }
   log(message, 'error');
   link.wanted = false;
+  link.problem = { state: 'error', text: message };
   disconnect();
-  setStatus('error', message);
 }
 
 function disconnect() {
@@ -982,35 +1028,8 @@ function disconnect() {
   clearWebrtcFailure(s);
   closeSocketMedia(s);
 
-  el.unmute.hidden = true;
   clearStats();
   render();
-}
-
-/** One line under the page title that says what is going on right now. */
-function refreshStatus(s) {
-  if (session !== s) {
-    return;
-  }
-
-  const state = s.state;
-  if (!s.socketOpened) {
-    setStatus('connecting', 'Connecting…');
-  } else if (!state) {
-    setStatus('connecting', 'Connected, waiting for the capture client…');
-  } else if (state.streaming.state === 'stopped') {
-    setStatus('idle', 'Connected · streaming is stopped');
-  } else if (state.streaming.state === 'paused') {
-    setStatus('idle', 'Connected · streaming is paused');
-  } else if (videoMode(state) === 'jpeg') {
-    const live = [...s.media.pictures.values()].some((counters) => counters.shown > 0);
-    setStatus(live ? 'live' : 'connecting', live ? 'Live · JPEG' : 'Waiting for pictures…');
-  } else if (s.rtcFailure && s.rtc.peer?.connectionState !== 'connected') {
-    setStatus('error', `The H.264 stream stopped: ${s.rtcFailure.reason}. ${s.rtcRetryTimer ? 'Trying again shortly…' : 'Trying again…'}`);
-  } else {
-    const connected = s.rtc.peer?.connectionState === 'connected';
-    setStatus(connected ? 'live' : 'connecting', connected ? 'Live · H.264' : 'Starting the stream…');
-  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1036,7 +1055,7 @@ function applyState(s, state) {
     log(`Streaming is ${streaming}`);
   }
   if (!previous || previous.video.mode !== state.video.mode) {
-    log(`Video method: ${mode === 'jpeg' ? 'JPEG pictures over the WebSocket' : 'H.264 over WebRTC'}`);
+    log(`Video method: ${mode === VIDEO_MODE.jpeg ? 'JPEG pictures over the WebSocket' : 'H.264 over WebRTC'}`);
   }
   if (sourcesChanged) {
     log(`Streams: ${state.sources.map((source) => `${source.name} (${source.videoWidth} × ${source.videoHeight})`).join(', ') || 'none'}`);
@@ -1055,7 +1074,7 @@ function applyState(s, state) {
     }
   }
   if (previous && previous.layout !== state.layout) {
-    log(`Layout: ${state.layout === 'desktop' ? 'the whole desktop as one stream' : 'each screen separately'}`);
+    log(`Layout: ${state.layout === LAYOUT.desktop ? 'the whole desktop as one stream' : 'each screen separately'}`);
   }
   if (previous && previous.recording.state !== state.recording.state) {
     log(`Recording is ${state.recording.state}${state.recording.files.length ? ` (${state.recording.files.join(', ')})` : ''}`);
@@ -1087,9 +1106,9 @@ function applyState(s, state) {
   if (s.audioPending && (sameMembers(s.audioPending.ids, state.audio.selected) || performance.now() > s.audioPending.until)) {
     s.audioPending = null;
   }
-  const camera = state.camera?.selected ?? 'none';
-  if ((previous?.camera?.selected ?? 'none') !== camera) {
-    log(camera === 'none' ? 'Camera: off' : `Camera: ${cameraName(state, camera)}`);
+  const camera = state.camera?.selected ?? NO_CAMERA;
+  if ((previous?.camera?.selected ?? NO_CAMERA) !== camera) {
+    log(camera === NO_CAMERA ? 'Camera: off' : `Camera: ${cameraName(state, camera)}`);
     s.cameraError = null; // a refusal is about a camera that has since changed
   }
   if (previous && previous.camera?.frameRate !== state.camera?.frameRate) {
@@ -1103,10 +1122,10 @@ function applyState(s, state) {
   // The WebRTC session is started and ended by the capture client's offer and close messages, not
   // by the state: a state can be older than an offer that follows it. Only a retry is no longer
   // wanted. The pictures over the socket stop with the state.
-  if (streaming === 'stopped' || mode !== 'h264') {
+  if (streaming === STOPPED || mode !== VIDEO_MODE.h264) {
     clearWebrtcFailure(s);
   }
-  if (streaming === 'stopped' || mode !== 'jpeg') {
+  if (streaming === STOPPED || mode !== VIDEO_MODE.jpeg) {
     closeSocketMedia(s);
   }
 
@@ -1114,7 +1133,6 @@ function applyState(s, state) {
 
   render();
   syncSelection();
-  refreshStatus(s);
 }
 
 function showControlNote(text, kind = 'info') {
@@ -1124,7 +1142,7 @@ function showControlNote(text, kind = 'info') {
 }
 
 function describeRecording(recording) {
-  if (recording.state === 'stopped') {
+  if (recording.state === STOPPED) {
     return recording.problem ? `Stopped: ${recording.problem}` : `Not recording · saves in ${recording.folder}`;
   }
   const files = recording.files.length === 0 ? 'starting…'
@@ -1135,8 +1153,8 @@ function describeRecording(recording) {
 
 function describeStreaming(state) {
   const { streaming } = state;
-  const method = videoMode(state) === 'jpeg' ? 'JPEG' : 'H.264';
-  if (streaming.state === 'stopped') {
+  const method = videoMode(state) === VIDEO_MODE.jpeg ? 'JPEG' : 'H.264';
+  if (streaming.state === STOPPED) {
     return `${streaming.clients} connected`;
   }
   return `${method} · ${streaming.viewers} watching of ${streaming.clients} connected`;
@@ -1231,15 +1249,15 @@ function showControls(state) {
     row.state.dataset.state = current;
     row.state.textContent = state ? current : EMPTY;
     row.detail.textContent = !state ? ' ' : target === 'recording' ? describeRecording(state.recording) : describeStreaming(state);
-    row.detail.dataset.kind = target === 'recording' && state?.recording.state === 'stopped' && state.recording.problem ? 'error' : 'info';
+    row.detail.dataset.kind = target === 'recording' && state?.recording.state === STOPPED && state.recording.problem ? 'error' : 'info';
     // The full place of each file, on the capture PC.
     row.detail.title = target === 'recording' && state
       ? [`Folder: ${state.recording.folder}`, ...state.recording.files].join('\n')
       : '';
-    row.start.disabled = !enabled || current !== 'stopped';
-    row.pause.disabled = !enabled || current === 'stopped';
-    row.pause.textContent = current === 'paused' ? 'Resume' : 'Pause';
-    row.stop.disabled = !enabled || current === 'stopped';
+    row.start.disabled = !enabled || current !== STOPPED;
+    row.pause.disabled = !enabled || current === STOPPED;
+    row.pause.textContent = current === PAUSED ? 'Resume' : 'Pause';
+    row.stop.disabled = !enabled || current === STOPPED;
   }
 
   // Leave a field alone while the person is editing it. (A list keeps the focus after a choice,
@@ -1282,18 +1300,18 @@ function cameraName(state, id) {
 
 /** The camera chosen as far as this page knows: a change it asked for counts before the capture client confirms it. */
 function cameraChoice(s) {
-  return s?.cameraPending?.value ?? s?.state?.camera?.selected ?? 'none';
+  return s?.cameraPending?.value ?? s?.state?.camera?.selected ?? NO_CAMERA;
 }
 
 /** The line under the Camera heading, and its kind: how the camera is doing, or why it is not. */
 function describeCamera(state, s) {
   const camera = state.camera;
-  const source = state.sources.find((candidate) => candidate.kind === 'camera');
+  const source = state.sources.find((candidate) => candidate.kind === SOURCE_KIND.camera);
   if (s.cameraError) {
     return [s.cameraError, 'error'];
   }
   if (s.cameraPending) {
-    return [s.cameraPending.value === 'none' ? 'Switching the camera off…' : `Opening ${cameraName(state, s.cameraPending.value)}…`, 'info'];
+    return [s.cameraPending.value === NO_CAMERA ? 'Switching the camera off…' : `Opening ${cameraName(state, s.cameraPending.value)}…`, 'info'];
   }
   if (camera.problem) {
     return [sentence(camera.problem), 'error'];
@@ -1317,10 +1335,10 @@ function renderCamera(state) {
   const key = JSON.stringify([devices.map((device) => [device.id, device.name]), choice]);
   if (key !== cameraListKey) {
     cameraListKey = key;
-    el.camera.replaceChildren(new Option('Off', 'none'), ...devices.map((device) => new Option(device.name, device.id)));
+    el.camera.replaceChildren(new Option('Off', NO_CAMERA), ...devices.map((device) => new Option(device.name, device.id)));
     el.camera.value = choice;
   }
-  el.camera.disabled = !canChange || (devices.length === 0 && choice === 'none');
+  el.camera.disabled = !canChange || (devices.length === 0 && choice === NO_CAMERA);
   el.cameraRate.disabled = !canChange;
   if (state?.camera && document.activeElement !== el.cameraRate && String(el.cameraRate.value) !== String(state.camera.frameRate)) {
     el.cameraRate.value = state.camera.frameRate;
@@ -1338,7 +1356,7 @@ function chooseCamera(value) {
   if (!s?.state) {
     return;
   }
-  log(`Request: camera ${value === 'none' ? 'off' : cameraName(s.state, value)}`);
+  log(`Request: camera ${value === NO_CAMERA ? 'off' : cameraName(s.state, value)}`);
   const request = sendRequest(configureMessage({ camera: value }));
   s.cameraPending = { value, request, until: performance.now() + 10000 };
   s.cameraError = null;
@@ -1350,13 +1368,10 @@ function setCameraRate(value) {
   if (!s?.state) {
     return;
   }
+  // The capture client checks the rate; a refusal says what it has to be (see handleMessage).
   s.cameraError = null;
-  if (!Number.isInteger(value) || value < 1 || value > 60) {
-    s.cameraError = "The camera's frame rate has to be a whole number from 1 to 60.";
-  } else {
-    log(`Request: camera frame rate = ${value}`);
-    s.cameraRateRequest = sendRequest(configureMessage({ cameraFrameRate: value }));
-  }
+  log(`Request: camera frame rate = ${value}`);
+  s.cameraRateRequest = sendRequest(configureMessage({ cameraFrameRate: value }));
   render();
 }
 
@@ -1376,7 +1391,7 @@ function audioSelection(s) {
 /** "the default recording device (Microphone (USB Audio))", or the device's name. */
 function audioDeviceLabel(device) {
   if (isDefaultDeviceEntry(device)) {
-    const kind = device.kind === 'input' ? 'recording' : 'playback';
+    const kind = device.kind === DEVICE_KIND.input ? 'recording' : 'playback';
     return device.device ? `the default ${kind} device (${device.device})` : `the default ${kind} device`;
   }
   return device.name;
@@ -1394,7 +1409,7 @@ function describeAudioSelection(audio) {
 function describeAudioDevice(device, selected) {
   const parts = [];
   if (isDefaultDeviceEntry(device)) {
-    parts.push(device.device ?? `there is no ${device.kind === 'input' ? 'recording' : 'playback'} device`);
+    parts.push(device.device ?? `there is no ${device.kind === DEVICE_KIND.input ? 'recording' : 'playback'} device`);
   } else {
     if (device.default) {
       parts.push('Windows default');
@@ -1404,13 +1419,13 @@ function describeAudioDevice(device, selected) {
     }
   }
 
-  if (device.status === 'capturing') {
+  if (device.status === DEVICE_STATUS.capturing) {
     parts.push(device.format ? `live · ${device.format}` : 'live');
-  } else if (selected && device.status === 'starting') {
+  } else if (selected && device.status === DEVICE_STATUS.starting) {
     parts.push('starting…');
-  } else if (selected && device.status === 'idle') {
+  } else if (selected && device.status === DEVICE_STATUS.idle) {
     parts.push('idle: nothing is recorded or watched');
-  } else if (selected && device.status === 'unavailable') {
+  } else if (selected && device.status === DEVICE_STATUS.unavailable) {
     parts.push(device.problem ?? 'unavailable');
   }
   return parts.join(' · ');
@@ -1418,7 +1433,7 @@ function describeAudioDevice(device, selected) {
 
 function audioDeviceItem(device, selected, canChange) {
   const item = document.createElement('li');
-  item.dataset.status = selected || device.status === 'capturing' ? device.status : 'off';
+  item.dataset.status = selected || device.status === DEVICE_STATUS.capturing ? device.status : 'off';
   item.dataset.present = String(device.present);
 
   const label = document.createElement('label');
@@ -1477,7 +1492,7 @@ function renderAudioDevices(state) {
 
   // The list is rebuilt; keep the keyboard focus on the device that had it.
   const focused = el.audioDevices.contains(document.activeElement) ? document.activeElement.dataset.device : undefined;
-  el.audioInputs.replaceChildren(...devices.filter((device) => device.kind === 'input').map((device) => audioDeviceItem(device, selected.has(device.id), canChange)));
+  el.audioInputs.replaceChildren(...devices.filter((device) => device.kind === DEVICE_KIND.input).map((device) => audioDeviceItem(device, selected.has(device.id), canChange)));
   el.audioOutputs.replaceChildren(...devices.filter((device) => device.kind === 'output').map((device) => audioDeviceItem(device, selected.has(device.id), canChange)));
   if (focused !== undefined) {
     [...el.audioDevices.querySelectorAll('input')].find((box) => box.dataset.device === focused)?.focus();
@@ -1560,22 +1575,20 @@ function webrtcFailed(s, reason, session) {
     s.rtcRetryTimer = 0;
     if (session !== null && wantsWebrtc(s) && !s.rtc.peer) {
       send(restartMessage(session));
-      refreshStatus(s);
+      renderStatus();
     }
   }, seconds * 1000);
   render();
-  refreshStatus(s);
 }
 
 /** This window gets JPEG pictures from now on, whatever the capture client's method; until the page is opened again, or a method is chosen. */
 function useJpeg(s, why) {
-  ownVideoMode = 'jpeg';
+  ownVideoMode = VIDEO_MODE.jpeg;
   clearWebrtcFailure(s);
   log(`Showing JPEG pictures in this window instead: ${why}. Choosing a video method, or opening the page again, tries H.264 again.`, 'error');
   s.lastSelection = null;
   syncSelection();
   render();
-  refreshStatus(s);
 }
 
 /** Forgets a failure: a new session is up, or none is wanted any more. */
@@ -1587,7 +1600,7 @@ function clearWebrtcFailure(s) {
 
 /** Whether the capture client sends this window its media over WebRTC now. */
 function wantsWebrtc(s) {
-  return session === s && s.state !== null && s.state.streaming.state !== 'stopped' && videoMode(s.state) === 'h264';
+  return session === s && s.state !== null && s.state.streaming.state !== STOPPED && videoMode(s.state) === VIDEO_MODE.h264;
 }
 
 async function acceptOffer(s, offer) {
@@ -1630,7 +1643,7 @@ async function acceptOffer(s, offer) {
         }
       }, RTC_DISCONNECTED_GRACE_MS);
     }
-    refreshStatus(s);
+    renderStatus();
   };
 
   try {
@@ -1681,21 +1694,23 @@ function closePeer(s) {
   }
   peer.close();
   el.webrtcAudio.srcObject = null;
-  el.unmute.hidden = true; // the sound it was for has gone
   for (const tile of tiles.values()) {
     tile.attach(null);
   }
+  renderStatus(); // the sound it was for has gone
 }
 
 async function playAudio(track) {
+  const rtc = session?.rtc;
   el.webrtcAudio.srcObject = new MediaStream([track]);
   el.webrtcAudio.muted = muted;
   try {
     await el.webrtcAudio.play();
   } catch (error) {
-    if (error.name === 'NotAllowedError') {
+    if (error.name === 'NotAllowedError' && rtc) {
       // The browser will not start sound without a click on the page; offer a button.
-      el.unmute.hidden = false;
+      rtc.playBlocked = true;
+      renderStatus();
     }
     // An AbortError only means a newer play() call replaced this one.
   }
@@ -1707,7 +1722,7 @@ async function playAudio(track) {
 
 /** Whether pictures and PCM audio come over the WebSocket: in JPEG mode, unless streaming is stopped. */
 function socketMediaFlows(s) {
-  return s.state !== null && s.state.streaming.state !== 'stopped' && videoMode(s.state) === 'jpeg';
+  return s.state !== null && s.state.streaming.state !== STOPPED && videoMode(s.state) === VIDEO_MODE.jpeg;
 }
 
 function handleMedia(s, buffer) {
@@ -1760,7 +1775,7 @@ async function showPicture(s, id, counters, jpeg) {
       bitmap.close();
 
       if (counters.shown++ === 0) {
-        refreshStatus(s);
+        renderStatus();
       }
     }
   } catch (error) {
@@ -1779,7 +1794,7 @@ async function showPicture(s, id, counters, jpeg) {
 function playPcm(s, samples) {
   if (!s.media.pcm) {
     s.media.pcm = new PcmPlayer(s.state.audio.sampleRate, muted);
-    el.unmute.hidden = !s.media.pcm.suspended;
+    renderStatus(); // the browser may hold its sound back
   }
 
   s.media.pcmCounters.blocks++;
@@ -1802,7 +1817,7 @@ function closeSocketMedia(s) {
 
   s.media.pcm?.close();
   s.media = Session.noMedia();
-  el.unmute.hidden = true; // the sound it was for has gone
+  renderStatus(); // the sound it was for has gone
   s.rateMemory = {};
   for (const tile of tiles.values()) {
     tile.clearPicture();
@@ -2167,8 +2182,8 @@ el.form.addEventListener('submit', (event) => {
   event.preventDefault();
   if (session || link.timer) {
     log('Disconnected');
+    link.problem = null;
     stopConnecting();
-    setStatus('idle', 'Not connected');
   } else {
     connect();
   }
@@ -2178,7 +2193,7 @@ for (const target of ['recording', 'streaming']) {
   const row = el.control[target];
   row.start.addEventListener('click', () => sendCommand(target, 'start'));
   row.stop.addEventListener('click', () => sendCommand(target, 'stop'));
-  row.pause.addEventListener('click', () => sendCommand(target, session?.state?.[target].state === 'paused' ? 'resume' : 'pause'));
+  row.pause.addEventListener('click', () => sendCommand(target, session?.state?.[target].state === PAUSED ? 'resume' : 'pause'));
 }
 
 el.camera.addEventListener('change', () => chooseCamera(el.camera.value));
@@ -2197,43 +2212,34 @@ el.videoMode.addEventListener('change', () => {
   configure('videoMode', el.videoMode.value);
 });
 /** Asks for a setting if the field holds a whole number in range; otherwise says what it has to be. */
-function configureNumber(setting, field, valid, problem) {
-  const value = field.value.trim() === '' ? 0 : Number(field.value);
-  if (Number.isInteger(value) && valid(value)) {
-    configure(setting, value);
-  } else if (session) {
-    session.controlError = problem;
-    render();
-  }
+/**
+ * Sends a number typed into a field as a setting. The capture client checks it, so that its
+ * limits are kept in one place, and a refusal says what the number has to be (see handleMessage).
+ */
+function configureNumber(setting, field, whenEmpty = null) {
+  const text = field.value.trim();
+  configure(setting, text === '' && whenEmpty !== null ? whenEmpty : Number(text));
 }
 
-el.bitrate.addEventListener('change', () => configureNumber('bitrateKbps', el.bitrate, (kbps) => kbps === 0 || (kbps >= 100 && kbps <= 100000),
-  'The bit rate has to be a whole number of kbit/s from 100 to 100000, or empty (or 0) for automatic.'));
-el.jpegQuality.addEventListener('change', () => configureNumber('jpegQuality', el.jpegQuality, (quality) => quality >= 1 && quality <= 100,
-  'The JPEG quality has to be a whole number from 1 to 100.'));
-el.frameRate.addEventListener('change', () => {
-  const value = Number(el.frameRate.value);
-  if (Number.isInteger(value) && value >= 1 && value <= 60) {
-    configure('frameRate', value);
-  } else {
-    if (session) {
-      session.controlError = 'The frame rate has to be a whole number from 1 to 60.';
-      render();
-    }
-  }
-});
+el.bitrate.addEventListener('change', () => configureNumber('bitrateKbps', el.bitrate, 0)); // empty: work it out for each stream
+el.jpegQuality.addEventListener('change', () => configureNumber('jpegQuality', el.jpegQuality));
+el.frameRate.addEventListener('change', () => configureNumber('frameRate', el.frameRate));
 
 function setMuted(value) {
   muted = value;
   el.webrtcAudio.muted = value;
   session?.media.pcm?.setMuted(value);
   if (!value) {
-    session?.media.pcm?.resume();
+    // A click: the browser lets the sound play now.
+    session?.media.pcm?.resume().then(renderStatus, () => {});
+    if (session) {
+      session.rtc.playBlocked = false;
+    }
     if (el.webrtcAudio.srcObject) {
       el.webrtcAudio.play().catch(() => {});
     }
   }
-  el.unmute.hidden = true;
+  renderStatus();
   updatePlaybackControls();
   syncSelection();
 }
@@ -2289,7 +2295,7 @@ function ownAddress() {
 
 // A browser without WebRTC watches JPEG pictures from the start.
 if (typeof RTCPeerConnection === 'undefined' && ownVideoMode === null) {
-  ownVideoMode = 'jpeg';
+  ownVideoMode = VIDEO_MODE.jpeg;
   log('This browser has no WebRTC: showing JPEG pictures.', 'error');
 }
 
