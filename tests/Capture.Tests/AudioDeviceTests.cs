@@ -73,6 +73,8 @@ public sealed class AudioDeviceTests
     [InlineData("2", "{in-2}")]
     [InlineData("speakers", "{out-2}")]            // the exact name wins over the names that contain it
     [InlineData(" usb ", "{in-1}")]                // part of one name; spaces round it do not count
+    [InlineData("{out-1}", "{out-1}")]             // its id, as the viewer's configure request gives it
+    [InlineData("microphone   array", "{in-2}")]   // runs of spaces count as one, as for cameras
     [InlineData("headset", "{in-3}")]              // not connected: found among the unplugged ones, recorded once it is back
     public void A_device_is_found_by_number_exact_name_or_part_of_a_name(string selector, string id)
     {

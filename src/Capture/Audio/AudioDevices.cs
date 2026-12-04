@@ -149,34 +149,20 @@ internal static unsafe class AudioDevices
     /// <summary><see cref="Find(string)"/> among these devices: the connected ones, and (asked for only when needed) those that are not.</summary>
     internal static AudioDeviceInfo Find(IReadOnlyList<AudioDeviceInfo> connected, Func<IReadOnlyList<AudioDeviceInfo>> disconnected, string selector)
     {
-        string text = selector.Trim();
-        if (int.TryParse(text, out int number))
+        if (DeviceLookup.IsNumber(selector, out int number))
         {
             return connected.FirstOrDefault(device => device.Number == number)
                 ?? throw new ArgumentException($"Audio device {number} does not exist.");
         }
 
-        return FindByName(connected, text)
-            ?? FindByName(disconnected(), text)
-            ?? throw new ArgumentException($"No audio device has a name containing \"{text}\".");
+        return FindByName(connected, selector)
+            ?? FindByName(disconnected(), selector)
+            ?? throw new ArgumentException($"No audio device has a name containing \"{DeviceLookup.Tidy(selector)}\".");
     }
 
-    /// <summary>The device with exactly this name, or else the one device whose name contains it; null if none does. Throws if several do.</summary>
-    internal static AudioDeviceInfo? FindByName(IReadOnlyList<AudioDeviceInfo> devices, string text)
-    {
-        if (devices.FirstOrDefault(device => device.Name.Equals(text, StringComparison.CurrentCultureIgnoreCase)) is { } exact)
-        {
-            return exact;
-        }
-
-        List<AudioDeviceInfo> matches = [.. devices.Where(device => device.Name.Contains(text, StringComparison.CurrentCultureIgnoreCase))];
-        return matches.Count switch
-        {
-            0 => null,
-            1 => matches[0],
-            _ => throw new ArgumentException($"\"{text}\" matches {matches.Count} audio devices ({string.Join("; ", matches.Select(m => m.Name))}). Use more of the name, or the device number."),
-        };
-    }
+    /// <summary>The device with this id or whole name, or else the one device whose name contains it (see <see cref="DeviceLookup"/>); null if none does. Throws if several do.</summary>
+    internal static AudioDeviceInfo? FindByName(IReadOnlyList<AudioDeviceInfo> devices, string selector) =>
+        DeviceLookup.ByIdOrName(devices, selector, device => device.Id, device => device.Name, "audio devices", "the device number");
 
     /// <summary>A Media Foundation source for a recording device.</summary>
     public static IMFMediaSource* OpenInput(AudioDeviceInfo device)

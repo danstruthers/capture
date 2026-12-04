@@ -76,7 +76,7 @@ internal sealed class Options
         ]),
         ("Camera",
         [
-            Value("--camera", "<camera>", "Also capture this camera, as a stream of its own: a number from --list-devices or part of its name; none for no camera (default). Viewers can switch it on or off and choose another.",
+            Value("--camera", "<camera>", "Also capture this camera, as a stream of its own: part of its name, or a number from --list-devices; none for no camera (default). Viewers can switch it on or off and choose another.",
                 (o, name, value) => o.CameraSelector = ParseCamera(name, value)),
             Value("--camera-fps", "<n>", $"The camera's frames per second, {VideoSettings.MinFps}-{VideoSettings.MaxFps}, separate from the screens' (default: 30). Viewers can change it.",
                 (o, name, value) => o.CameraFps = ParseInt(name, value, VideoSettings.MinFps, VideoSettings.MaxFps)),
@@ -87,7 +87,7 @@ internal sealed class Options
         [
             Value("--audio-source", "<src>", "microphone, desktop (what the PC is playing), both or none (default: microphone): Windows' default recording and playback devices. Viewers can choose any devices.",
                 (o, name, value) => o.AudioSource = ParseAudioSource(name, value)),
-            List("--audio-device", "<id>", "Record this device: a number from --list-devices or part of its name. Repeat it for several. A recording device takes the place of the default microphone; a playback device (recorded as what it plays) that of the default desktop audio.",
+            List("--audio-device", "<device>", "Record this device: part of its name, or a number from --list-devices (numbers change as devices come and go). Repeat it for several. A recording device takes the place of the default microphone; a playback device (recorded as what it plays) that of the default desktop audio.",
                 (o, name, value) => o.AudioDeviceSelectors.Add(ParseText(name, value)), o => o.AudioDeviceSelectors.Clear()),
             Switch("--audio", "No audio at all (no audio track, nothing to switch on)", (o, on) => o.Audio = on, shownOff: true),
         ]),

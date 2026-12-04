@@ -12,10 +12,10 @@
   // Frames per second (1-60). Lower rates use less CPU; viewers can change it while running.
   // "fps": 30,
 
-  // A camera to capture as well, as a stream of its own: its number or part of its name (see
-  // "capture --list-devices"), or "none" (or false) for none. No camera unless one is named;
-  // viewers can switch it on or off.
-  // "camera": "1",
+  // A camera to capture as well, as a stream of its own: part of its name, or its number (see
+  // "capture --list-devices"; numbers change as devices come and go, names do not), or "none"
+  // (or false) for none. No camera unless one is named; viewers can switch it on or off.
+  // "camera": "Webcam",
 
   // The camera's frames per second (1-60), separate from the screens'.
   // "cameraFps": 30,
@@ -28,8 +28,9 @@
   // "videoMode": "h264",
 
   // What the audio is: "microphone", "desktop" (what the PC is playing), "both" or "none", meaning
-  // Windows' default devices. Particular devices, by number or part of the name (see
-  // "capture --list-devices"): "audioDevice": ["2", "Headset"]. Viewers can change it while running.
+  // Windows' default devices. Particular devices, by part of the name or number (see
+  // "capture --list-devices"): "audioDevice": ["Headset", "Speakers"]. Viewers can change it
+  // while running.
   // "audioSource": "microphone",
 
   // Where recordings are saved: Capture in your Videos folder unless set. Environment variables

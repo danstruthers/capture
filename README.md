@@ -80,11 +80,11 @@ the program's own defaults apply until you change one.
   "layout": "separate",          // "separate" (a stream per screen) or "desktop" (one stream)
   "screens": [1, 2],             // which screens; leave out for all
   "fps": 30,                     // 1-60; viewers can change it while running
-  "camera": "Live Camera",       // a camera to capture as well, by number or part of the name; leave out for none
+  "camera": "Live Camera",       // a camera to capture as well, by part of the name or number; leave out for none
   "cameraFps": 30,               // 1-60, the camera's own; viewers can change it too
   "videoMode": "h264",           // "h264" (WebRTC) or "jpeg" (pictures over the WebSocket)
   "audioSource": "microphone",   // Windows' default devices: "microphone", "desktop", "both" or "none"
-  "audioDevice": ["Headset"],    // particular devices, by number or part of the name (see below)
+  "audioDevice": ["Headset"],    // particular devices, by part of the name or number (see below)
   "outputDir": "D:\\Recordings", // where recordings are saved (default: Capture in Videos)
   "container": "fmp4",           // "fmp4" (fragmented: survives a crash) or "mp4" (the usual layout)
   "record": true,                // start recording at launch
@@ -96,6 +96,10 @@ the program's own defaults apply until you change one.
 ```
 
 Screens and cameras are numbered from 1, in the order `capture --list-devices` shows them.
+Audio devices and cameras are found the same way: by number, by the id Windows gives them, by
+whole name, or by part of the name that only one of them has (case and extra spaces do not
+count). Their numbers change as devices are plugged in or out, so a saved setting is better off
+with a name.
 `--camera none` on the command line undoes a camera named in the file (in the file, `"camera": "none"` or `false`).
 
 Audio comes from Windows' default devices unless particular ones are named: `"microphone"` is the

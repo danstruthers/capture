@@ -53,7 +53,7 @@ internal static unsafe partial class CameraDevices
                 string? name = Mf.GetString(activate, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME);
                 if (id is not null)
                 {
-                    cameras.Add(new CameraDevice(id, Tidy(name ?? "Camera"), cameras.Count + 1));
+                    cameras.Add(new CameraDevice(id, DeviceLookup.Tidy(name ?? "Camera"), cameras.Count + 1));
                 }
 
                 Com.Release(activate);
@@ -75,25 +75,14 @@ internal static unsafe partial class CameraDevices
 
     internal static CameraDevice Find(IReadOnlyList<CameraDevice> cameras, string selector)
     {
-        string text = selector.Trim();
-        if (int.TryParse(text, out int number))
+        if (DeviceLookup.IsNumber(selector, out int number))
         {
             return cameras.FirstOrDefault(camera => camera.Number == number)
                 ?? throw new ArgumentException(cameras.Count == 0 ? "There is no camera." : $"Camera {number} does not exist.");
         }
 
-        if (cameras.FirstOrDefault(camera => camera.Id.Equals(text, StringComparison.OrdinalIgnoreCase) || camera.Name.Equals(Tidy(text), StringComparison.CurrentCultureIgnoreCase)) is { } exact)
-        {
-            return exact;
-        }
-
-        List<CameraDevice> matches = [.. cameras.Where(camera => camera.Name.Contains(Tidy(text), StringComparison.CurrentCultureIgnoreCase))];
-        return matches.Count switch
-        {
-            1 => matches[0],
-            0 => throw new ArgumentException($"No camera has a name containing \"{text}\"."),
-            _ => throw new ArgumentException($"\"{text}\" matches {matches.Count} cameras ({string.Join("; ", matches.Select(m => m.Name))}). Use more of the name, or the camera number."),
-        };
+        return DeviceLookup.ByIdOrName(cameras, selector, camera => camera.Id, camera => camera.Name, "cameras", "the camera number")
+            ?? throw new ArgumentException($"No camera has a name containing \"{DeviceLookup.Tidy(selector)}\".");
     }
 
     /// <summary>
@@ -157,10 +146,4 @@ internal static unsafe partial class CameraDevices
         int rank = Array.IndexOf(PreferredFormats, subtype);
         return rank < 0 ? PreferredFormats.Length : rank;
     }
-
-    /// <summary>Windows' camera names can have runs of spaces in them ("USB  Live  Camera").</summary>
-    private static string Tidy(string name) => Spaces().Replace(name.Trim(), " ");
-
-    [GeneratedRegex(@"\s+")]
-    private static partial Regex Spaces();
 }
