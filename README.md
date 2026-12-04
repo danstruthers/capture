@@ -155,7 +155,8 @@ messages, `zoom.js`, `pcm-player.js` and `format.js` the parts that stand on the
   resize or make full screen. Closing that window (or **Bring back** under Watch) returns the
   screen to the main window. A pop-out window has its own connection to the capture client, asks
   for only its screen and plays no sound, so audio is never heard twice.
-- **Remote control**: Start / Pause / Stop for recording and for streaming, the layout, the video
+- **Remote control**: Start / Pause / Stop for recording and for streaming (a recording's pause
+  with its reason, chosen beside the button; choosing another while paused changes it), the layout, the video
   method, the screens' frame rate, the H.264 bit rate of every stream (empty: worked out for each
   from its size and frame rate) and the JPEG quality. A new bit rate gives each stream a new
   encoder, whose video begins with a key frame; a recording carries on, in a new part only if the
@@ -334,7 +335,13 @@ lowest rate the Microsoft AAC encoder offers).
     (`desktop`, say) gets its own (`name-desktop.mp4`).
 - A name an earlier run left in the folder is passed over (`-part3` after an old `-part2`)
   unless `--overwrite` is given.
-- A pause leaves no gap: the files' timeline continues at the point of resuming.
+- A pause has a reason: `manual` (the default, and what the console's **P** key gives), `pci`
+  (payment card details on screen or being said), `privacy` or `break`. A pause keeps its length
+  in the files: until it is resumed or stopped, every stream shows the PAUSED card (the last
+  picture before the pause, darkened, with "PAUSED" and the reason across it) and the audio is
+  silence. Viewers see and hear the same, so nothing on screen or said during a pause is
+  recorded or streamed; the screens and cameras are not even read. Pausing again with another
+  reason carries on paused, for that reason.
 - The files are fragmented MP4: the video and audio go to disk in fragments of about a third
   of a second, each with its own index. A recording ends properly on stop, Ctrl+C, closing the
   console window, signing out or shutting Windows down. If instead the process is killed or
@@ -390,7 +397,7 @@ The parts of the state:
 
 | Part | Fields |
 |---|---|
-| `recording` | `state` (`stopped`, `recording`, `paused`), `files` (the file names being written), `folder` (where they are saved, on the capture PC), `seconds` (recorded, pauses left out, across all its files: segments, parts and changes of streams), `bytes`, `problem` (why the last recording stopped by itself: a write error or too little space; null once a new one starts), `saved` (how many files this run has finished: when it changes, a client that lists them asks again; the list is at `GET /recordings`, see Security) |
+| `recording` | `state` (`stopped`, `recording`, `paused`), `files` (the file names being written), `folder` (where they are saved, on the capture PC), `seconds` (recorded, pauses included, across all its files: segments, parts and changes of streams), `bytes`, `problem` (why the last recording stopped by itself: a write error or too little space; null once a new one starts), `saved` (how many files this run has finished: when it changes, a client that lists them asks again; the list is at `GET /recordings`, see Security), `pauseReason` (while paused, why: `manual`, `pci`, `privacy` or `break`; otherwise null) |
 | `streaming` | `state` (`stopped`, `streaming`, `paused`), `viewers` (clients being sent media), `clients` (clients connected) |
 | `video` | `mode` (`h264` or `jpeg`), `frameRate` (the screens'), `jpegQuality`, `bitrateKbps` (the bit rate set for every stream; null when each works its own out, which its source's `bitrateKbps` says) |
 | each of `sources` | `id` (`screen1`, `screen2`, …, `desktop` or `camera`), `number` (the screen number, 0 for the desktop, 100 for the camera), `kind` (`screen`, `desktop` or `camera`), `name`, `monitor` (for a screen, the name of the monitor showing it, when Windows has one), `screens`, `primary`, position and size on the desktop (`left`, `top`, `width`, `height`; for the camera 0, 0 and its picture size), the encoded size (`videoWidth`, `videoHeight`), `frameRate`, `bitrateKbps`, `capturing` (whether anything uses it), `viewers` (clients receiving it), `capture` (the capture method, for the camera its mode: `camera, NV12 1920x1080 at 30 fps`), `encoder`, `hardware`, and `problem` (why its pictures are missing, frozen or wrong: the PC is locked, a screen in HDR mode whose picture cannot be converted, a camera that stopped; null when they are fine) |
@@ -412,7 +419,7 @@ To the capture client:
 | Message | Meaning |
 |---|---|
 | `{"type":"select","sources":["screen1"],"audio":true,"video":"jpeg"}` | Which streams this client wants, whether it wants sound, and how it gets its video: `"h264"` (WebRTC) or `"jpeg"` (pictures over the WebSocket) for this client alone, or `null` (or no `video`) for the capture client's video mode. Until a client says, it gets everything, in the capture client's mode. Allowed even when remote control is off. |
-| `{"type":"command","target":"recording","action":"start","id":7}` | `target`: `recording` or `streaming`; `action`: `start`, `stop`, `pause`, `resume`. |
+| `{"type":"command","target":"recording","action":"start","id":7}` | `target`: `recording` or `streaming`; `action`: `start`, `stop`, `pause`, `resume`. Pausing a recording can say why: `"reason":"pci"` (`manual`, the default, `pci`, `privacy` or `break`); see Recording. |
 | `{"type":"configure","frameRate":15,"id":8}` | Also `"layout":"separate"\|"desktop"`, `"videoMode":"h264"\|"jpeg"`, `"camera":"<id from camera.devices>"\|"none"`, `"cameraFrameRate":15`, `"bitrateKbps":2500` (100-100000, or 0 to work it out for each stream again), `"jpegQuality":40` (1-100), `"audioDevices":["default-input","{0.0.0.00000000}.{…}"]` (exactly the devices to record) and `"audioSource":"microphone"\|"desktop"\|"both"\|"none"` (shorthand for the default devices). Every setting is checked before any is applied, against what there is too (audio on, the camera and audio devices connected, the screens there): a request that cannot be carried out changes nothing, and its error names the setting. They are applied in this order: frame rate, camera, video mode, layout, audio; only a device that fails as it is opened can leave the ones before it applied. |
 | `{"type":"answer","sdp":"…","session":1}` | WebRTC answer. |
 | `{"candidate":"…","sdpMid":"…","sdpMLineIndex":0,"session":1}` | ICE candidate. |

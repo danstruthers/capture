@@ -54,6 +54,9 @@ export const SOURCE_KIND = Object.freeze({ screen: 'screen', desktop: 'desktop',
 export const DEVICE_KIND = Object.freeze({ input: 'input', output: 'output' });
 export const DEVICE_STATUS = Object.freeze({ idle: 'idle', starting: 'starting', capturing: 'capturing', unavailable: 'unavailable' });
 
+/** recording.pauseReason, and the reason a pause command gives (PauseReason), with what the PAUSED card calls each. */
+export const PAUSE_REASON_LABEL = Object.freeze({ manual: 'Manual', pci: 'PCI', privacy: 'Privacy', break: 'Break' });
+
 /** What the page's camera list and a configure request say for no camera (ConfigureRequest.NoCamera). */
 export const NO_CAMERA = 'none';
 
@@ -98,9 +101,9 @@ export function restartMessage(session) {
   return { type: 'restart', session };
 }
 
-/** Start, stop, pause or resume "recording" or "streaming". */
-export function commandMessage(target, action) {
-  return { type: 'command', target, action };
+/** Start, stop, pause or resume "recording" or "streaming"; pausing a recording can give a reason (PAUSE_REASON_LABEL). */
+export function commandMessage(target, action, reason) {
+  return reason ? { type: 'command', target, action, reason } : { type: 'command', target, action };
 }
 
 /**

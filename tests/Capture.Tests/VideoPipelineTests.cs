@@ -391,6 +391,46 @@ public sealed unsafe class VideoPipelineTests
         Assert.Fail($"no key frame at {fps} fps among the first 200 frames");
     }
 
+    [FactNeeding(Needs.MediaFoundation)]
+    public void While_paused_the_stream_shows_the_card_and_the_source_is_left_alone()
+    {
+        var source = new FakeFrameSource();
+        var clock = new MediaClock();
+        var pauses = new PauseTimeline(clock);
+        using var frames = new BlockingCollection<EncodedVideoFrame>();
+        using var pictures = new BlockingCollection<JpegFrame>();
+        using var pipeline = new VideoPipeline(source, TestFrames.Fps, Settings(EncoderPreference.Software), clock, pauses: pauses);
+        pipeline.FrameEncoded += frames.Add;
+        pipeline.JpegEncoded += pictures.Add;
+        pipeline.Start();
+        pipeline.SetDemand(h264: true, jpeg: true);
+        Assert.True(pictures.TryTake(out JpegFrame? live, Patience), "no picture");
+
+        pauses.Begin(PauseReason.Pci);
+        long began = clock.Now;
+        JpegFrame? card;
+        do
+        {
+            Assert.True(pictures.TryTake(out card, Patience), "no PAUSED card");
+        }
+        while (card!.Timestamp < began);
+
+        // Nothing captured during the pause gets anywhere: the source is not even read. The
+        // H.264 stream goes on, with the card.
+        Assert.NotEqual(live!.Data, card.Data);
+        int reads = source.Captures;
+        while (frames.TryTake(out _))
+        {
+        }
+
+        Assert.True(frames.TryTake(out _, Patience), "the H.264 stream stopped");
+        Thread.Sleep(300);
+        Assert.Equal(reads, source.Captures);
+
+        pauses.End();
+        Assert.True(SpinWait.SpinUntil(() => source.Captures > reads, Patience), "the source was not read again after the pause");
+    }
+
     private static VideoPipeline StartPipeline(
         FakeFrameSource source,
         BlockingCollection<EncodedVideoFrame> frames,

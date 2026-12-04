@@ -204,6 +204,30 @@ public sealed class CaptureSessionTests : IDisposable
         Assert.True(file.VideoSeconds >= 2, $"only {file.VideoSeconds:0.0} s of video");
     }
 
+    [FactNeeding(Needs.MediaFoundation)]
+    public void A_pause_for_PCI_keeps_every_screen_out_of_the_recording_until_it_is_resumed()
+    {
+        var machine = new FakeSessionHost(screens: 2);
+        using CaptureSession session = Session(machine);
+        session.Start();
+        WaitForFrames(machine.Screens);
+
+        session.Execute(new CommandRequest(CommandTarget.Recording, CommandAction.Pause, PauseReason.Pci));
+
+        RecordingInfo recording = session.GetState().Recording;
+        Assert.Equal((RecordingState.Paused, PauseReason.Pci), (recording.State, recording.PauseReason));
+
+        // The streams show the PAUSED card: the screens are not read at all (one capture may have been under way).
+        Thread.Sleep(200);
+        int[] reads = [.. machine.Screens.Select(screen => screen.Captures)];
+        Thread.Sleep(500);
+        Assert.Equal(reads, machine.Screens.Select(screen => screen.Captures));
+
+        session.Execute(new CommandRequest(CommandTarget.Recording, CommandAction.Resume));
+        Assert.Null(session.GetState().Recording.PauseReason);
+        WaitForFrames(machine.Screens);
+    }
+
     /// <summary>A session on the stand-in machine: no server, no audio, recording from the start to the test's folder at 15 fps.</summary>
     private CaptureSession Session(FakeSessionHost machine, params string[] extra)
     {

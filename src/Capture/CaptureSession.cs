@@ -38,7 +38,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
     private readonly Options _options;
     private readonly SessionHost _host;
-    private readonly MediaClock _clock = new();
+    private readonly MediaClock _clock;
+    private readonly PauseTimeline _pauses; // the recorder's pauses, which every stream and the audio follow
     private volatile VideoSettings _videoSettings; // replaced as a whole under _layoutLock (SetEncoding)
     private readonly AudioMixer? _audio;
     private readonly Mp4Recorder _recorder;
@@ -80,6 +81,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     public CaptureSession(Options options, IReadOnlyList<DisplayInfo> screens, IReadOnlyList<string> audioSelection, CameraDevice? camera = null, SessionHost? host = null)
     {
         _options = options;
+        _clock = new MediaClock();
+        _pauses = new PauseTimeline(_clock);
         _host = host ?? SessionHost.Real;
         _frameRate = options.Fps;
         _camera = new CameraStream(options.CameraFps, CreateCameraPipeline, () => _host.ListCameras(), Publish, () => _started);
@@ -95,7 +98,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             if (options.Audio)
             {
                 var supervisor = new AudioDeviceSupervisor(_clock, _host.AudioEndpoints, audioSelection);
-                _audio = new AudioMixer(_clock, supervisor);
+                _audio = new AudioMixer(_clock, supervisor, _pauses);
                 Log.Info($"Audio: {DescribeAudioSelection(supervisor)} -> 16-bit PCM, {PcmFormat.SampleRate} Hz, mono ({StreamFormat.SampleRate} Hz for viewers)");
             }
             else
@@ -104,7 +107,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             }
 
             TimeSpan? segment = options.SegmentSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null;
-            _recorder = new Mp4Recorder(options.OutputDirectory, options.Output, segment, options.Overwrite, _audio is not null, format: options.Container);
+            _recorder = new Mp4Recorder(options.OutputDirectory, options.Output, segment, options.Overwrite, _audio is not null, format: options.Container, pauses: _pauses);
             _recorder.StateChanged += OnStateChanged;
             Log.Info($"Recordings are saved in {_recorder.Folder}");
 
@@ -255,7 +258,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         {
             case (CommandTarget.Recording, CommandAction.Start): _recorder.Start(); break;
             case (CommandTarget.Recording, CommandAction.Stop): _recorder.Stop(); break;
-            case (CommandTarget.Recording, CommandAction.Pause): _recorder.Pause(); break;
+            case (CommandTarget.Recording, CommandAction.Pause): _recorder.Pause(command.Reason ?? PauseReason.Manual); break;
             case (CommandTarget.Recording, CommandAction.Resume): _recorder.Resume(); break;
             case (CommandTarget.Streaming, CommandAction.Start): Server().StartStreaming(); break;
             case (CommandTarget.Streaming, CommandAction.Stop): Server().StopStreaming(); break;
@@ -572,7 +575,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             foreach (CaptureArea area in areas)
             {
                 IScreenSource capturer = _host.OpenScreen(area, _options.DrawCursor, _options.Capture);
-                created.Add(new VideoPipeline(capturer, _frameRate, _videoSettings, _clock, _host.CreateEncoder));
+                created.Add(new VideoPipeline(capturer, _frameRate, _videoSettings, _clock, _host.CreateEncoder, _pauses));
             }
         }
         catch
@@ -609,7 +612,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         // The camera has its own limit (--camera-max-height), not the screens'.
         VideoSettings settings = _videoSettings with { MaxWidth = null, MaxHeight = _options.CameraMaxHeight };
         ICameraSource capturer = _host.OpenCamera(device, fps, VideoPipeline.MaxOutputSize(settings), modes);
-        var pipeline = new VideoPipeline(capturer, fps, settings, _clock, _host.CreateEncoder);
+        var pipeline = new VideoPipeline(capturer, fps, settings, _clock, _host.CreateEncoder, _pauses);
         Log.Info("Video: the camera");
         LogPipeline(pipeline);
         if (capturer.Mode.Fps + 0.1 < fps)
@@ -866,7 +869,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             _recorder.State switch
             {
                 RecordingState.Recording => "recording",
-                RecordingState.Paused => "recording paused",
+                RecordingState.Paused => $"recording paused ({_recorder.GetStatus().PauseReason?.Label()})",
                 _ => "not recording",
             },
         };

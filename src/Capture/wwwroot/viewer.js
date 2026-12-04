@@ -13,7 +13,7 @@
 import { describeCodec, EMPTY, formatBitRate, formatBytes, formatCount, formatDuration, formatFrameRate, formatMilliseconds } from './format.js';
 import { PcmPlayer } from './pcm-player.js';
 import {
-  addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, DEVICE_KIND, DEVICE_STATUS, isDefaultDeviceEntry, LAYOUT, NO_CAMERA, parseMediaMessage, PAUSED, pcmSamples,
+  addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, DEVICE_KIND, DEVICE_STATUS, isDefaultDeviceEntry, LAYOUT, NO_CAMERA, parseMediaMessage, PAUSE_REASON_LABEL, PAUSED, pcmSamples,
   PICTURE_MESSAGE, recordingsAddress, restartMessage, selectMessage, SOURCE_KIND, STOPPED, VIDEO_MODE,
 } from './protocol.js';
 import { Zoom } from './zoom.js';
@@ -76,7 +76,7 @@ const el = {
     connection: byId('connection-stats'),
   },
   control: {
-    recording: { state: byId('recording-state'), detail: byId('recording-detail'), start: byId('recording-start'), pause: byId('recording-pause'), stop: byId('recording-stop') },
+    recording: { state: byId('recording-state'), detail: byId('recording-detail'), start: byId('recording-start'), pause: byId('recording-pause'), reason: byId('recording-pause-reason'), stop: byId('recording-stop') },
     streaming: { state: byId('streaming-state'), detail: byId('streaming-detail'), start: byId('streaming-start'), pause: byId('streaming-pause'), stop: byId('streaming-stop') },
   },
   recordings: { box: byId('recordings'), count: byId('recordings-count'), list: byId('recordings-list') },
@@ -1148,7 +1148,8 @@ function describeRecording(recording) {
   const files = recording.files.length === 0 ? 'starting…'
     : recording.files.length === 1 ? recording.files[0]
     : `${recording.files[0]} + ${recording.files.length - 1} more`;
-  return [files, formatDuration(recording.seconds * 1000), formatBytes(recording.bytes)].join(' · ');
+  const paused = recording.state === PAUSED ? [`Paused (${PAUSE_REASON_LABEL[recording.pauseReason] ?? recording.pauseReason})`] : [];
+  return [...paused, files, formatDuration(recording.seconds * 1000), formatBytes(recording.bytes)].join(' · ');
 }
 
 function describeStreaming(state) {
@@ -1268,6 +1269,13 @@ function showControls(state) {
       field.value = value;
     }
   };
+
+  // The reason can be chosen before pausing; while paused, the reason the capture client has.
+  const reason = el.control.recording.reason;
+  reason.disabled = !enabled || (state?.recording.state ?? STOPPED) === STOPPED;
+  if (state?.recording.state === PAUSED && state.recording.pauseReason) {
+    setValue(reason, state.recording.pauseReason);
+  }
 
   el.layout.disabled = !enabled;
   el.videoMode.disabled = !enabled;
@@ -1527,10 +1535,10 @@ function clearControlError() {
   }
 }
 
-function sendCommand(target, action) {
+function sendCommand(target, action, reason) {
   clearControlError();
-  log(`Request: ${action} ${target}`);
-  sendRequest(commandMessage(target, action));
+  log(`Request: ${action} ${target}${reason ? ` (${reason})` : ''}`);
+  sendRequest(commandMessage(target, action, reason));
 }
 
 function configure(setting, value) {
@@ -2193,8 +2201,17 @@ for (const target of ['recording', 'streaming']) {
   const row = el.control[target];
   row.start.addEventListener('click', () => sendCommand(target, 'start'));
   row.stop.addEventListener('click', () => sendCommand(target, 'stop'));
-  row.pause.addEventListener('click', () => sendCommand(target, session?.state?.[target].state === PAUSED ? 'resume' : 'pause'));
+  row.pause.addEventListener('click', () => session?.state?.[target].state === PAUSED
+    ? sendCommand(target, 'resume')
+    : sendCommand(target, 'pause', row.reason?.value));
 }
+
+// Another reason while paused carries on paused, for that reason.
+el.control.recording.reason.addEventListener('change', () => {
+  if (session?.state?.recording.state === PAUSED) {
+    sendCommand('recording', 'pause', el.control.recording.reason.value);
+  }
+});
 
 el.camera.addEventListener('change', () => chooseCamera(el.camera.value));
 el.cameraRate.addEventListener('change', () => setCameraRate(Number(el.cameraRate.value)));

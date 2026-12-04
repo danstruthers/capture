@@ -54,6 +54,15 @@
             <button id="recording-pause" type="button" disabled>Pause</button>
             <button id="recording-stop" type="button" disabled>Stop</button>
           </div>
+          <p class="pause-reason">
+            <label for="recording-pause-reason">Pause for</label>
+            <select id="recording-pause-reason" title="Shown on the PAUSED card, in the recording and to viewers" disabled>
+              <option value="manual">Manual</option>
+              <option value="pci">PCI (card details)</option>
+              <option value="privacy">Privacy</option>
+              <option value="break">Break</option>
+            </select>
+          </p>
           <details id="recordings" class="recordings" hidden>
             <summary>Recorded files <span id="recordings-count"></span></summary>
             <ul id="recordings-list"></ul>

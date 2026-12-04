@@ -89,6 +89,8 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private readonly MediaClock _clock;
     private readonly Func<H264EncoderConfig, EncoderPreference, H264Encoder> _createEncoder;
     private readonly IFrameSource _capturer;
+    private readonly PauseTimeline? _pauses;
+    private readonly PauseCard _card;
     private readonly VideoConverter _converter;
     private readonly BlockingCollection<(ComPtr<IMFSample> Sample, long Timestamp)> _h264Queue = new(boundedCapacity: 2);
     private readonly ManualResetEventSlim _demand = new(false);
@@ -151,10 +153,12 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// puts a simulated hardware encoder here. The software encoder that takes over from a failed
     /// hardware encoder is always the real one.
     /// </param>
-    public VideoPipeline(IFrameSource source, int fps, VideoSettings settings, MediaClock clock, Func<H264EncoderConfig, EncoderPreference, H264Encoder>? createEncoder = null)
+    /// <param name="pauses">When the recording is paused: then the stream shows the PAUSED card instead of the picture.</param>
+    public VideoPipeline(IFrameSource source, int fps, VideoSettings settings, MediaClock clock, Func<H264EncoderConfig, EncoderPreference, H264Encoder>? createEncoder = null, PauseTimeline? pauses = null)
     {
         _settings = settings;
         _clock = clock;
+        _pauses = pauses;
         _createEncoder = createEncoder ?? H264Encoders.Create;
         _capturer = source;
         _frameRate = fps;
@@ -183,6 +187,8 @@ internal sealed unsafe class VideoPipeline : IDisposable
             _capturer.Dispose();
             throw;
         }
+
+        _card = new PauseCard(source.Width, source.Height);
 
         Stream = new EncodedStream(source.Id, source.Number, () => _config, RequestKeyFrame);
         _captureThread = NewThread(CaptureLoop, $"{source.Id}-capture");
@@ -352,6 +358,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
         _lastConverted = null;
         _converter.Dispose();
         _capturer.Dispose();
+        _card.Dispose();
         _h264Queue.Dispose();
         _demand.Dispose();
         _jpegSignal.Dispose();
@@ -465,23 +472,35 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 }
 
                 long started = Stopwatch.GetTimestamp();
-                bool captured = _capturer.Capture(out string? problem);
-                long capturedAt = Stopwatch.GetTimestamp();
-                bool hasPicture = _capturer.HasPicture;
-                _captureProblem = captured ? null : problem ?? "it cannot be captured right now";
-                if (captured != !unavailable)
+                bool hasPicture;
+                bool changed;
+                if (_pauses?.At(now) is { } reason)
                 {
-                    unavailable = !captured;
-                    if (unavailable)
+                    // Paused: the card, never the picture. The source is not even asked for one.
+                    changed = _card.Show(reason, _capturer);
+                    hasPicture = true;
+                }
+                else
+                {
+                    bool captured = _capturer.Capture(out string? problem);
+                    hasPicture = _capturer.HasPicture;
+                    changed = _card.Hide() | _capturer.Changed; // after the card, the picture has to be sent again
+                    _captureProblem = captured ? null : problem ?? "it cannot be captured right now";
+                    if (captured != !unavailable)
                     {
-                        Log.Warn($"{Name} cannot be captured right now ({problem}); {(hasPicture ? "repeating the last frame" : "waiting")} until it can.");
-                    }
-                    else
-                    {
-                        Log.Info($"{Name} is being captured again.");
+                        unavailable = !captured;
+                        if (unavailable)
+                        {
+                            Log.Warn($"{Name} cannot be captured right now ({problem}); {(hasPicture ? "repeating the last frame" : "waiting")} until it can.");
+                        }
+                        else
+                        {
+                            Log.Info($"{Name} is being captured again.");
+                        }
                     }
                 }
 
+                long capturedAt = Stopwatch.GetTimestamp();
                 long interval = MediaClock.TicksPerSecond / _frameRate;
                 if (!hasPicture)
                 {
@@ -491,7 +510,6 @@ internal sealed unsafe class VideoPipeline : IDisposable
                     continue;
                 }
 
-                bool changed = _capturer.Changed;
                 if (!changed)
                 {
                     Interlocked.Increment(ref _framesUnchanged);
@@ -585,9 +603,12 @@ internal sealed unsafe class VideoPipeline : IDisposable
         }
     }
 
-    /// <summary>A sample holding a copy of the frame just captured: the capturer reuses its buffer for the next one.</summary>
+    /// <summary>
+    /// A sample holding a copy of the picture just taken, or of the PAUSED card: the capturer
+    /// reuses its buffer for the next one.
+    /// </summary>
     private IMFSample* CopyFrame(long timestamp, long duration) =>
-        Mf.CreateSample(new ReadOnlySpan<byte>((void*)_capturer.Pixels, _capturer.SizeInBytes), timestamp, duration);
+        Mf.CreateSample(new ReadOnlySpan<byte>((void*)(_card.Showing is null ? _capturer.Pixels : _card.Pixels), _capturer.SizeInBytes), timestamp, duration);
 
     private void H264Loop()
     {

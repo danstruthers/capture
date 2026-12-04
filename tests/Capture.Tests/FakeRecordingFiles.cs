@@ -16,6 +16,9 @@ internal sealed class FakeRecordingFiles
     private readonly List<FakeRecordingFile> _created = [];
     private long _freeSpace = -1;
 
+    /// <summary>The pauses the recorder keeps, as the streams and the audio would follow them.</summary>
+    public PauseTimeline Pauses { get; } = new(new MediaClock());
+
     /// <summary>Names that exist already, as if left by an earlier run.</summary>
     public HashSet<string> Existing { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -48,7 +51,7 @@ internal sealed class FakeRecordingFiles
     }
 
     public Mp4Recorder NewRecorder(string? output = "take.mp4", TimeSpan? segmentLength = null, bool hasAudio = true, TimeSpan? audioGrace = null) =>
-        new(Folder, output, segmentLength, overwrite: false, hasAudio, Create, Existing.Contains, _ => FreeSpace, CreateFolder)
+        new(Folder, output, segmentLength, overwrite: false, hasAudio, Create, Existing.Contains, _ => FreeSpace, CreateFolder, pauses: Pauses)
         {
             AudioGrace = audioGrace ?? TimeSpan.FromSeconds(10), // longer than any test takes, unless it is about this
             FreeSpaceCheckInterval = TimeSpan.FromMilliseconds(100),

@@ -18,9 +18,11 @@ public sealed class AudioMixerTests : IDisposable
     }
 
     /// <summary>A mixer for the selection, running, with its frames going to <see cref="_frames"/>.</summary>
-    private AudioMixer StartMixing(params string[] selection)
+    private AudioMixer StartMixing(params string[] selection) => StartMixing(null, selection);
+
+    private AudioMixer StartMixing(PauseTimeline? pauses, params string[] selection)
     {
-        _mixer = new AudioMixer(_clock, new AudioDeviceSupervisor(_clock, _endpoints, selection, checkInterval: Timeout.InfiniteTimeSpan));
+        _mixer = new AudioMixer(_clock, new AudioDeviceSupervisor(_clock, _endpoints, selection, checkInterval: Timeout.InfiniteTimeSpan), pauses);
         _mixer.FrameMixed += _frames.Add;
         _mixer.Start();
         _mixer.SetActive(true);
@@ -48,6 +50,44 @@ public sealed class AudioMixerTests : IDisposable
             Assert.True(_frames.TryTake(out AudioFrame? frame, TimeSpan.FromSeconds(2)), "no audio frames");
             Assert.All(frame!.Samples, sample => Assert.Equal(700, sample));
         }
+    }
+
+    [Fact]
+    public void Audio_captured_during_a_pause_is_silence()
+    {
+        _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true).Level = 1000;
+        var pauses = new PauseTimeline(_clock);
+        AudioMixer mixer = StartMixing(pauses, "mic");
+        Assert.True(mixer.Devices.WaitUntilSettled(TimeSpan.FromSeconds(5)), "the device is still opening");
+
+        // Frames from before the device was open are silent anyway; start from one that is not.
+        while (_frames.TryTake(out _))
+        {
+        }
+
+        Assert.True(_frames.TryTake(out AudioFrame? first, TimeSpan.FromSeconds(2)), "no audio frames");
+        Assert.All(first!.Samples, sample => Assert.Equal(1000, sample));
+
+        long before = _clock.Now;
+        pauses.Begin(PauseReason.Pci);
+        long began = _clock.Now;
+        Thread.Sleep(200);
+        long beforeEnd = _clock.Now;
+        pauses.End();
+        long ended = _clock.Now;
+
+        // Mixed a little behind real time, so some of these come after the pause ended.
+        var heard = new List<AudioFrame>();
+        while (heard.Count == 0 || heard[^1].Timestamp < ended + 5 * PcmFormat.FrameDuration)
+        {
+            Assert.True(_frames.TryTake(out AudioFrame? frame, TimeSpan.FromSeconds(2)), "no audio frames");
+            heard.Add(frame!);
+        }
+
+        long end(AudioFrame frame) => frame.Timestamp + PcmFormat.FrameDuration;
+        Assert.All(heard.Where(frame => frame.Timestamp >= began && end(frame) <= beforeEnd), frame => Assert.All(frame.Samples, sample => Assert.Equal(0, sample)));
+        Assert.All(heard.Where(frame => end(frame) <= before || frame.Timestamp >= ended), frame => Assert.All(frame.Samples, sample => Assert.Equal(1000, sample)));
+        Assert.Contains(heard, frame => frame.Timestamp >= began && end(frame) <= beforeEnd);
     }
 
     [Fact]

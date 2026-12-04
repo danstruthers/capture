@@ -20,6 +20,7 @@ namespace Capture.Audio;
 internal sealed class AudioMixer : IDisposable
 {
     private readonly MediaClock _clock;
+    private readonly PauseTimeline? _pauses;
     private readonly ManualResetEventSlim _wake = new(false);
     private readonly HandlerGuard _handlers = new("The audio frame handler");
     private readonly Thread _thread;
@@ -34,9 +35,11 @@ internal sealed class AudioMixer : IDisposable
     private bool _disposed;
 
     /// <param name="devices">The devices to mix from; the mixer owns them from here on.</param>
-    public AudioMixer(MediaClock clock, AudioDeviceSupervisor devices)
+    /// <param name="pauses">When the recording is paused: audio captured then is replaced by silence.</param>
+    public AudioMixer(MediaClock clock, AudioDeviceSupervisor devices, PauseTimeline? pauses = null)
     {
         _clock = clock;
+        _pauses = pauses;
         Devices = devices;
         _thread = new Thread(MixLoop) { IsBackground = true, Name = "audio-mixer" };
         _thread.SetApartmentState(ApartmentState.MTA);
@@ -185,9 +188,13 @@ internal sealed class AudioMixer : IDisposable
             }
 
             long firstSample = _nextFrame * PcmFormat.SamplesPerFrame;
+            long start = _nextFrame * PcmFormat.FrameDuration;
             sum.Clear();
 
-            foreach (IAudioSource source in open.Sources)
+            // Nothing said during a pause is kept, not even the part of a frame that runs into one.
+            bool paused = _pauses?.Overlaps(start, start + PcmFormat.FrameDuration) ?? false;
+            IReadOnlyList<IAudioSource> mixed = paused ? [] : open.Sources;
+            foreach (IAudioSource source in mixed)
             {
                 if (source.Failure is not null)
                 {
@@ -208,7 +215,7 @@ internal sealed class AudioMixer : IDisposable
                 samples[i] = (short)Math.Clamp(sum[i], short.MinValue, short.MaxValue);
             }
 
-            var frame = new AudioFrame { Samples = samples, Timestamp = _nextFrame * PcmFormat.FrameDuration };
+            var frame = new AudioFrame { Samples = samples, Timestamp = start };
             _nextFrame++;
             return frame;
         }

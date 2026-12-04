@@ -443,15 +443,17 @@ try {
     Write-Host 'Recording control'
     Invoke-Click '#recording-start'
     Assert-Eventually 'recording starts with one file per stream' "$state.recording.state === 'recording' && $state.recording.files.length === $($sources.Count) && $state.recording.seconds > 1"
+    Set-Field 'recording-pause-reason' 'pci' # chosen before pausing: nothing is sent yet
     Invoke-Click '#recording-pause'
-    Assert-Eventually 'recording pauses' "$state.recording.state === 'paused'"
-    Start-Sleep -Milliseconds 1200
+    Assert-Eventually 'recording pauses for PCI' "$state.recording.state === 'paused' && $state.recording.pauseReason === 'pci'"
     $pausedAt = [double](Get-Js "$state.recording.seconds")
     Start-Sleep -Seconds 2
-    $stillAt = [double](Get-Js "$state.recording.seconds")
-    Assert-That 'nothing is recorded while paused' ($stillAt -eq $pausedAt) "$pausedAt s -> $stillAt s"
+    $laterAt = [double](Get-Js "$state.recording.seconds")
+    Assert-That 'a pause keeps its length in the recording (the PAUSED card)' ($laterAt -ge $pausedAt + 1) "$pausedAt s -> $laterAt s"
+    Set-Field 'recording-pause-reason' 'break'
+    Assert-Eventually 'another reason while paused carries on paused, for it' "$state.recording.state === 'paused' && $state.recording.pauseReason === 'break'"
     Invoke-Click '#recording-pause'
-    Assert-Eventually 'recording resumes' "$state.recording.state === 'recording' && $state.recording.seconds > $($pausedAt + 1)"
+    Assert-Eventually 'recording resumes' "$state.recording.state === 'recording' && $state.recording.pauseReason === null"
     Invoke-Click '#recording-stop'
     Assert-Eventually 'recording stops' "$state.recording.state === 'stopped'"
     $deadline = (Get-Date).AddSeconds(30) # finalizing takes a second or two, far longer on a busy machine

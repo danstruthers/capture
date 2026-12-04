@@ -115,7 +115,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
     [TheoryNeeding(Needs.MediaFoundation)]
     [InlineData("fmp4")]
     [InlineData("mp4")]
-    public void A_pause_is_cut_out_of_the_file(string container)
+    public void A_pause_keeps_its_length_in_the_file(string container)
     {
         string path = Path.Combine(_directory, "paused.mp4");
         using (var rig = new Rig(path, Format(container)))
@@ -124,16 +124,16 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
             rig.Feed(frames: 30);          // 2 s recorded
             rig.Recorder.Pause();
             Assert.Equal(RecordingState.Paused, rig.Recorder.State);
-            rig.Feed(frames: 45);          // 3 s that must not appear
+            rig.Feed(frames: 45);          // 3 s, which the streams fill with the PAUSED card
             rig.Recorder.Resume();
             rig.Feed(frames: 30);          // 2 s recorded
         }
 
         Mp4File file = Mp4File.Read(path);
 
-        Assert.Equal(60, file.VideoFrames);
-        Assert.InRange(file.VideoSeconds, 3.9, 4.1);
-        Assert.InRange(file.AudioSeconds, 3.7, 4.2);
+        Assert.Equal(105, file.VideoFrames);
+        Assert.InRange(file.VideoSeconds, 6.9, 7.1);
+        Assert.InRange(file.AudioSeconds, 6.7, 7.2);
         Assert.InRange(file.AudioRms, 4000, 7000);
     }
 
@@ -142,7 +142,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
     {
         using var rig = new Rig(Path.Combine(_directory, "never.mp4"), ContainerFormat.Fmp4);
 
-        Assert.Throws<RefusedException>(rig.Recorder.Pause);
+        Assert.Throws<RefusedException>(() => rig.Recorder.Pause());
         Assert.Throws<RefusedException>(rig.Recorder.Resume);
         Assert.Equal(RecordingState.Stopped, rig.Recorder.State);
     }

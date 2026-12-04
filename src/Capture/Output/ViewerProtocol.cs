@@ -135,10 +135,11 @@ internal sealed record StateMessage(
 
 /// <param name="Files">The file names (without folder) being written.</param>
 /// <param name="Folder">The folder on the capture PC the files are saved in.</param>
-/// <param name="Seconds">Recorded so far, pauses left out, across all the recording's files.</param>
+/// <param name="Seconds">Recorded so far, pauses included, across all the recording's files.</param>
 /// <param name="Problem">Why the last recording stopped by itself (a write error, a full disk); null once a new one starts.</param>
 /// <param name="Saved">How many files this run of the capture client has finished: when it changes, a viewer that lists them (GET /recordings) asks again.</param>
-internal sealed record RecordingInfo(RecordingState State, IReadOnlyList<string> Files, string Folder, double Seconds, long Bytes, string? Problem, int Saved = 0);
+/// <param name="PauseReason">Why it is paused (the reason the PAUSED card shows); null unless it is.</param>
+internal sealed record RecordingInfo(RecordingState State, IReadOnlyList<string> Files, string Folder, double Seconds, long Bytes, string? Problem, int Saved = 0, PauseReason? PauseReason = null);
 
 /// <summary>The answer to GET /recordings: the files this run of the capture client has recorded, newest first.</summary>
 /// <param name="Folder">Where they are saved, on the capture PC.</param>
@@ -374,17 +375,37 @@ internal enum CommandAction
     Resume,
 }
 
-/// <summary>{"type":"command","target":"recording","action":"start"}.</summary>
-internal sealed record CommandRequest(CommandTarget Target, CommandAction Action)
+/// <summary>
+/// {"type":"command","target":"recording","action":"start"}; pausing a recording can say why:
+/// {"type":"command","target":"recording","action":"pause","reason":"pci"}.
+/// </summary>
+/// <param name="Reason">Why to pause the recording; null for <see cref="PauseReason.Manual"/>.</param>
+internal sealed record CommandRequest(CommandTarget Target, CommandAction Action, PauseReason? Reason = null)
 {
     /// <summary>Throws <see cref="RefusedException"/> if the message is not a command this capture client knows.</summary>
     public static CommandRequest Parse(JsonElement message)
     {
         string? target = ViewerProtocol.GetString(message, "target");
         string? action = ViewerProtocol.GetString(message, "action");
-        return ViewerProtocol.ParseName<CommandTarget>(target) is { } t && ViewerProtocol.ParseName<CommandAction>(action) is { } a
-            ? new CommandRequest(t, a)
-            : throw new RefusedException($"'{action} {target}' is not a command this capture client knows.");
+        if (ViewerProtocol.ParseName<CommandTarget>(target) is not { } t || ViewerProtocol.ParseName<CommandAction>(action) is not { } a)
+        {
+            throw new RefusedException($"'{action} {target}' is not a command this capture client knows.");
+        }
+
+        if (!message.TryGetProperty("reason", out JsonElement given) || given.ValueKind == JsonValueKind.Null)
+        {
+            return new CommandRequest(t, a);
+        }
+
+        if ((t, a) != (CommandTarget.Recording, CommandAction.Pause))
+        {
+            throw new RefusedException("Only pausing a recording takes a reason.");
+        }
+
+        string reasons = string.Join(", ", Enum.GetNames<PauseReason>().Select(name => name.ToLowerInvariant()));
+        return given.ValueKind == JsonValueKind.String && ViewerProtocol.ParseName<PauseReason>(given.GetString()) is { } reason
+            ? new CommandRequest(t, a, reason)
+            : throw new RefusedException($"The reason for a pause has to be one of: {reasons}.");
     }
 
     public override string ToString() => $"{Action.ToString().ToLowerInvariant()} {Target.ToString().ToLowerInvariant()}";

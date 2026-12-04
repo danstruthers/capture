@@ -550,6 +550,19 @@ body.popout .placeholder {
   padding: 5px 0;
 }
 
+.pause-reason {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+
+.pause-reason select {
+  flex: 1;
+  min-width: 0;
+}
+
 .recordings {
   margin-top: 8px;
   font-size: 12px;

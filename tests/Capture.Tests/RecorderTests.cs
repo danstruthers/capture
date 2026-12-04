@@ -227,36 +227,35 @@ public sealed class RecorderTests
     }
 
     [Fact]
-    public void A_pause_is_cut_out_of_the_video_and_the_audio_and_both_resume_in_step()
+    public void A_pause_keeps_its_length_in_the_file_and_says_why()
     {
         var files = new FakeRecordingFiles();
         using Mp4Recorder recorder = files.NewRecorder();
         Stream screen = Attach(recorder, "screen1")[0];
         recorder.Start();
+        screen.Frames(from: 0, count: 10);
+        Audio(recorder, from: 0, to: Ms(980));
 
-        screen.Frames(from: 0, count: 10);         // one second of video
-        Audio(recorder, from: 0, to: Ms(900));
-        recorder.Pause();
+        recorder.Pause(PauseReason.Pci);
+        Assert.Equal((RecordingState.Paused, PauseReason.Pci), (recorder.State, recorder.GetStatus().PauseReason));
+        Assert.Equal(PauseReason.Pci, files.Pauses.Current); // what the streams and the audio follow
 
-        // Audio arrives a little after the video it belongs with: what was captured before the
-        // pause is still written, what was captured during it is not.
-        Audio(recorder, from: Ms(920), to: Ms(1980));
-        screen.Frames(from: 10, count: 20);         // during the pause
+        // The streams go on, showing the PAUSED card, with silence; so do the files.
+        Assert.True(recorder.WantsMedia);
+        Assert.True(recorder.WantsAudio);
+        screen.Frames(from: 10, count: 20);
+        Audio(recorder, from: Ms(1000), to: Ms(2980));
+
         recorder.Resume();
-        Audio(recorder, from: Ms(3000), to: Ms(3080)); // before the video resumes
-        screen.Frame(Ms(3000));                     // writing resumes at a key frame
-        screen.Frame(Ms(3100), key: true);
-        Audio(recorder, from: Ms(3100), to: Ms(3180));
+        Assert.Null(files.Pauses.Current);
+        Assert.Null(recorder.GetStatus().PauseReason);
+        screen.Frames(from: 30, count: 10);
 
         FakeRecordingFile file = files.Single();
-        Assert.Equal(11, file.Video.Count);
-        Assert.Equal((Ms(1000), FrameDuration, true), file.Video[^1]);
-
-        // One second of audio before the pause, then audio from the resume point on.
-        Assert.Equal(55, file.Audio.Count);
-        Assert.Equal(Ms(980), file.Audio[49].Time);
-        Assert.Equal(Ms(1000), file.Audio[50].Time);
-        Assert.Equal(Ms(1100), file.AudioEnd);
+        Assert.Equal(40, file.Video.Count);
+        Assert.Equal((Ms(3900), FrameDuration, false), file.Video[^1]);
+        Assert.Equal(Ms(3000), file.AudioEnd);
+        Assert.Equal(Ms(4000), recorder.GetStatus().Duration);
     }
 
     [Fact]
@@ -344,23 +343,39 @@ public sealed class RecorderTests
     }
 
     [Fact]
-    public void A_pause_keeps_the_audio_coming_until_it_has_reached_the_pause()
+    public void Pausing_again_for_another_reason_carries_on_paused_for_that_reason()
     {
         var files = new FakeRecordingFiles();
         using Mp4Recorder recorder = files.NewRecorder();
-        Stream screen = Attach(recorder, "screen1")[0];
+        Attach(recorder, "screen1");
+        int changes = 0;
+        recorder.StateChanged += () => changes++;
         recorder.Start();
-        screen.Frames(from: 0, count: 10);
-        Audio(recorder, from: 0, to: Ms(800));
 
         recorder.Pause();
-        Assert.True(recorder.WantsAudio);
-        Audio(recorder, from: Ms(820), to: Ms(980));
-        Assert.True(recorder.WantsAudio);
-        Audio(recorder, from: Ms(1000), to: Ms(1000));
-        Assert.False(recorder.WantsAudio);
+        Assert.Equal(PauseReason.Manual, recorder.GetStatus().PauseReason);
+        recorder.Pause(PauseReason.Privacy);
+        Assert.Equal((RecordingState.Paused, PauseReason.Privacy), (recorder.State, recorder.GetStatus().PauseReason));
+        Assert.Equal(PauseReason.Privacy, files.Pauses.Current);
 
-        Assert.Equal(Ms(1000), files.Single().AudioEnd);
+        recorder.Pause(PauseReason.Privacy); // nothing new
+        Assert.Equal(3, changes);
+    }
+
+    [Fact]
+    public void A_recording_that_stops_by_itself_while_paused_ends_the_pause()
+    {
+        var files = new FakeRecordingFiles { FailCreating = 1 };
+        using Mp4Recorder recorder = files.NewRecorder();
+        Stream screen = Attach(recorder, "screen1")[0];
+        recorder.Start();
+        recorder.Pause(PauseReason.Pci);
+
+        screen.Frames(from: 0, count: 1); // the file cannot be created
+
+        // Otherwise every stream would show the PAUSED card for good.
+        Assert.Equal(RecordingState.Stopped, recorder.State);
+        Assert.Null(files.Pauses.Current);
     }
 
     [Fact]
@@ -481,6 +496,7 @@ public sealed class RecorderTests
 
         recorder.Stop();
         Assert.Equal(RecordingState.Stopped, recorder.State);
+        Assert.Null(files.Pauses.Current);
         recorder.Dispose();
 
         Assert.Equal(1, files.Single().TimesFinished);

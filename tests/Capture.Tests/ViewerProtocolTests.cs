@@ -82,6 +82,22 @@ public sealed class ViewerProtocolTests
     }
 
     [Fact]
+    public void Pausing_a_recording_can_say_why()
+    {
+        Assert.Equal(
+            new CommandRequest(CommandTarget.Recording, CommandAction.Pause, PauseReason.Pci),
+            CommandRequest.Parse(Json("""{"type":"command","target":"recording","action":"pause","reason":"pci"}""")));
+        Assert.Equal(
+            new CommandRequest(CommandTarget.Recording, CommandAction.Pause),
+            CommandRequest.Parse(Json("""{"type":"command","target":"recording","action":"pause","reason":null}""")));
+
+        RefusedException unknown = Assert.Throws<RefusedException>(() => CommandRequest.Parse(Json("""{"type":"command","target":"recording","action":"pause","reason":"lunch"}""")));
+        Assert.Equal("The reason for a pause has to be one of: manual, pci, privacy, break.", unknown.Message);
+        Assert.Throws<RefusedException>(() => CommandRequest.Parse(Json("""{"type":"command","target":"streaming","action":"pause","reason":"pci"}""")));
+        Assert.Throws<RefusedException>(() => CommandRequest.Parse(Json("""{"type":"command","target":"recording","action":"stop","reason":"pci"}""")));
+    }
+
+    [Fact]
     public void A_select_request_without_sources_means_every_stream()
     {
         Assert.Null(SelectRequest.Parse(Json("""{"type":"select"}""")).Sources);
@@ -127,7 +143,7 @@ public sealed class ViewerProtocolTests
         var state = new StateMessage(
             RemoteControl: true,
             Layout: ScreenLayout.Separate,
-            Recording: new RecordingInfo(RecordingState.Paused, ["a.mp4"], @"C:\Users\me\Videos\Capture", 1.5, 2048, null),
+            Recording: new RecordingInfo(RecordingState.Paused, ["a.mp4"], @"C:\Users\me\Videos\Capture", 1.5, 2048, null, PauseReason: PauseReason.Pci),
             Streaming: new StreamingInfo(StreamingState.Streaming, 1, 2),
             Video: new VideoInfo(VideoMode.H264, 30, 60),
             Sources: [new SourceInfo("screen1", 1, SourceKind.Screen, "Screen 1", [1], true, 0, 0, 2560, 1440, 2560, 1440, 30, 7741, true, 1, "GDI", "Microsoft H264 Encoder MFT", false, "the PC is locked or showing a secure prompt", "DELL U2720Q")],
@@ -142,7 +158,8 @@ public sealed class ViewerProtocolTests
         Assert.Equal(AppVersion.Text, json.GetProperty("version").GetString());
         Assert.Equal("separate", json.GetProperty("layout").GetString());
         Assert.Equal("paused", json.GetProperty("recording").GetProperty("state").GetString());
-        Assert.Equal(["bytes", "files", "folder", "problem", "saved", "seconds", "state"], json.GetProperty("recording").EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal("pci", json.GetProperty("recording").GetProperty("pauseReason").GetString());
+        Assert.Equal(["bytes", "files", "folder", "pauseReason", "problem", "saved", "seconds", "state"], json.GetProperty("recording").EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal("streaming", json.GetProperty("streaming").GetProperty("state").GetString());
         Assert.Equal(["clients", "state", "viewers"], json.GetProperty("streaming").EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal("h264", json.GetProperty("video").GetProperty("mode").GetString());
