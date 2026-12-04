@@ -56,7 +56,7 @@ internal sealed class StatusLine : IDisposable
     {
         _disposed = true;
         _stop.Set();
-        _thread.Join(TimeSpan.FromSeconds(2));
+        Threads.Stop(_thread, TimeSpan.FromSeconds(2), "carrying on without it");
     }
 
     private static string Milliseconds(double value) => value.ToString("0.0", CultureInfo.InvariantCulture);

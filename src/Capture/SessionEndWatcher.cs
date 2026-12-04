@@ -53,7 +53,7 @@ internal sealed unsafe class SessionEndWatcher : IDisposable
         if (Window != HWND.NULL)
         {
             PostMessageW(Window, WM.WM_CLOSE, 0, 0);
-            _thread.Join(TimeSpan.FromSeconds(2));
+            Threads.Stop(_thread, TimeSpan.FromSeconds(2), "carrying on without it");
         }
 
         _ready.Dispose();

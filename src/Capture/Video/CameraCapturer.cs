@@ -230,7 +230,7 @@ internal sealed unsafe class CameraCapturer : ICameraSource
         if (!stopped)
         {
             Abort();
-            stopped = _thread.Join(TimeSpan.FromSeconds(2));
+            stopped = Threads.Stop(_thread, TimeSpan.FromSeconds(2), $"leaving {Name} to Windows");
         }
 
         if (stopped)
@@ -238,10 +238,6 @@ internal sealed unsafe class CameraCapturer : ICameraSource
             NativeMemory.Free((void*)_pixels);
             NativeMemory.Free((void*)_latest);
             _wake.Dispose();
-        }
-        else
-        {
-            Log.Warn($"{Name} did not stop in time; leaving it to Windows.");
         }
     }
 

@@ -76,6 +76,7 @@ internal sealed unsafe class H264Encoder : IDisposable
 
     private int _needInputCount;
     private int _framesSinceOutput;
+    private readonly HandlerGuard _handlers = new("The encoded frame handler");
     private long _framesSubmitted;
     private long _droppedInputs;
     private long _lastTimestamp = -1;
@@ -230,11 +231,10 @@ internal sealed unsafe class H264Encoder : IDisposable
                     Com.Release(shutdown);
                 }
 
-                if (_eventThread is { } thread && !thread.Join(TimeSpan.FromSeconds(2)))
+                // Releasing the transform under a thread that is still calling it could crash the
+                // process; leaving it is a leak that ends with the process.
+                if (_eventThread is { } thread && !Threads.Stop(thread, TimeSpan.FromSeconds(2), $"leaving {Name} behind"))
                 {
-                    // Releasing the transform under a thread that is still calling it could crash
-                    // the process; leaving it is a leak that ends with the process.
-                    Log.Warn($"{Name}: the encoder's event thread did not stop; leaving the encoder behind.");
                     leaveTransform = true;
                 }
             }
@@ -763,14 +763,7 @@ internal sealed unsafe class H264Encoder : IDisposable
     private void Deliver(EncodedVideoFrame frame)
     {
         Interlocked.Exchange(ref _framesSinceOutput, 0);
-        try
-        {
-            FrameEncoded?.Invoke(frame);
-        }
-        catch (Exception ex)
-        {
-            Log.Error($"Encoded frame handler failed: {ex.Message}");
-        }
+        _handlers.Invoke(FrameEncoded, frame);
     }
 
     private IMFSample* CreateTestFrame(int index)

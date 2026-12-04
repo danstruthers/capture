@@ -74,7 +74,7 @@ internal sealed unsafe class LoopbackSource : IAudioSource
 
         _disposed = true;
         _stopping = true;
-        _thread.Join(TimeSpan.FromSeconds(2));
+        Threads.Stop(_thread, TimeSpan.FromSeconds(2), "it frees what it uses once it ends");
         _started.Dispose();
     }
 

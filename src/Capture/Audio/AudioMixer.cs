@@ -21,6 +21,7 @@ internal sealed class AudioMixer : IDisposable
 {
     private readonly MediaClock _clock;
     private readonly ManualResetEventSlim _wake = new(false);
+    private readonly HandlerGuard _handlers = new("The audio frame handler");
     private readonly Thread _thread;
 
     // Guards _active and _nextFrame, which the mixer thread works from and SetActive resets.
@@ -30,7 +31,6 @@ internal sealed class AudioMixer : IDisposable
 
     private long _framesProduced;
     private volatile bool _stopping;
-    private bool _started;
     private bool _disposed;
 
     /// <param name="devices">The devices to mix from; the mixer owns them from here on.</param>
@@ -52,7 +52,6 @@ internal sealed class AudioMixer : IDisposable
 
     public void Start()
     {
-        _started = true;
         _thread.Start();
     }
 
@@ -90,13 +89,12 @@ internal sealed class AudioMixer : IDisposable
         _disposed = true;
         _stopping = true;
         _wake.Set();
-        if (_started)
+        bool stopped = Threads.Stop(_thread, TimeSpan.FromSeconds(2), "closing the audio devices all the same");
+        Devices.Dispose(); // the mixer reads a closed device as silence
+        if (stopped)
         {
-            _thread.Join(TimeSpan.FromSeconds(2));
+            _wake.Dispose();
         }
-
-        Devices.Dispose();
-        _wake.Dispose();
     }
 
     private void MixLoop()
@@ -132,7 +130,7 @@ internal sealed class AudioMixer : IDisposable
                 while (TryMixNextFrame(scratch, sum) is { } frame)
                 {
                     Interlocked.Increment(ref _framesProduced);
-                    FrameMixed?.Invoke(frame);
+                    _handlers.Invoke(FrameMixed, frame); // a handler that throws must not end the mixing
                 }
 
                 Thread.Sleep(5);

@@ -93,6 +93,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private readonly BlockingCollection<(ComPtr<IMFSample> Sample, long Timestamp)> _h264Queue = new(boundedCapacity: 2);
     private readonly ManualResetEventSlim _demand = new(false);
     private readonly AutoResetEvent _jpegSignal = new(false);
+    private readonly HandlerGuard _jpegHandlers = new("The JPEG picture handler");
     private readonly Thread _captureThread;
     private readonly Thread _h264Thread;
     private readonly Thread _jpegThread;
@@ -327,15 +328,14 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
         if (_started)
         {
-            bool stopped = _captureThread.Join(StopTimeout);
+            // What a stuck thread may still be using is left alone (see Threads.Stop).
+            string leaving = $"leaving {Name}'s capture and encoders behind";
+            bool stopped = Threads.Stop(_captureThread, StopTimeout, leaving);
             _h264Queue.CompleteAdding();
-            stopped &= _h264Thread.Join(StopTimeout);
-            stopped &= _jpegThread.Join(StopTimeout);
+            stopped &= Threads.Stop(_h264Thread, StopTimeout, leaving);
+            stopped &= Threads.Stop(_jpegThread, StopTimeout, leaving);
             if (!stopped)
             {
-                // What a stuck thread may still be using is left alone: freeing it under the thread
-                // could crash the process, and leaving it costs memory until the process ends.
-                Log.Warn($"{Name}: a capture or encoder thread did not stop; leaving its resources behind.");
                 return;
             }
         }
@@ -747,6 +747,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
                     continue;
                 }
 
+                JpegFrame? frame = null;
                 try
                 {
                     long started = Stopwatch.GetTimestamp();
@@ -759,12 +760,11 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
                     encoder ??= new JpegEncoder(_capturer.Width, _capturer.Height, _width, _height, quality);
                     encoderQuality = quality;
-                    JpegFrame frame = encoder.Encode(pending.Sample, pending.Timestamp);
+                    frame = encoder.Encode(pending.Sample, pending.Timestamp);
 
                     Interlocked.Add(ref _jpegTicks, Stopwatch.GetTimestamp() - started);
                     Interlocked.Increment(ref _jpegFrames);
                     Interlocked.Add(ref _jpegBytes, frame.Data.Length);
-                    JpegEncoded?.Invoke(frame);
 
                     if (failures > 0)
                     {
@@ -786,6 +786,12 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 finally
                 {
                     pending.Release();
+                }
+
+                // Outside the encoder's try: a handler that throws is no reason to start the encoder afresh.
+                if (frame is not null)
+                {
+                    _jpegHandlers.Invoke(JpegEncoded, frame);
                 }
             }
         }

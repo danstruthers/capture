@@ -92,13 +92,10 @@ internal sealed unsafe class RecordingDeviceSource : IAudioSource
         // for a device that stopped delivering, shutting the source down unblocks it.
         bool stopped = _thread.Join(TimeSpan.FromSeconds(1));
         _source->Shutdown();
-        stopped = stopped || _thread.Join(TimeSpan.FromSeconds(2));
-
+        stopped = stopped || Threads.Stop(_thread, TimeSpan.FromSeconds(2), $"leaving {Name}'s reader to be collected");
         if (!stopped)
         {
-            // Still inside the reader: releasing what it is using could crash it. Leave them to the GC.
-            Log.Debug($"{Name}: the read thread did not stop; leaving its objects to be collected.");
-            return;
+            return; // still inside the reader: releasing what it is using could crash it
         }
 
         _resampler.Dispose();

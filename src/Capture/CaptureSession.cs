@@ -435,10 +435,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
         _disposed = true;
         _changed.Set();
-        if (_updateThread.IsAlive)
-        {
-            _updateThread.Join(TimeSpan.FromSeconds(2));
-        }
+        Threads.Stop(_updateThread, TimeSpan.FromSeconds(2), "shutting down without it");
 
         _statusLine?.Dispose();
 

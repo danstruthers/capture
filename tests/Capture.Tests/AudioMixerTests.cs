@@ -51,6 +51,31 @@ public sealed class AudioMixerTests : IDisposable
     }
 
     [Fact]
+    public void A_handler_that_throws_does_not_end_the_mixing()
+    {
+        _mixer = new AudioMixer(_clock, new AudioDeviceSupervisor(_clock, _endpoints, [], checkInterval: Timeout.InfiniteTimeSpan));
+        int calls = 0;
+        _mixer.FrameMixed += _ =>
+        {
+            if (Interlocked.Increment(ref calls) <= 3)
+            {
+                throw new InvalidOperationException("a handler broke");
+            }
+        };
+        _mixer.FrameMixed += _frames.Add;
+        _mixer.Start();
+        _mixer.SetActive(true);
+
+        // The frames the handler threw on are lost to the handlers after it; the mixing goes on.
+        for (int i = 0; i < 5; i++)
+        {
+            Assert.True(_frames.TryTake(out _, TimeSpan.FromSeconds(2)), "the mixing stopped");
+        }
+
+        Assert.True(calls > 5);
+    }
+
+    [Fact]
     public void Nothing_selected_is_silence()
     {
         _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true).Level = 1000;
