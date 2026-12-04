@@ -54,11 +54,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// <summary>Every stream: the screens', then the camera's. Read without a lock; replaced as a whole under <c>_layoutLock</c>.</summary>
     private volatile VideoPipeline[] _pipelines = [];
     private VideoPipeline[] _screens = [];
-    private VideoPipeline? _camera;
-    private CameraFailure? _failedCamera;
+    private readonly CameraStream _camera;
     private volatile int _frameRate;
-    private volatile int _cameraFrameRate;
-    private volatile string? _cameraProblem;
     private ScreenLayout _layout;
     private IReadOnlyList<DisplayInfo> _displays;
     private StatusLine? _statusLine;
@@ -85,7 +82,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         _options = options;
         _host = host ?? SessionHost.Real;
         _frameRate = options.Fps;
-        _cameraFrameRate = options.CameraFps;
+        _camera = new CameraStream(options.CameraFps, CreateCameraPipeline, () => _host.ListCameras(), Publish, () => _started);
         _layout = options.Layout;
         _updateThread = new Thread(UpdateLoop) { IsBackground = true, Name = "session-updates" };
         _videoSettings = new VideoSettings(
@@ -139,15 +136,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             _screens = pipelines;
             if (camera is not null)
             {
-                try
-                {
-                    _camera = CreateCameraPipeline(camera, _cameraFrameRate);
-                }
-                catch (Exception ex)
-                {
-                    _cameraProblem = $"{camera.Name} cannot be used: {ex.Message}";
-                    Log.Warn($"{_cameraProblem} Starting without the camera.");
-                }
+                _camera.Open(camera);
             }
 
             Publish();
@@ -171,7 +160,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                 pipeline.Dispose();
             }
 
-            _camera?.Dispose();
+            _camera.Pipeline?.Dispose();
             _recorder?.Dispose();
             _audio?.Dispose();
             throw;
@@ -257,26 +246,17 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         }
     }
 
-    public StateMessage GetState()
-    {
-        RecordingStatus recording = _recorder.GetStatus();
-        return new StateMessage(
+    /// <summary>The state viewers are sent: each part made by <see cref="SessionState"/> or the piece it is about.</summary>
+    public StateMessage GetState() =>
+        new(
             RemoteControl: _options.RemoteControl,
             Layout: _layout,
-            Recording: new RecordingInfo(
-                recording.State,
-                [.. recording.Files.Select(file => Path.GetFileName(file))],
-                _recorder.Folder,
-                Math.Round(recording.Duration / (double)MediaClock.TicksPerSecond, 1),
-                recording.Bytes,
-                recording.Problem,
-                _recorder.GetFiles().Count(file => file.Finished)),
+            Recording: SessionState.Recording(_recorder.GetStatus(), _recorder.Folder, _recorder.GetFiles()),
             Streaming: new StreamingInfo(_server?.State ?? StreamingState.Stopped, _server?.ViewerCount ?? 0, _server?.ClientCount ?? 0),
             Video: new VideoInfo(_server?.Mode ?? _options.VideoMode, _frameRate, _videoSettings.JpegQuality, _videoSettings.BitrateBps / 1000),
-            Sources: [.. _pipelines.Select(DescribeSource)],
-            Audio: DescribeAudio(),
-            Camera: DescribeCamera());
-    }
+            Sources: [.. _pipelines.Select(pipeline => SessionState.Source(pipeline, _server?.ViewersOf(pipeline.Id) ?? 0))],
+            Audio: _audio is null ? AudioInfo.Off : SessionState.Audio(_audio.Devices, ConnectedAudioDevices()),
+            Camera: _camera.Describe(ConnectedCameras()));
 
     public void Execute(CommandRequest command)
     {
@@ -372,7 +352,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         }
 
         if (settings.Camera is { } camera && camera != ConfigureRequest.NoCamera
-            && (_camera?.Source as ICameraSource)?.Device.Id != camera
+            && _camera.Device?.Id != camera
             && !_host.ListCameras().Any(device => device.Id == camera))
         {
             throw new RefusedException("camera: that camera is not connected (any more).");
@@ -669,9 +649,13 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             _server?.SendVideo(id, frame);
         };
         pipeline.JpegEncoded += frame => _server?.SendPicture(id, frame);
-        if (pipeline.Source is ICameraSource)
+        if (pipeline.Source.Kind == SourceKind.Camera)
         {
-            pipeline.Faulted += exception => OnCameraFaulted(pipeline, exception);
+            pipeline.Faulted += exception =>
+            {
+                _camera.OnFaulted(pipeline, exception);
+                OnStateChanged();
+            };
         }
         else
         {
@@ -687,40 +671,11 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// </summary>
     private void Publish()
     {
-        VideoPipeline[] pipelines = _camera is null ? _screens : [.. _screens, _camera];
+        VideoPipeline[] pipelines = _camera.Pipeline is { } camera ? [.. _screens, camera] : _screens;
         _pipelines = pipelines;
         EncodedStream[] streams = [.. pipelines.Select(pipeline => pipeline.Stream)];
         _recorder.SetSources(streams);
         _server?.SetSources(streams);
-    }
-
-    /// <summary>The "sources" part of the state: one stream.</summary>
-    private SourceInfo DescribeSource(VideoPipeline pipeline)
-    {
-        H264EncoderConfig config = pipeline.Config;
-        CaptureArea? area = (pipeline.Source as IScreenSource)?.Area;
-        return new SourceInfo(
-            pipeline.Id,
-            pipeline.Source.Number,
-            pipeline.Source.Kind,
-            pipeline.Name,
-            area is null ? [] : [.. area.Displays.Select(display => display.Number)],
-            area?.IsPrimary ?? false,
-            area?.Left ?? 0,
-            area?.Top ?? 0,
-            pipeline.Source.Width,
-            pipeline.Source.Height,
-            config.Width,
-            config.Height,
-            pipeline.FrameRate,
-            config.BitrateBps / 1000,
-            pipeline.IsCapturing,
-            _server?.ViewersOf(pipeline.Id) ?? 0,
-            pipeline.CaptureMethod,
-            pipeline.EncoderName,
-            pipeline.EncoderIsHardware,
-            pipeline.Problem,
-            area?.Monitor);
     }
 
     private void SetAudioSelection(IReadOnlyList<string> entries)
@@ -732,43 +687,6 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         {
             Log.Info($"Audio is now recorded from {DescribeAudioSelection(devices)}.");
         }
-    }
-
-    /// <summary>The "audio" part of the state.</summary>
-    private AudioInfo DescribeAudio()
-    {
-        if (_audio is null)
-        {
-            return AudioInfo.Off;
-        }
-
-        AudioDeviceSupervisor devices = _audio.Devices;
-        IReadOnlyList<string> selection = devices.Selection;
-        return new AudioInfo(
-            Enabled: true,
-            Source: AudioSelection.AsSource([.. selection])?.ToString().ToLowerInvariant() ?? "devices",
-            Selected: selection,
-            Description: devices.Description,
-            SampleRate: StreamFormat.SampleRate,
-            Devices: AudioDeviceList.Build(devices.GetEntries(), ConnectedAudioDevices()));
-    }
-
-    /// <summary>The "camera" part of the state.</summary>
-    private CameraState DescribeCamera()
-    {
-        ICameraSource? capturer = _pipelines.Select(p => p.Source).OfType<ICameraSource>().FirstOrDefault();
-        var devices = ConnectedCameras().Select(camera => new CameraEntry(camera.Id, camera.Name, camera.Id == capturer?.Device.Id)).ToList();
-        if (capturer is not null && !devices.Any(entry => entry.Selected))
-        {
-            devices.Add(new CameraEntry(capturer.Device.Id, capturer.Device.Name, true)); // unplugged, but still the one chosen
-        }
-
-        return new CameraState(
-            capturer?.Device.Id,
-            _cameraFrameRate,
-            capturer?.Mode.ToString(),
-            capturer?.Problem ?? (capturer is null ? _cameraProblem : null),
-            devices);
     }
 
     /// <summary>The connected audio devices, listed again at most every two seconds.</summary>
@@ -848,151 +766,41 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         Log.Info($"Frame rate is now {fps} fps.");
     }
 
-    /// <summary>Changes the camera's frame rate (see <see cref="ApplyCameraFrameRate"/>).</summary>
+    /// <summary>Changes the camera's frame rate (<see cref="CameraStream.SetFrameRate"/>).</summary>
     private void SetCameraFrameRate(int fps)
     {
         lock (_layoutLock)
         {
             RefuseIfShuttingDown();
-            ApplyCameraFrameRate(fps);
+            _camera.SetFrameRate(fps);
         }
     }
 
-    /// <summary>
-    /// Changes the camera's frame rate. If the camera has a better mode for the new rate (a faster
-    /// one, or a larger picture at a slower rate), its stream is set up again in that mode;
-    /// otherwise only the encoder follows, as it does for the screens. If that is refused, the
-    /// camera and its rate stay as they were. Under <c>_layoutLock</c>.
-    /// </summary>
-    private void ApplyCameraFrameRate(int fps)
-    {
-        if (fps == _cameraFrameRate)
-        {
-            return;
-        }
-
-        if (_camera?.Source is ICameraSource capturer && capturer.ModeFor(fps) != capturer.Mode)
-        {
-            ReplaceCamera(capturer.Device, fps, capturer.Modes);
-        }
-        else
-        {
-            _camera?.SetFrameRate(fps);
-        }
-
-        _cameraFrameRate = fps;
-        Log.Info($"The camera's frame rate is now {fps} fps.");
-    }
-
-    /// <summary>Captures the camera with this id as well, or (null) no camera; at <paramref name="fps"/>, when given.</summary>
+    /// <summary>Captures the camera with this id as well, or (null) no camera; at <paramref name="fps"/>, when given (<see cref="CameraStream.Set"/>).</summary>
     private void SetCamera(string? id, int? fps)
     {
         lock (_layoutLock)
         {
+            // Checked under the lock that Dispose takes to dispose the streams: streams built after that would never be disposed.
             RefuseIfShuttingDown();
-            if (id is null)
-            {
-                _cameraProblem = null;
-                if (_camera is not null)
-                {
-                    Log.Info($"No longer capturing {_camera.Name}.");
-                    _camera.Dispose();
-                    _camera = null;
-                    Publish();
-                }
-            }
-            else if ((_camera?.Source as ICameraSource)?.Device.Id != id)
-            {
-                CameraDevice device = _host.ListCameras().FirstOrDefault(camera => camera.Id == id)
-                    ?? throw new RefusedException("That camera is not connected (any more).");
-                int opened = fps ?? _cameraFrameRate;
-                ReplaceCamera(device, opened);
-                if (opened != _cameraFrameRate)
-                {
-                    _cameraFrameRate = opened;
-                    Log.Info($"The camera's frame rate is now {opened} fps.");
-                }
-
-                return;
-            }
-
-            // No camera now, or the same one: the rate applies as it would on its own.
-            if (fps is { } rate)
-            {
-                ApplyCameraFrameRate(rate);
-            }
+            _camera.Set(id, fps);
         }
     }
 
-    /// <summary>
-    /// Makes <paramref name="device"/>, at <paramref name="fps"/>, the camera's stream. The new
-    /// stream is built before the old one is taken down, so that if it cannot be, the camera stays
-    /// as it was and the request is refused. That works for the same camera too, given its
-    /// <paramref name="modes"/>: the new stream only opens it once the old one has let go of it.
-    /// Under <c>_layoutLock</c>.
-    /// </summary>
-    private void ReplaceCamera(CameraDevice device, int fps, IReadOnlyList<CameraMode>? modes = null)
-    {
-        VideoPipeline created;
-        try
-        {
-            created = CreateCameraPipeline(device, fps, modes);
-        }
-        catch (Exception ex)
-        {
-            string problem = $"{device.Name} cannot be used: {ex.Message}";
-            Log.Warn(problem);
-            if (_camera is null)
-            {
-                _cameraProblem = problem;
-            }
-
-            throw new RefusedException(problem, ex);
-        }
-
-        _camera?.Dispose();
-        if (_started)
-        {
-            created.Start();
-        }
-
-        _camera = created;
-        _cameraProblem = null;
-        Publish();
-    }
-
-    /// <summary>
-    /// The camera's stream failed (on one of its threads). It cannot be disposed from there, so
-    /// the update thread drops it (<see cref="DropFailedCamera"/>); the screens carry on.
-    /// </summary>
-    private void OnCameraFaulted(VideoPipeline pipeline, Exception exception)
-    {
-        Log.Debug($"The camera's video failed: {exception}");
-        Interlocked.Exchange(ref _failedCamera, new CameraFailure(pipeline, exception));
-        OnStateChanged();
-    }
-
-    /// <summary>Takes down the camera's stream if it failed, saying why. Runs on the update thread only.</summary>
+    /// <summary>Takes down the camera's stream if it failed; the screens carry on. Runs on the update thread only.</summary>
     private void DropFailedCamera()
     {
-        if (Interlocked.Exchange(ref _failedCamera, null) is not { } failure)
+        if (!_camera.HasFailed)
         {
-            return;
+            return; // without taking the layout lock, which a change of streams can hold for seconds
         }
 
         lock (_layoutLock)
         {
-            // It may have been switched off or replaced since.
-            if (_disposed || _camera != failure.Pipeline)
+            if (!_disposed)
             {
-                return;
+                _camera.DropIfFailed();
             }
-
-            _cameraProblem = $"{failure.Pipeline.Name} stopped: {failure.Error.Message}";
-            Log.Warn($"{_cameraProblem} Carrying on without the camera.");
-            failure.Pipeline.Dispose();
-            _camera = null;
-            Publish();
         }
     }
 
@@ -1083,7 +891,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             parts.Add($"{_server.ViewerCount} watching");
         }
 
-        if (_pipelines.Any(pipeline => pipeline.Source is ICameraSource && pipeline.IsCapturing))
+        if (_camera.Pipeline is { IsCapturing: true })
         {
             parts.Add("camera on");
         }
@@ -1220,7 +1028,4 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             Faulted?.Invoke(exception);
         }
     }
-
-    /// <summary>The camera's stream, and why it failed.</summary>
-    private sealed record CameraFailure(VideoPipeline Pipeline, Exception Error);
 }
