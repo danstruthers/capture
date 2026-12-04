@@ -79,6 +79,7 @@ internal sealed class Mp4Recorder : IDisposable
     private PauseTail? _pauseTail;
     private int _recordingCount;
     private long _recordingBytes;
+    private long _earlierDuration; // of the recording's files for streams there were before the last change of streams
     private string? _problem;
     private bool _disposed;
 
@@ -191,10 +192,17 @@ internal sealed class Mp4Recorder : IDisposable
             }
 
             string[] files = [.. _tracks.Select(track => track.Segment?.File.Path ?? _names.ForFile(track.StreamPath, Math.Max(1, track.FileCount)))];
-            long duration = _tracks.Count == 0 ? 0 : _tracks.Max(track => track.Segment?.File.Duration ?? 0);
+            long duration = DurationLocked();
             return new RecordingStatus(_state, files, duration, _recordingBytes, _problem);
         }
     }
+
+    /// <summary>
+    /// How long the recording is, pauses left out: across all its files, as the bytes are, so that
+    /// a new segment, part or set of streams does not start the count again.
+    /// </summary>
+    private long DurationLocked() =>
+        _earlierDuration + (_tracks.Count == 0 ? 0 : _tracks.Max(track => track.FinishedDuration + (track.Segment?.File.Duration ?? 0)));
 
     /// <summary>
     /// The files this recorder has written or is writing, oldest first: only these, never anything
@@ -219,6 +227,7 @@ internal sealed class Mp4Recorder : IDisposable
         {
             _sources = sources;
             restarted = _state != RecordingState.Stopped;
+            _earlierDuration = restarted ? DurationLocked() : 0;
             FinishFilesLocked(waitForAudio: true);
             _tracks = restarted ? CreateTracksLocked(NextRecordingPathLocked()) : [];
         }
@@ -263,6 +272,7 @@ internal sealed class Mp4Recorder : IDisposable
 
                     _tracks = CreateTracksLocked(NextRecordingPathLocked());
                     _recordingBytes = 0;
+                    _earlierDuration = 0;
                     _problem = null;
                     _state = RecordingState.Recording;
                     _nextFreeSpaceCheck = Stopwatch.GetTimestamp() + SecondsToTimestamp(FreeSpaceCheckInterval);
@@ -522,6 +532,7 @@ internal sealed class Mp4Recorder : IDisposable
             // Detached before the next file is created: should creating it fail, FailLocked
             // finishes the track's file, and it must not finish this one a second time.
             track.Segment = null;
+            track.FinishedDuration += finished.File.Duration;
             FinishAfterItsAudioLocked(finished, endsAt: keyFrame.Timestamp);
         }
 
@@ -790,6 +801,9 @@ internal sealed class Mp4Recorder : IDisposable
         public Segment? Segment { get; set; }
 
         public int FileCount { get; set; }
+
+        /// <summary>The length of its files before the current one (segments, parts).</summary>
+        public long FinishedDuration { get; set; }
 
         public bool SegmentKeyFrameRequested { get; set; }
 

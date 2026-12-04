@@ -134,7 +134,7 @@ internal sealed record StateMessage(
 
 /// <param name="Files">The file names (without folder) being written.</param>
 /// <param name="Folder">The folder on the capture PC the files are saved in.</param>
-/// <param name="Seconds">Recorded so far, pauses left out.</param>
+/// <param name="Seconds">Recorded so far, pauses left out, across all the recording's files.</param>
 /// <param name="Problem">Why the last recording stopped by itself (a write error, a full disk); null once a new one starts.</param>
 /// <param name="Saved">How many files this run of the capture client has finished: when it changes, a viewer that lists them (GET /recordings) asks again.</param>
 internal sealed record RecordingInfo(RecordingState State, IReadOnlyList<string> Files, string Folder, double Seconds, long Bytes, string? Problem, int Saved = 0);

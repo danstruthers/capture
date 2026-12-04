@@ -447,6 +447,31 @@ public sealed class RecorderTests
     }
 
     [Fact]
+    public void The_recorded_time_counts_across_parts_and_changes_of_streams_and_starts_again_with_a_new_recording()
+    {
+        var files = new FakeRecordingFiles();
+        using Mp4Recorder recorder = files.NewRecorder(hasAudio: false);
+        Stream screen = Attach(recorder, "screen1")[0];
+        recorder.Start();
+
+        screen.Frames(from: 0, count: 5);                                      // 0.5 s in the first file
+        screen.Frame(Ms(500), key: true, sequenceHeader: OtherSequenceHeader); // a new part
+        screen.Frame(Ms(600));
+        Assert.Equal(Ms(700), recorder.GetStatus().Duration);
+
+        // The streams change: new files, and the time goes on from where it was.
+        Stream[] streams = Attach(recorder, "screen1", "camera");
+        Assert.Equal(Ms(700), recorder.GetStatus().Duration);
+        streams[0].Frames(from: 8, count: 2);
+        streams[1].Frames(from: 8, count: 1);
+        Assert.Equal(Ms(900), recorder.GetStatus().Duration);
+
+        recorder.Stop();
+        recorder.Start();
+        Assert.Equal(0, recorder.GetStatus().Duration);
+    }
+
+    [Fact]
     public void The_files_written_are_listed_each_with_its_own_number_and_whether_it_is_finished()
     {
         var files = new FakeRecordingFiles();
