@@ -5,16 +5,20 @@ using TerraFX.Interop.Windows;
 
 namespace Capture.Video;
 
+/// <summary>
+/// How a pipeline encodes, the same for every stream (made by <see cref="Options.ToVideoSettings"/>,
+/// and changed while running only as a whole). The frame rate is not part of it: each pipeline is
+/// given its own, the screens' or the camera's, and follows changes of it.
+/// </summary>
+/// <param name="BitrateBps">The H.264 bit rate; null to work one out from the video's size and frame rate.</param>
+/// <param name="MaxWidth">The largest video width; null for no limit beyond the encoders'.</param>
 internal sealed record VideoSettings(
-    int Fps,
     int? BitrateBps,
     double GopSeconds,
     H264Profile Profile,
     EncoderPreference Encoder,
     int? MaxWidth,
     int? MaxHeight,
-    bool DrawCursor,
-    CaptureMethod CaptureMethod,
     int JpegQuality)
 {
     public const int MinFps = 1;
@@ -140,25 +144,26 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private IMFSample* _lastConverted;
 
     /// <param name="source">What to capture. The pipeline owns it from here on, and disposes it, even if this throws.</param>
+    /// <param name="fps">The frame rate to begin with (<see cref="SetFrameRate"/> changes it).</param>
     /// <param name="createEncoder">
     /// Makes the H.264 encoder for a configuration: <see cref="H264Encoders.Create"/>, unless a test
     /// puts a simulated hardware encoder here. The software encoder that takes over from a failed
     /// hardware encoder is always the real one.
     /// </param>
-    public VideoPipeline(IFrameSource source, VideoSettings settings, MediaClock clock, Func<H264EncoderConfig, EncoderPreference, H264Encoder>? createEncoder = null)
+    public VideoPipeline(IFrameSource source, int fps, VideoSettings settings, MediaClock clock, Func<H264EncoderConfig, EncoderPreference, H264Encoder>? createEncoder = null)
     {
         _settings = settings;
         _clock = clock;
         _createEncoder = createEncoder ?? H264Encoders.Create;
         _capturer = source;
-        _frameRate = settings.Fps;
+        _frameRate = fps;
         _bitrateBps = settings.BitrateBps ?? AutomaticBitrate;
         _jpegQuality = settings.JpegQuality;
 
         try
         {
             (_width, _height) = ChooseOutputSize(source.Width, source.Height, source.Name, settings);
-            _config = CreateConfig(settings.Fps);
+            _config = CreateConfig(fps);
             _converter = VideoConverter.ToNv12(_capturer.Width, _capturer.Height, _width, _height, _config.Bt709);
             try
             {

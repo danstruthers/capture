@@ -10,7 +10,7 @@ public class CaptureAreaTests
     private static readonly DisplayInfo Left = new(1, @"\\.\DISPLAY2", -1920, 0, 1920, 1080, IsPrimary: false);
 
     private static VideoSettings Settings(int? maxWidth = null, int? maxHeight = null) =>
-        new(30, null, 2, H264Profile.Baseline, EncoderPreference.Software, maxWidth, maxHeight, DrawCursor: false, CaptureMethod.Gdi, JpegQuality: 60);
+        new(null, 2, H264Profile.Baseline, EncoderPreference.Software, maxWidth, maxHeight, JpegQuality: 60);
 
     [Fact]
     public void Separate_layout_makes_one_area_per_screen_named_by_screen_number()

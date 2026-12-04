@@ -85,17 +85,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         _camera = new CameraStream(options.CameraFps, CreateCameraPipeline, () => _host.ListCameras(), Publish, () => _started);
         _layout = options.Layout;
         _updateThread = new Thread(UpdateLoop) { IsBackground = true, Name = "session-updates" };
-        _videoSettings = new VideoSettings(
-            options.Fps,
-            options.BitrateKbps * 1000,
-            options.GopSeconds,
-            options.Profile,
-            options.Encoder,
-            options.MaxWidth,
-            options.MaxHeight,
-            options.DrawCursor,
-            options.Capture,
-            options.JpegQuality);
+        _videoSettings = options.ToVideoSettings();
 
         _displays = screens;
         VideoPipeline[] pipelines = CreateScreenPipelines(_layout, _displays);
@@ -586,8 +576,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         {
             foreach (CaptureArea area in areas)
             {
-                IScreenSource capturer = _host.OpenScreen(area, _videoSettings.DrawCursor, _videoSettings.CaptureMethod);
-                created.Add(new VideoPipeline(capturer, _videoSettings with { Fps = _frameRate }, _clock, _host.CreateEncoder));
+                IScreenSource capturer = _host.OpenScreen(area, _options.DrawCursor, _options.Capture);
+                created.Add(new VideoPipeline(capturer, _frameRate, _videoSettings, _clock, _host.CreateEncoder));
             }
         }
         catch
@@ -622,9 +612,9 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private VideoPipeline CreateCameraPipeline(CameraDevice device, int fps, IReadOnlyList<CameraMode>? modes = null)
     {
         // The camera has its own limit (--camera-max-height), not the screens'.
-        VideoSettings settings = _videoSettings with { Fps = fps, MaxWidth = null, MaxHeight = _options.CameraMaxHeight };
+        VideoSettings settings = _videoSettings with { MaxWidth = null, MaxHeight = _options.CameraMaxHeight };
         ICameraSource capturer = _host.OpenCamera(device, fps, VideoPipeline.MaxOutputSize(settings), modes);
-        var pipeline = new VideoPipeline(capturer, settings, _clock, _host.CreateEncoder);
+        var pipeline = new VideoPipeline(capturer, fps, settings, _clock, _host.CreateEncoder);
         Log.Info("Video: the camera");
         LogPipeline(pipeline);
         if (capturer.Mode.Fps + 0.1 < fps)

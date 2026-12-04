@@ -257,6 +257,17 @@ internal sealed class Options
     /// </summary>
     public bool ConfigFromCurrentFolder { get; private set; }
 
+    /// <summary>How the streams are encoded, as these options set it; each stream gets its frame rate (<see cref="Fps"/>, <see cref="CameraFps"/>) apart.</summary>
+    public VideoSettings ToVideoSettings() =>
+        new(
+            BitrateBps: BitrateKbps * 1000,
+            GopSeconds: GopSeconds,
+            Profile: Profile,
+            Encoder: Encoder,
+            MaxWidth: MaxWidth,
+            MaxHeight: MaxHeight,
+            JpegQuality: JpegQuality);
+
     /// <summary>
     /// Reads the configuration file, then the command line on top of it. Throws
     /// <see cref="ArgumentException"/> with a user-facing message on bad input.

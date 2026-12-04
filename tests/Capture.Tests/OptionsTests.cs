@@ -45,6 +45,17 @@ public sealed class OptionsTests : IDisposable
     }
 
     [Fact]
+    public void The_video_settings_carry_each_option_to_its_own_place()
+    {
+        VideoSettings settings = Load(
+            "--bitrate", "4000", "--gop", "3", "--profile", "high", "--encoder", "software",
+            "--max-width", "1280", "--max-height", "720", "--jpeg-quality", "80").ToVideoSettings();
+
+        Assert.Equal(new VideoSettings(4_000_000, 3, H264Profile.High, EncoderPreference.Software, MaxWidth: 1280, MaxHeight: 720, JpegQuality: 80), settings);
+        Assert.Null(Load().ToVideoSettings().BitrateBps); // worked out for each stream
+    }
+
+    [Fact]
     public void A_token_has_to_be_long_enough_and_fit_into_an_address_as_it_is()
     {
         Assert.Null(Load().Token);

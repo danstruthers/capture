@@ -368,6 +368,7 @@ public sealed unsafe class VideoPipelineTests
         var refused = new FakeFrameSource();
         Assert.Throws<InvalidOperationException>(() => new VideoPipeline(
             refused,
+            TestFrames.Fps,
             Settings(EncoderPreference.Hardware),
             new MediaClock(),
             (_, _) => throw new InvalidOperationException("No hardware encoder")));
@@ -408,20 +409,17 @@ public sealed unsafe class VideoPipelineTests
         EncoderPreference encoder,
         Func<H264EncoderConfig, EncoderPreference, H264Encoder>? createEncoder = null)
     {
-        var pipeline = new VideoPipeline(source, Settings(encoder), new MediaClock(), createEncoder);
+        var pipeline = new VideoPipeline(source, TestFrames.Fps, Settings(encoder), new MediaClock(), createEncoder);
         pipeline.FrameEncoded += frames.Add;
         return pipeline;
     }
 
     private static VideoSettings Settings(EncoderPreference encoder) => new(
-        Fps: 15,
         BitrateBps: null,
         GopSeconds: 2,
         H264Profile.Baseline,
         encoder,
         MaxWidth: null,
         MaxHeight: null,
-        DrawCursor: false,
-        CaptureMethod.Gdi,
         JpegQuality: 70);
 }

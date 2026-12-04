@@ -160,20 +160,18 @@ public sealed class CameraTests
     [FactNeeding(Needs.Camera | Needs.MediaFoundation)]
     public void The_camera_is_encoded_at_its_own_frame_rate_beginning_with_a_key_frame()
     {
+        const int fps = 15;
         var settings = new VideoSettings(
-            Fps: 15,
             BitrateBps: null,
             GopSeconds: 2,
             H264Profile.Baseline,
             EncoderPreference.Auto,
             MaxWidth: 640,
             MaxHeight: 480,
-            DrawCursor: false,
-            CaptureMethod.Auto,
             JpegQuality: 70);
 
         using var frames = new BlockingCollection<EncodedVideoFrame>();
-        using var pipeline = new VideoPipeline(new CameraCapturer(Machine.Cameras[0], settings.Fps), settings, new MediaClock());
+        using var pipeline = new VideoPipeline(new CameraCapturer(Machine.Cameras[0], fps), fps, settings, new MediaClock());
         pipeline.FrameEncoded += frames.Add;
         pipeline.Start();
         pipeline.SetDemand(h264: true, jpeg: false);
