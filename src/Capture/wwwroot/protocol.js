@@ -95,3 +95,26 @@ export function addressFor(url, onlySource) {
   address.searchParams.set('audio', '0');
   return address.href;
 }
+
+/**
+ * Where the capture client at this WebSocket address serves its recordings: the list
+ * (/recordings) or one file (/recordings/{id}), over http for ws:// and https for wss://, with the
+ * address's token. Null for an address that is not a WebSocket one.
+ */
+export function recordingsAddress(socketUrl, id = null) {
+  let socket;
+  try {
+    socket = new URL(socketUrl);
+  } catch {
+    return null;
+  }
+  if (socket.protocol !== 'ws:' && socket.protocol !== 'wss:') {
+    return null;
+  }
+  const address = new URL(`${socket.protocol === 'wss:' ? 'https' : 'http'}://${socket.host}/recordings${id === null ? '' : `/${id}`}`);
+  const token = socket.searchParams.get('token');
+  if (token) {
+    address.searchParams.set('token', token);
+  }
+  return address.href;
+}

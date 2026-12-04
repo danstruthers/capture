@@ -447,6 +447,34 @@ public sealed class RecorderTests
     }
 
     [Fact]
+    public void The_files_written_are_listed_each_with_its_own_number_and_whether_it_is_finished()
+    {
+        var files = new FakeRecordingFiles();
+        Mp4Recorder recorder = files.NewRecorder(hasAudio: false);
+        Stream[] screens = Attach(recorder, "screen1", "screen2");
+        Assert.Empty(recorder.GetFiles());
+
+        recorder.Start();
+        screens[0].Frames(from: 0, count: 3);
+        IReadOnlyList<RecordedFile> recording = recorder.GetFiles();
+        Assert.Equal(["take-screen1.mp4"], recording.Select(file => Path.GetFileName(file.Path))); // the other has no frame yet
+        Assert.False(recording.Single().Finished);
+
+        screens[1].Frames(from: 0, count: 3);
+        recorder.Stop();
+        Assert.True(SpinWait.SpinUntil(() => recorder.GetFiles().All(file => file.Finished), TimeSpan.FromSeconds(10)), "the files were not marked finished");
+
+        // The next recording's files are added after them, numbered on.
+        recorder.Start();
+        screens[0].Frame(Ms(1000), key: true, sequenceHeader: FirstSequenceHeader);
+        recorder.Dispose();
+        Assert.Equal(
+            [(1, "take-screen1.mp4"), (2, "take-screen2.mp4"), (3, "take-2-screen1.mp4")],
+            recorder.GetFiles().Select(file => (file.Id, Path.GetFileName(file.Path))));
+        Assert.All(recorder.GetFiles(), file => Assert.True(file.Finished));
+    }
+
+    [Fact]
     public void Every_change_of_state_is_announced()
     {
         var files = new FakeRecordingFiles();

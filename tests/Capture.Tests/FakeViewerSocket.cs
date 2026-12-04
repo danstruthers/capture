@@ -148,6 +148,11 @@ internal sealed class FakeRemoteControl : IRemoteControl
 
     public void Configure(ConfigureRequest settings) => Handle(settings);
 
+    /// <summary>What <see cref="GetRecordings"/> gives.</summary>
+    public (string Folder, IReadOnlyList<RecordedFile> Files) Recordings { get; set; } = (@"C:\Videos\Capture", []);
+
+    public (string Folder, IReadOnlyList<RecordedFile> Files) GetRecordings() => Recordings;
+
     private void Handle(object request)
     {
         Requests.Enqueue(request);

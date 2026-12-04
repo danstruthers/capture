@@ -16,6 +16,11 @@ internal enum RecordingState
 /// <param name="Problem">Why the last recording stopped by itself (a write error, too little space); null until then, and again once a new one starts.</param>
 internal readonly record struct RecordingStatus(RecordingState State, IReadOnlyList<string> Files, long Duration, long Bytes, string? Problem);
 
+/// <summary>A file this recorder has written, or is writing.</summary>
+/// <param name="Id">Identifies it among the files of this run of the program: 1 for the first.</param>
+/// <param name="Finished">Whether it is complete: its video has ended and it has been finalized.</param>
+internal sealed record RecordedFile(int Id, string Path, DateTimeOffset Started, bool Finished);
+
 /// <summary>A video stream to record: its identity, the configuration of its H.264, and how to ask it for a key frame.</summary>
 internal sealed record RecordingSource(string Id, Func<H264EncoderConfig> VideoConfig, Action RequestKeyFrame);
 
@@ -62,8 +67,11 @@ internal sealed class Mp4Recorder : IDisposable
     private readonly Func<string, long?> _freeSpace;
     private readonly Action<string> _createFolder;
     private readonly List<Closing> _closing = [];
+    private readonly List<RecordedFile> _written = [];
+    private readonly Dictionary<IRecordingFile, int> _writtenIds = new(ReferenceEqualityComparer.Instance);
     private readonly Timer _timer;
     private long _nextFreeSpaceCheck;
+    private int _lastFileId;
 
     private IReadOnlyList<RecordingSource> _sources = [];
     private List<Track> _tracks = [];
@@ -185,6 +193,18 @@ internal sealed class Mp4Recorder : IDisposable
             string[] files = [.. _tracks.Select(track => track.Segment?.File.Path ?? _names.ForFile(track.StreamPath, Math.Max(1, track.FileCount)))];
             long duration = _tracks.Count == 0 ? 0 : _tracks.Max(track => track.Segment?.File.Duration ?? 0);
             return new RecordingStatus(_state, files, duration, _recordingBytes, _problem);
+        }
+    }
+
+    /// <summary>
+    /// The files this recorder has written or is writing, oldest first: only these, never anything
+    /// else in the folder. A name used again (--overwrite) counts as its latest file.
+    /// </summary>
+    public IReadOnlyList<RecordedFile> GetFiles()
+    {
+        lock (_lock)
+        {
+            return [.. _written];
         }
     }
 
@@ -509,6 +529,9 @@ internal sealed class Mp4Recorder : IDisposable
         track.SegmentKeyFrameRequested = false;
         IRecordingFile file = _createFile(path, track.Source.VideoConfig(), keyFrame.SequenceHeader!, _hasAudio);
         track.Segment = new Segment(file, keyFrame.Timestamp, keyFrame.SequenceHeader!);
+        _written.RemoveAll(written => written.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
+        _written.Add(new RecordedFile(++_lastFileId, path, DateTimeOffset.Now, Finished: false));
+        _writtenIds[file] = _lastFileId;
         Log.Info($"Recording to {path}");
     }
 
@@ -720,7 +743,29 @@ internal sealed class Mp4Recorder : IDisposable
     private void FinishLaterLocked(IRecordingFile file)
     {
         _finalizing.RemoveAll(task => task.IsCompleted);
-        _finalizing.Add(Task.Run(file.Finish));
+        _finalizing.Add(Task.Run(() =>
+        {
+            try
+            {
+                file.Finish();
+            }
+            finally
+            {
+                MarkFinished(file);
+            }
+        }));
+    }
+
+    /// <summary>Marks the file as complete in <see cref="GetFiles"/>, finalized or not (if that failed, it is as complete as it gets).</summary>
+    private void MarkFinished(IRecordingFile file)
+    {
+        lock (_lock)
+        {
+            if (_writtenIds.Remove(file, out int id) && _written.FindIndex(written => written.Id == id) is var index and >= 0)
+            {
+                _written[index] = _written[index] with { Finished = true };
+            }
+        }
     }
 
     /// <summary>Stops recording after a write error (for example a full disk) without stopping the capture.</summary>

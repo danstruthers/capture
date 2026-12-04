@@ -269,7 +269,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                 _recorder.Folder,
                 Math.Round(recording.Duration / (double)MediaClock.TicksPerSecond, 1),
                 recording.Bytes,
-                recording.Problem),
+                recording.Problem,
+                _recorder.GetFiles().Count(file => file.Finished)),
             Streaming: new StreamingInfo(_server?.State ?? StreamingState.Stopped, _server?.ViewerCount ?? 0, _server?.ClientCount ?? 0),
             Video: new VideoInfo(_server?.Mode ?? _options.VideoMode, _frameRate, _videoSettings.JpegQuality, _videoSettings.BitrateBps / 1000),
             Sources: [.. _pipelines.Select(DescribeSource)],
@@ -292,6 +293,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             case (CommandTarget.Streaming, CommandAction.Resume): Server().ResumeStreaming(); break;
         }
     }
+
+    public (string Folder, IReadOnlyList<RecordedFile> Files) GetRecordings() => (_recorder.Folder, _recorder.GetFiles());
 
     /// <summary>
     /// Applies the settings of a "configure" request. Their values were checked when it was read;

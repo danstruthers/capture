@@ -157,6 +157,9 @@ messages, `zoom.js`, `pcm-player.js` and `format.js` the parts that stand on the
   encoder, whose video begins with a key frame; a recording carries on, in a new part only if the
   new encoder's stream headers differ (as a new frame rate's do). The panel always shows the
   capture client's actual state.
+- **Recorded files**: under Recording, the files this run of the capture client has recorded,
+  newest first, each finished one a link that downloads it. Only those files are listed, never
+  anything else in the folder, and only to a window that may control the capture.
 - **Camera**: which camera to capture (or **Off**) and its frame rate, separate from the screens'.
   The camera then appears under Watch and as a tile like a screen, and can be zoomed and popped out
   the same way. Under the heading: the mode the camera runs in and how it is encoded, or why it
@@ -373,7 +376,7 @@ The parts of the state:
 
 | Part | Fields |
 |---|---|
-| `recording` | `state` (`stopped`, `recording`, `paused`), `files` (the file names being written), `folder` (where they are saved, on the capture PC), `seconds` (recorded, pauses left out), `bytes`, `problem` (why the last recording stopped by itself: a write error or too little space; null once a new one starts) |
+| `recording` | `state` (`stopped`, `recording`, `paused`), `files` (the file names being written), `folder` (where they are saved, on the capture PC), `seconds` (recorded, pauses left out), `bytes`, `problem` (why the last recording stopped by itself: a write error or too little space; null once a new one starts), `saved` (how many files this run has finished: when it changes, a client that lists them asks again; the list is at `GET /recordings`, see Security) |
 | `streaming` | `state` (`stopped`, `streaming`, `paused`), `viewers` (clients being sent media), `clients` (clients connected) |
 | `video` | `mode` (`h264` or `jpeg`), `frameRate` (the screens'), `jpegQuality`, `bitrateKbps` (the bit rate set for every stream; null when each works its own out, which its source's `bitrateKbps` says) |
 | each of `sources` | `id` (`screen1`, `screen2`, …, `desktop` or `camera`), `number` (the screen number, 0 for the desktop, 100 for the camera), `kind` (`screen`, `desktop` or `camera`), `name`, `monitor` (for a screen, the name of the monitor showing it, when Windows has one), `screens`, `primary`, position and size on the desktop (`left`, `top`, `width`, `height`; for the camera 0, 0 and its picture size), the encoded size (`videoWidth`, `videoHeight`), `frameRate`, `bitrateKbps`, `capturing` (whether anything uses it), `viewers` (clients receiving it), `capture` (the capture method, for the camera its mode: `camera, NV12 1920x1080 at 30 fps`), `encoder`, `hardware`, and `problem` (why its pictures are missing, frozen or wrong: the PC is locked, a screen in HDR mode whose picture cannot be converted, a camera that stopped; null when they are fine) |
@@ -438,8 +441,14 @@ unknown fields and message types in JSON.
   when the browser reached it by an IP address, `localhost` or this PC's name: a web site whose
   name was pointed at this PC (DNS rebinding) is turned away. Programs that are not browsers are
   not restricted by this.
-- The page cannot be shown in another site's frame (`frame-ancestors 'none'`), and nothing but
-  the page's own files is served.
+- The page cannot be shown in another site's frame (`frame-ancestors 'none'`), and nothing else
+  is served but the page's own files and the recordings.
+- The recordings (`GET /recordings`, the list as JSON, and `GET /recordings/{id}`, a finished
+  file) are only the files this run of the capture client has recorded, never anything else in
+  the folder. They are served only with the token, only when viewers may control the capture
+  (not with `--no-remote-control`), and only to a client that reached the capture client by an IP
+  address, `localhost` or this PC's name, or to a page from an origin given with `--allow-origin`,
+  as for the WebSocket.
 - With a token (`--token`, or `"token"` in `capture.json`), a client has to give it in the
   address it connects to (`?token=…`); one without it, or with the wrong one, is told why and
   disconnected. Listening beyond this PC (a `--bind` other than localhost) always takes a token:

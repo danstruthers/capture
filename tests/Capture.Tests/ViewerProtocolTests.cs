@@ -142,7 +142,7 @@ public sealed class ViewerProtocolTests
         Assert.Equal(AppVersion.Text, json.GetProperty("version").GetString());
         Assert.Equal("separate", json.GetProperty("layout").GetString());
         Assert.Equal("paused", json.GetProperty("recording").GetProperty("state").GetString());
-        Assert.Equal(["bytes", "files", "folder", "problem", "seconds", "state"], json.GetProperty("recording").EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(["bytes", "files", "folder", "problem", "saved", "seconds", "state"], json.GetProperty("recording").EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal("streaming", json.GetProperty("streaming").GetProperty("state").GetString());
         Assert.Equal(["clients", "state", "viewers"], json.GetProperty("streaming").EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal("h264", json.GetProperty("video").GetProperty("mode").GetString());

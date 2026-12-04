@@ -25,6 +25,9 @@ internal interface IRemoteControl
 
     /// <summary>Throws <see cref="RefusedException"/> likewise.</summary>
     void Configure(ConfigureRequest settings);
+
+    /// <summary>The folder recordings go to, and the files this run has recorded (never anything else in the folder).</summary>
+    (string Folder, IReadOnlyList<RecordedFile> Files) GetRecordings();
 }
 
 /// <summary>The server cannot listen on its port: another program has it, or it is not allowed.</summary>
@@ -147,7 +150,14 @@ internal sealed class StreamServer : IDisposable
         {
             try
             {
-                ViewerPage.Serve(request);
+                if (RecordingDownloads.Handles(request.Request.Url.AbsolutePath))
+                {
+                    RecordingDownloads.Serve(request, this);
+                }
+                else
+                {
+                    ViewerPage.Serve(request);
+                }
             }
             catch (Exception ex)
             {
@@ -368,6 +378,10 @@ internal sealed class StreamServer : IDisposable
         || (host is { Length: > 0 }
             && origin.Equals($"http://{host}", StringComparison.OrdinalIgnoreCase)
             && IsTrustedHostName(HostName(host), thisPc ?? ThisPcNames));
+
+    /// <summary>Whether a Host header names this server by an IP address, localhost or this PC's name, which no other site can take over (see <see cref="IsOriginAllowed"/>).</summary>
+    internal static bool IsTrustedHost(string? host, IReadOnlySet<string>? thisPc = null) =>
+        host is { Length: > 0 } && IsTrustedHostName(HostName(host), thisPc ?? ThisPcNames);
 
     /// <summary>This PC's own names: its computer name, and its full DNS name when it has one.</summary>
     internal static IReadOnlySet<string> ThisPcNames { get; } = FindThisPcNames();

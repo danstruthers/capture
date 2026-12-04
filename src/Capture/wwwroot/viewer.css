@@ -550,6 +550,50 @@ body.popout .placeholder {
   padding: 5px 0;
 }
 
+.recordings {
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.recordings summary {
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.recordings ul {
+  max-height: 180px;
+  margin: 4px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.recordings li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+  font-family: var(--mono);
+}
+
+.recordings li.problem {
+  color: var(--bad);
+  font-family: inherit;
+}
+
+.recording-name {
+  overflow-wrap: anywhere;
+}
+
+a.recording-name {
+  color: var(--accent);
+}
+
+.recording-detail {
+  flex: none;
+  color: var(--text-muted);
+}
+
 .settings {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);

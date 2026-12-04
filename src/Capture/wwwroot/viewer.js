@@ -13,7 +13,7 @@
 import { describeCodec, EMPTY, formatBitRate, formatBytes, formatCount, formatDuration, formatFrameRate, formatMilliseconds } from './format.js';
 import { PcmPlayer } from './pcm-player.js';
 import {
-  addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, isDefaultDeviceEntry, parseMediaMessage, pcmSamples, PICTURE_MESSAGE, restartMessage, selectMessage,
+  addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, isDefaultDeviceEntry, parseMediaMessage, pcmSamples, PICTURE_MESSAGE, recordingsAddress, restartMessage, selectMessage,
 } from './protocol.js';
 import { Zoom } from './zoom.js';
 
@@ -78,6 +78,7 @@ const el = {
     recording: { state: byId('recording-state'), detail: byId('recording-detail'), start: byId('recording-start'), pause: byId('recording-pause'), stop: byId('recording-stop') },
     streaming: { state: byId('streaming-state'), detail: byId('streaming-detail'), start: byId('streaming-start'), pause: byId('streaming-pause'), stop: byId('streaming-stop') },
   },
+  recordings: { box: byId('recordings'), count: byId('recordings-count'), list: byId('recordings-list') },
 };
 
 /** The current connection, or null. Handlers compare against it to ignore events from an old one. */
@@ -1141,9 +1142,88 @@ function describeStreaming(state) {
   return `${method} · ${streaming.viewers} watching of ${streaming.clients} connected`;
 }
 
+/**
+ * The files this run of the capture client has recorded, from GET /recordings: fetched again
+ * whenever the state says that files were finished or started.
+ */
+const recordings = { key: null };
+
+function updateRecordings(state) {
+  const url = session?.url ?? null;
+  const shown = state !== null && state.remoteControl && recordingsAddress(url) !== null;
+  el.recordings.box.hidden = !shown;
+  if (!shown) {
+    recordings.key = null;
+    return;
+  }
+  const key = JSON.stringify([url, state.recording.saved, state.recording.files]);
+  if (key !== recordings.key) {
+    recordings.key = key;
+    fetchRecordings(url);
+  }
+}
+
+async function fetchRecordings(url) {
+  let list = null;
+  let problem = null;
+  try {
+    const response = await fetch(recordingsAddress(url), { cache: 'no-store' });
+    if (response.ok) {
+      list = await response.json();
+    } else {
+      problem = await response.text();
+    }
+  } catch (error) {
+    problem = `The list of recorded files cannot be fetched: ${error.message}`;
+  }
+  if (session?.url === url) {
+    showRecordings(url, list, problem);
+  }
+}
+
+function showRecordings(url, list, problem) {
+  const items = [];
+  if (problem) {
+    const item = document.createElement('li');
+    item.className = 'problem';
+    item.textContent = problem;
+    items.push(item);
+  }
+  for (const file of list?.files ?? []) {
+    const item = document.createElement('li');
+    item.dataset.id = file.id;
+    let name;
+    if (file.finished) {
+      name = document.createElement('a');
+      name.href = recordingsAddress(url, file.id);
+      name.download = file.name;
+    } else {
+      name = document.createElement('span');
+    }
+    name.className = 'recording-name';
+    name.textContent = file.name;
+    const detail = document.createElement('span');
+    detail.className = 'recording-detail';
+    detail.textContent = file.finished
+      ? `${formatBytes(file.bytes)} · ${new Date(file.started).toLocaleTimeString()}`
+      : 'being recorded';
+    item.append(name, detail);
+    items.push(item);
+  }
+  if (list && list.files.length === 0) {
+    const item = document.createElement('li');
+    item.textContent = 'None yet.';
+    items.push(item);
+  }
+  el.recordings.list.replaceChildren(...items);
+  el.recordings.count.textContent = list ? `(${list.files.length})` : '';
+  el.recordings.box.title = list ? `Folder: ${list.folder}` : '';
+}
+
 /** Shows a state in the remote-control panel; null means not connected. */
 function showControls(state) {
   const enabled = state !== null && state.remoteControl;
+  updateRecordings(state);
 
   for (const target of ['recording', 'streaming']) {
     const row = el.control[target];

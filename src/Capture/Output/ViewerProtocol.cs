@@ -136,7 +136,18 @@ internal sealed record StateMessage(
 /// <param name="Folder">The folder on the capture PC the files are saved in.</param>
 /// <param name="Seconds">Recorded so far, pauses left out.</param>
 /// <param name="Problem">Why the last recording stopped by itself (a write error, a full disk); null once a new one starts.</param>
-internal sealed record RecordingInfo(RecordingState State, IReadOnlyList<string> Files, string Folder, double Seconds, long Bytes, string? Problem);
+/// <param name="Saved">How many files this run of the capture client has finished: when it changes, a viewer that lists them (GET /recordings) asks again.</param>
+internal sealed record RecordingInfo(RecordingState State, IReadOnlyList<string> Files, string Folder, double Seconds, long Bytes, string? Problem, int Saved = 0);
+
+/// <summary>The answer to GET /recordings: the files this run of the capture client has recorded, newest first.</summary>
+/// <param name="Folder">Where they are saved, on the capture PC.</param>
+internal sealed record RecordingsList(string Folder, IReadOnlyList<RecordingFileInfo> Files);
+
+/// <param name="Id">For downloading it: GET /recordings/{Id}.</param>
+/// <param name="Name">The file name, without its folder.</param>
+/// <param name="Bytes">Its size now.</param>
+/// <param name="Finished">Whether it is complete. Only complete files can be downloaded.</param>
+internal sealed record RecordingFileInfo(int Id, string Name, long Bytes, DateTimeOffset Started, bool Finished);
 
 /// <param name="Viewers">Clients being sent media right now.</param>
 /// <param name="Clients">Clients connected.</param>

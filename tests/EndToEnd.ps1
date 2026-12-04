@@ -459,6 +459,13 @@ try {
     while ((Get-Date) -lt $deadline -and @(Select-String -Path $captureLog -CaseSensitive -Pattern 'Saved .*\.mp4').Count -lt $sources.Count) { Start-Sleep -Milliseconds 250 }
     $recordings = @(Get-ChildItem $work -Filter *.mp4)
     Assert-That 'an MP4 file was saved for every stream' ($recordings.Count -eq $sources.Count -and -not ($recordings | Where-Object Length -lt 20KB)) "found: $(($recordings | ForEach-Object { "$($_.Name) $($_.Length) bytes" }) -join ', ')"
+    $links = "[...document.querySelectorAll('#recordings-list a.recording-name')]"
+    Assert-Eventually 'the page lists the files recorded, each to download' "!document.getElementById('recordings').hidden && $links.length === $($sources.Count)" 20
+    $downloaded = Get-Js "Promise.all($links.map(a => fetch(a.href).then(async r => a.textContent + ' ' + r.headers.get('content-disposition').startsWith('attachment') + ' ' + (await r.arrayBuffer()).byteLength))).then(x => x.sort().join(', '))"
+    $onDisk = ($recordings | Sort-Object Name | ForEach-Object { "$($_.Name) true $($_.Length)" }) -join ', '
+    Assert-That 'and each download is the whole file' ($downloaded -eq $onDisk) "downloaded: $downloaded; on disk: $onDisk"
+    $refused = Get-Js "Promise.all([fetch('/recordings'), fetch('/recordings/1?token=wrong-token-1234'), fetch('/recordings/99?token=$token')]).then(r => r.map(x => x.status).join(' '))"
+    Assert-That 'without the token nothing is listed or downloaded, nor a file it did not record' ($refused -eq '403 403 404') $refused
 
     Write-Host 'Frame rate'
     Set-Field 'frame-rate' '10'
@@ -625,6 +632,8 @@ try {
     Assert-That 'rates, sizes, times and codecs are shown as people read them' ($shown -eq "2.50 Mbit/s|96 kbit/s|3.0 MB|2 KB|1:02:05|01:05|H.264 Constrained Baseline|H.264 Main|H.264 High|G.711 $([char]0xB5)-law, 8 kHz") $shown
     $read = Get-Js "import('./protocol.js').then(p => { const m = p.parseMediaMessage(new Uint8Array([1, 3, 16, 0, 0, 0, 0, 0, 0, 0, 0xAB, 0xCD]).buffer); return [m.type, m.number, m.payload.length, m.payload[0], p.parseMediaMessage(new Uint8Array(9).buffer) === null].join('|'); })"
     Assert-That 'binary media messages are read by their header, and a short one is not read at all' ($read -eq '1|3|2|171|true') $read
+    $addresses = Get-Js "import('./protocol.js').then(p => [p.recordingsAddress('ws://pc:8081/?token=abc&select=screen1'), p.recordingsAddress('wss://pc/', 3), String(p.recordingsAddress('http://pc/')), String(p.recordingsAddress('not an address'))].join('|'))"
+    Assert-That 'the recordings are fetched from the capture client connected to, with its token' ($addresses -eq 'http://pc:8081/recordings?token=abc|https://pc/recordings/3|null|null') $addresses
 
     Write-Host 'Reconnecting after the capture client restarts'
     Invoke-Click ".tile[data-source='$first'] .tile-popout"
