@@ -78,20 +78,6 @@ internal sealed unsafe class LoopbackSource : IAudioSource
         _started.Dispose();
     }
 
-    private static void Check(HRESULT hr, string operation)
-    {
-        if (hr.FAILED)
-        {
-            string detail = hr.Value switch
-            {
-                Wasapi.E_NOTFOUND => "the device is not there",
-                AUDCLNT.AUDCLNT_E_DEVICE_INVALIDATED => "the device was unplugged or turned off",
-                _ => $"error 0x{hr.Value:X8}",
-            };
-            throw new InvalidOperationException($"{operation} failed: {detail}.");
-        }
-    }
-
     private static AudioResampler CreateResampler(Wasapi.WaveFormat format)
     {
         IMFMediaType* inputType = Mf.CreateMediaType();
@@ -142,17 +128,17 @@ internal sealed unsafe class LoopbackSource : IAudioSource
             Wasapi.WaveFormat format;
             try
             {
-                Check(Wasapi.CreateDeviceEnumerator(out enumerator), "Opening the audio device list");
-                Check(Wasapi.GetDevice(enumerator, _device.Id, out device), "Finding the playback device");
-                Check(device->Activate(__uuidof<IAudioClient>(), (uint)CLSCTX_ALL, null, (void**)&audioClient), "Opening the playback device");
-                Check(audioClient->GetMixFormat(&mixFormat), "Reading the playback format");
+                HResults.Check(Wasapi.CreateDeviceEnumerator(out enumerator), "open the audio device list");
+                HResults.Check(Wasapi.GetDevice(enumerator, _device.Id, out device), "find the playback device");
+                HResults.Check(device->Activate(__uuidof<IAudioClient>(), (uint)CLSCTX_ALL, null, (void**)&audioClient), "open the playback device");
+                HResults.Check(audioClient->GetMixFormat(&mixFormat), "read the playback format");
                 format = Wasapi.ReadFormat(mixFormat);
 
                 // Shared mode, as a loopback stream of what the device plays.
-                Check(audioClient->Initialize(AUDCLNT_SHAREMODE.AUDCLNT_SHAREMODE_SHARED, AUDCLNT.AUDCLNT_STREAMFLAGS_LOOPBACK, DeviceBufferDuration, 0, mixFormat, null), "Starting loopback capture");
-                Check(audioClient->GetService(__uuidof<IAudioCaptureClient>(), (void**)&captureClient), "Starting loopback capture");
+                HResults.Check(audioClient->Initialize(AUDCLNT_SHAREMODE.AUDCLNT_SHAREMODE_SHARED, AUDCLNT.AUDCLNT_STREAMFLAGS_LOOPBACK, DeviceBufferDuration, 0, mixFormat, null), "start loopback capture");
+                HResults.Check(audioClient->GetService(__uuidof<IAudioCaptureClient>(), (void**)&captureClient), "start loopback capture");
                 resampler = CreateResampler(format);
-                Check(audioClient->Start(), "Starting loopback capture");
+                HResults.Check(audioClient->Start(), "start loopback capture");
                 Format = PcmFormat.Describe(format.SampleRate, format.Channels, format.BitsPerSample, format.IsFloat ? "float" : "PCM");
             }
             catch (Exception ex)
@@ -196,7 +182,7 @@ internal sealed unsafe class LoopbackSource : IAudioSource
         while (true)
         {
             uint pending = 0;
-            Check(captureClient->GetNextPacketSize(&pending), "Reading the playback device");
+            HResults.Check(captureClient->GetNextPacketSize(&pending), "read the playback device");
             if (pending == 0)
             {
                 return;
@@ -206,7 +192,7 @@ internal sealed unsafe class LoopbackSource : IAudioSource
             uint frames = 0;
             uint flags = 0;
             ulong qpcPosition = 0;
-            Check(captureClient->GetBuffer(&data, &frames, &flags, null, &qpcPosition), "Reading the playback device");
+            HResults.Check(captureClient->GetBuffer(&data, &frames, &flags, null, &qpcPosition), "read the playback device");
             try
             {
                 // A packet flagged silent carries no usable data; leaving it out reads back as silence anyway.

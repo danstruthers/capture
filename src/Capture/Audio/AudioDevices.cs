@@ -81,11 +81,11 @@ internal static unsafe class AudioDevices
 
             // eAll: the collection holds both kinds.
             IMMDeviceCollection* collection = null;
-            Check(enumerator->EnumAudioEndpoints(EDataFlow.eAll, states, &collection), "list the audio devices");
+            HResults.Check(enumerator->EnumAudioEndpoints(EDataFlow.eAll, states, &collection), "list the audio devices");
             try
             {
                 uint count = 0;
-                Check(collection->GetCount(&count), "list the audio devices");
+                HResults.Check(collection->GetCount(&count), "list the audio devices");
                 for (uint i = 0; i < count; i++)
                 {
                     IMMDevice* device = null;
@@ -235,7 +235,7 @@ internal static unsafe class AudioDevices
 
     private static T WithEnumerator<T>(EnumeratorUse<T> use)
     {
-        Check(Wasapi.CreateDeviceEnumerator(out IMMDeviceEnumerator* enumerator), "open the audio device list");
+        HResults.Check(Wasapi.CreateDeviceEnumerator(out IMMDeviceEnumerator* enumerator), "open the audio device list");
         try
         {
             return use(enumerator);
@@ -243,14 +243,6 @@ internal static unsafe class AudioDevices
         finally
         {
             Com.Release(enumerator);
-        }
-    }
-
-    private static void Check(HRESULT hr, string action)
-    {
-        if (hr.FAILED)
-        {
-            throw new InvalidOperationException($"Could not {action} (0x{hr.Value:X8}).");
         }
     }
 

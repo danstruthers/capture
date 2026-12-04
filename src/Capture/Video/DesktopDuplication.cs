@@ -231,13 +231,8 @@ internal sealed unsafe class DesktopDuplication : IDisposable
         }
     }
 
-    private static string Describe(HRESULT hr) => hr.Value switch
-    {
-        E.E_ACCESSDENIED => "access denied (secure desktop or protected session)",
-        DXGI_ERROR_UNSUPPORTED => "not supported for this display or session",
-        DXGI_ERROR_NOT_CURRENTLY_AVAILABLE => "too many applications are already duplicating the desktop",
-        _ => $"error 0x{hr.Value:X8}",
-    };
+    private static string Describe(HRESULT hr) =>
+        hr.Value == E.E_ACCESSDENIED ? "access denied (secure desktop or protected session)" : HResults.Describe(hr);
 
     /// <summary>Throws an <see cref="InvalidOperationException"/> if a Direct3D call failed, saying which (when <paramref name="what"/> is given) and why.</summary>
     private static void Check(HRESULT hr, string? what = null)

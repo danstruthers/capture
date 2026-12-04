@@ -7,7 +7,7 @@ namespace Capture.Interop;
 internal sealed class MfException : Exception
 {
     public MfException(string operation, HRESULT code)
-        : base($"{operation} failed: {Mf.Describe(code)}")
+        : base($"{operation} failed: {HResults.Describe(code)}.")
     {
         Code = code;
         HResult = code;
@@ -31,8 +31,6 @@ internal static unsafe class Mf
     /// <summary>The audio resampler MFT (wmcodecdsp.h), which TerraFX does not declare.</summary>
     public static readonly Guid ResamplerClsid = new("f447b69e-1884-4a7e-8055-346f74d6edb3");
 
-    private static readonly Lazy<HMODULE> s_errorMessages = new(LoadErrorMessages);
-
     public static void Startup() => Check(MFStartup(MF_VERSION, MFSTARTUP_FULL), "MFStartup");
 
     public static void Shutdown() => MFShutdown();
@@ -45,18 +43,6 @@ internal static unsafe class Mf
         {
             throw new MfException(operation, hr);
         }
-    }
-
-    /// <summary>Windows' description of an error, from Media Foundation's messages or the system's, with its number.</summary>
-    public static string Describe(HRESULT hr)
-    {
-        const int capacity = 512;
-        char* text = stackalloc char[capacity];
-        HMODULE module = s_errorMessages.Value;
-        uint flags = (uint)(FORMAT.FORMAT_MESSAGE_FROM_SYSTEM | FORMAT.FORMAT_MESSAGE_IGNORE_INSERTS | (module != HMODULE.NULL ? FORMAT.FORMAT_MESSAGE_FROM_HMODULE : 0));
-        uint length = FormatMessageW(flags, (void*)module, (uint)hr.Value, 0, text, capacity, null);
-        string message = new string(text, 0, (int)length).Trim().TrimEnd('.');
-        return message.Length == 0 ? $"0x{hr.Value:X8}" : $"{message} (0x{hr.Value:X8})";
     }
 
     /// <summary>Creates one of Windows' own transforms (an encoder, the video processor, the resampler).</summary>
@@ -335,14 +321,5 @@ internal static unsafe class Mf
         Com.Release(buffer.pEvents);
         provided = into is null ? buffer.pSample : null;
         return hr;
-    }
-
-    /// <summary>Media Foundation's error messages live in mferror.dll, not in the system's table.</summary>
-    private static HMODULE LoadErrorMessages()
-    {
-        fixed (char* name = "mferror.dll")
-        {
-            return LoadLibraryExW(name, HANDLE.NULL, (uint)(LOAD.LOAD_LIBRARY_AS_DATAFILE | LOAD.LOAD_LIBRARY_SEARCH_SYSTEM32));
-        }
     }
 }

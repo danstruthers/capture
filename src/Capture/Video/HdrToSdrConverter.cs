@@ -76,7 +76,7 @@ internal sealed unsafe class HdrToSdrConverter : IDisposable
             ID3D11ComputeShader* shader = null;
             fixed (byte* code = bytecode)
             {
-                Check(device->CreateComputeShader(code, (nuint)bytecode.Length, null, &shader), "create the conversion shader");
+                HResults.Check(device->CreateComputeShader(code, (nuint)bytecode.Length, null, &shader), "create the conversion shader");
             }
 
             _shader = shader;
@@ -93,22 +93,22 @@ internal sealed unsafe class HdrToSdrConverter : IDisposable
                 BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE,
             };
             ID3D11Texture2D* desktopTexture = null;
-            Check(device->CreateTexture2D(&desktop, null, &desktopTexture), "create the HDR texture");
+            HResults.Check(device->CreateTexture2D(&desktop, null, &desktopTexture), "create the HDR texture");
             _desktop = desktopTexture;
 
             ID3D11ShaderResourceView* desktopView = null;
-            Check(device->CreateShaderResourceView((ID3D11Resource*)_desktop, null, &desktopView), "create the HDR texture view");
+            HResults.Check(device->CreateShaderResourceView((ID3D11Resource*)_desktop, null, &desktopView), "create the HDR texture view");
             _desktopView = desktopView;
 
             D3D11_TEXTURE2D_DESC picture = desktop;
             picture.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
             picture.BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_UNORDERED_ACCESS;
             ID3D11Texture2D* pictureTexture = null;
-            Check(device->CreateTexture2D(&picture, null, &pictureTexture), "create the SDR texture");
+            HResults.Check(device->CreateTexture2D(&picture, null, &pictureTexture), "create the SDR texture");
             _picture = pictureTexture;
 
             ID3D11UnorderedAccessView* pictureView = null;
-            Check(device->CreateUnorderedAccessView((ID3D11Resource*)_picture, null, &pictureView), "create the SDR texture view");
+            HResults.Check(device->CreateUnorderedAccessView((ID3D11Resource*)_picture, null, &pictureView), "create the SDR texture view");
             _pictureView = pictureView;
 
             var settings = new D3D11_BUFFER_DESC
@@ -118,7 +118,7 @@ internal sealed unsafe class HdrToSdrConverter : IDisposable
                 BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_CONSTANT_BUFFER,
             };
             ID3D11Buffer* buffer = null;
-            Check(device->CreateBuffer(&settings, null, &buffer), "create the shader settings");
+            HResults.Check(device->CreateBuffer(&settings, null, &buffer), "create the shader settings");
             _settings = buffer;
         }
         catch
@@ -171,13 +171,5 @@ internal sealed unsafe class HdrToSdrConverter : IDisposable
         Com.Release(ref _desktopView);
         Com.Release(ref _desktop);
         Com.Release(ref _shader);
-    }
-
-    private static void Check(HRESULT hr, string action)
-    {
-        if (hr.FAILED)
-        {
-            throw new InvalidOperationException($"Could not {action} (0x{hr.Value:X8}).");
-        }
     }
 }

@@ -167,7 +167,7 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
             HRESULT hr = _writer->Finalize();
             if (hr.FAILED)
             {
-                error = $"{Mf.Describe(hr)}. The file may not be playable.";
+                error = $"{HResults.Describe(hr)}. The file may not be playable.";
             }
         }
         catch (Exception ex)
