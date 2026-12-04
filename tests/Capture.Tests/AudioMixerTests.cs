@@ -79,12 +79,11 @@ public sealed class AudioMixerTests : IDisposable
     public void Nothing_selected_is_silence()
     {
         _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true).Level = 1000;
-        AudioMixer mixer = StartMixing();
+        StartMixing();
 
         Assert.True(_frames.TryTake(out AudioFrame? frame, TimeSpan.FromSeconds(2)), "no audio frames");
         Assert.All(frame!.Samples, sample => Assert.Equal(0, sample));
         Assert.Empty(_endpoints.OpenIds);
-        Assert.Equal("nothing (silence)", mixer.Devices.Description);
     }
 
     [Fact]

@@ -26,6 +26,19 @@ internal static class AudioSelection
 
     public static string DefaultFor(AudioDeviceKind kind) => kind == AudioDeviceKind.Input ? DefaultInput : DefaultOutput;
 
+    /// <summary>
+    /// An entry for people: "the default recording device (Microphone (USB Audio))", or the
+    /// device's name. <paramref name="startsSentence"/> capitalizes the words added, not a name.
+    /// </summary>
+    /// <param name="device">The device the entry stands for now; null if none (no default device, or an ID Windows does not know).</param>
+    public static string Label(string entry, AudioDeviceInfo? device, bool startsSentence = false)
+    {
+        string label = KindOfDefault(entry) is { } kind
+            ? device is null ? $"the default {AudioDevices.Describe(kind)}" : $"the default {AudioDevices.Describe(kind)} ({device.Name})"
+            : device?.Name ?? $"audio device {entry}";
+        return startsSentence && device?.Name != label ? char.ToUpperInvariant(label[0]) + label[1..] : label;
+    }
+
     public static AudioDeviceKind? KindOfDefault(string id) => id switch
     {
         DefaultInput => AudioDeviceKind.Input,

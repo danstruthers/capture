@@ -119,23 +119,6 @@ internal sealed class AudioDeviceSupervisor : IDisposable
         }
     }
 
-    /// <summary>What is being recorded right now, for display.</summary>
-    public string Description
-    {
-        get
-        {
-            lock (_lock)
-            {
-                string[] names = [.. _devices.Values.Select(slot => slot.Source).Where(source => source is { Failure: null }).Select(source => source!.Name)];
-                return names.Length > 0 ? string.Join(" + ", names)
-                    : _selection.Length == 0 ? "nothing (silence)"
-                    : !_active ? "idle"
-                    : _devices.Values.Any(slot => slot.Opening) ? "nothing yet: the devices are starting"
-                    : "nothing: the selected devices cannot be recorded";
-            }
-        }
-    }
-
     /// <summary>
     /// Whether <see cref="SetSelection"/> would take this selection, as far as can be told without
     /// opening anything: throws <see cref="RefusedException"/> as it would if there are too many
@@ -168,7 +151,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
         {
             if (resolved[entry].Problem is { } problem)
             {
-                throw new RefusedException($"{Label(entry, resolved[entry].Device)} cannot be recorded: {problem}.");
+                throw new RefusedException($"{AudioSelection.Label(entry, resolved[entry].Device, startsSentence: true)} cannot be recorded: {problem}.");
             }
         }
 
@@ -383,18 +366,6 @@ internal sealed class AudioDeviceSupervisor : IDisposable
         WaitUntilSettled(TimeSpan.FromSeconds(5));
     }
 
-    /// <summary>"The default recording device (Microphone (USB Audio))", or the device's name.</summary>
-    private static string Label(string entry, AudioDeviceInfo? device)
-    {
-        if (AudioSelection.KindOfDefault(entry) is { } kind)
-        {
-            string label = $"The default {AudioDevices.Describe(kind)}";
-            return device is null ? label : $"{label} ({device.Name})";
-        }
-
-        return device?.Name ?? $"Audio device {entry}";
-    }
-
     /// <summary>Runs device work on a thread of its own: opening or closing a device can block for seconds, which must not tie up the shared thread pool.</summary>
     private static Task<T> OnOwnThread<T>(Func<T> work) =>
         Task.Factory.StartNew(work, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -590,7 +561,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
             {
                 if (resolution.Problem is { } problem)
                 {
-                    _problems.Report(entry, $"{Label(entry, resolution.Device)} cannot be recorded: {problem}. It is picked up when it is back.");
+                    _problems.Report(entry, $"{AudioSelection.Label(entry, resolution.Device, startsSentence: true)} cannot be recorded: {problem}. It is picked up when it is back.");
                 }
             }
         }

@@ -22,6 +22,17 @@ public sealed class AudioSelectionTests
     }
 
     [Fact]
+    public void An_entry_is_labelled_by_the_device_it_stands_for()
+    {
+        var lower = new AudioDeviceInfo("mic2", "iPhone microphone", AudioDeviceKind.Input);
+
+        Assert.Equal("the default recording device (Microphone)", AudioSelection.Label(AudioSelection.DefaultInput, Microphone));
+        Assert.Equal("The default playback device", AudioSelection.Label(AudioSelection.DefaultOutput, null, startsSentence: true));
+        Assert.Equal("iPhone microphone", AudioSelection.Label("mic2", lower, startsSentence: true)); // a name is left as it is
+        Assert.Equal("Audio device {gone}", AudioSelection.Label("{gone}", null, startsSentence: true));
+    }
+
+    [Fact]
     public void A_device_is_found_by_its_whole_name_first_then_by_part_of_it()
     {
         AudioDeviceInfo headset = new("h", "Headset", AudioDeviceKind.Input);

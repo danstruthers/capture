@@ -60,7 +60,6 @@ internal static class SessionState
             Enabled: true,
             Source: AudioSelection.AsSource([.. selection])?.ToString().ToLowerInvariant() ?? "devices",
             Selected: selection,
-            Description: devices.Description,
             SampleRate: StreamFormat.SampleRate,
             Devices: AudioDeviceList.Build(devices.GetEntries(), connected));
     }

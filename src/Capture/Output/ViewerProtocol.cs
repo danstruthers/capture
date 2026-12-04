@@ -27,7 +27,8 @@ internal enum VideoMode
 /// The messages between the capture client and its viewers: their JSON, the binary framing of
 /// media on the WebSocket, and the checks on what viewers send. This file is the one definition
 /// on this side; the README's "WebSocket protocol" section describes it for people, and
-/// src/Capture/wwwroot/viewer.js is the other side.
+/// src/Capture/wwwroot/protocol.js is the other side: the messages the page builds, and the values
+/// of the state it compares against (keep them in step with the enums here).
 /// <para>
 /// From the capture client: "state" (<see cref="StateMessage"/>, on connect, on every change and
 /// once a second), "error" (<see cref="ErrorMessage"/>), "offer" (<see cref="OfferMessage"/>),
@@ -195,10 +196,9 @@ internal sealed record SourceInfo(
 
 /// <param name="Source">"microphone", "desktop", "both" or "none" when the selection is just Windows' default devices; otherwise "devices".</param>
 /// <param name="Selected">The entries being recorded: device ids, "default-input", "default-output".</param>
-/// <param name="Description">What is being recorded right now, for display.</param>
-internal sealed record AudioInfo(bool Enabled, string Source, IReadOnlyList<string> Selected, string? Description, int SampleRate, IReadOnlyList<AudioDeviceEntry> Devices)
+internal sealed record AudioInfo(bool Enabled, string Source, IReadOnlyList<string> Selected, int SampleRate, IReadOnlyList<AudioDeviceEntry> Devices)
 {
-    public static AudioInfo Off { get; } = new(false, "none", [], null, StreamFormat.SampleRate, []);
+    public static AudioInfo Off { get; } = new(false, "none", [], StreamFormat.SampleRate, []);
 }
 
 /// <summary>The camera: which one is captured, if any, and which ones there are.</summary>

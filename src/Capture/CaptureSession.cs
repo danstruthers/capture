@@ -485,9 +485,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         IReadOnlyList<AudioEntryStatus> inputs = devices.GetEntries();
         return inputs.Count == 0
             ? "nothing (silence)"
-            : string.Join(" + ", inputs.Select(input => AudioSelection.KindOfDefault(input.Id) is { } kind
-                ? $"the default {AudioDevices.Describe(kind)} ({input.Device?.Name ?? "there is none"})"
-                : input.Device?.Name ?? input.Id));
+            : string.Join(" + ", inputs.Select(input => AudioSelection.Label(input.Id, input.Device)));
     }
 
     /// <summary>

@@ -131,7 +131,7 @@ public sealed class ViewerProtocolTests
             Streaming: new StreamingInfo(StreamingState.Streaming, 1, 2),
             Video: new VideoInfo(VideoMode.H264, 30, 60),
             Sources: [new SourceInfo("screen1", 1, SourceKind.Screen, "Screen 1", [1], true, 0, 0, 2560, 1440, 2560, 1440, 30, 7741, true, 1, "GDI", "Microsoft H264 Encoder MFT", false, "the PC is locked or showing a secure prompt", "DELL U2720Q")],
-            Audio: new AudioInfo(true, "microphone", ["default-input"], "Microphone", 8000,
+            Audio: new AudioInfo(true, "microphone", ["default-input"], 8000,
                 [new AudioDeviceEntry("default-input", AudioDeviceKind.Input, "Default recording device", "Microphone", false, true, true, AudioDeviceStatus.Capturing, null, "48000 Hz, 1 ch")]),
             Camera: new CameraState(@"\\?\usb#cam", 30, "NV12 1920x1080 at 30 fps", null, [new CameraEntry(@"\\?\usb#cam", "USB Live Camera", true)]));
 
@@ -152,7 +152,7 @@ public sealed class ViewerProtocolTests
             json.GetProperty("sources")[0].EnumerateObject().Select(p => p.Name).Order());
 
         JsonElement audio = json.GetProperty("audio");
-        Assert.Equal(["description", "devices", "enabled", "sampleRate", "selected", "source"], audio.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(["devices", "enabled", "sampleRate", "selected", "source"], audio.EnumerateObject().Select(p => p.Name).Order());
         JsonElement device = audio.GetProperty("devices")[0];
         Assert.Equal(["default", "device", "format", "id", "kind", "name", "present", "problem", "selected", "status"], device.EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal("input", device.GetProperty("kind").GetString());
