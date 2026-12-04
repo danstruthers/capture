@@ -10,11 +10,14 @@ internal sealed class FakeScreen(CaptureArea area) : FakeFrameSource(area.Id, ar
 }
 
 /// <summary>A camera for <see cref="CaptureSession"/> tests, with one mode.</summary>
-internal sealed class FakeCamera(CameraDevice device) : FakeFrameSource("camera", TestFrames.Width, TestFrames.Height), ICameraSource
+internal sealed class FakeCamera(CameraDevice device, (int Width, int Height) maxVideoSize) : FakeFrameSource("camera", TestFrames.Width, TestFrames.Height), ICameraSource
 {
     public static readonly CameraMode OnlyMode = new(Guid.Empty, TestFrames.Width, TestFrames.Height, 30);
 
     public CameraDevice Device { get; } = device;
+
+    /// <summary>The largest video the session said it would encode it as.</summary>
+    public (int Width, int Height) MaxVideoSize { get; } = maxVideoSize;
 
     public IReadOnlyList<CameraMode> Modes { get; } = [OnlyMode];
 
@@ -37,7 +40,7 @@ internal sealed class FakeSessionHost
         Host = new SessionHost(
             SelectDisplays,
             (area, _, _) => Keep(new FakeScreen(area)),
-            (device, _, _, _) => Keep(new FakeCamera(device)),
+            (device, _, maxSize, _) => Keep(new FakeCamera(device, maxSize ?? (int.MaxValue, int.MaxValue))),
             () => Cameras,
             new FakeAudioEndpoints(),
             (config, _) => H264Encoders.CreateSoftware(config));

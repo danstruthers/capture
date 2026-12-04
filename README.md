@@ -47,8 +47,9 @@ less room than that. `--no-record` starts it just for watching.
 Useful variations:
 
 ```powershell
-capture --list-devices                    # screens, cameras, audio devices, H.264 encoders
+capture --list-devices                    # screens (with their monitors), cameras (with their modes), audio devices, H.264 encoders
 capture --camera 1 --camera-fps 15        # the first camera as well, at 15 fps
+capture --camera 1 --camera-max-height 720   # ... at most 720 tall (1080 unless set)
 capture --layout desktop                  # all screens as one stream
 capture --screens 1                       # only screen 1
 capture --no-record --no-stream           # start idle; begin from the viewer
@@ -274,7 +275,8 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
 - **The camera** runs at its own pace on a thread of its own, and its stream reads the newest
   picture at the camera's frame rate. Of the modes the camera offers, among those at least as fast
   as that rate (if none is, the fastest, whose pictures are repeated to make up the rate), it runs
-  in the one giving the largest video within `--max-width`/`--max-height`, and of those the
+  in the one giving the largest video within `--camera-max-height` (1080 unless set; the screens'
+  `--max-width` and `--max-height` do not apply to it), and of those the
   smallest picture (and uncompressed NV12 or YUY2 rather than MJPG when both are offered), so a
   camera is not decoded at 4K only for its video to be scaled down to 720p. The camera is only
   open while its stream is recorded or watched, so its light is off and other programs can use it
@@ -374,7 +376,7 @@ The parts of the state:
 | `recording` | `state` (`stopped`, `recording`, `paused`), `files` (the file names being written), `folder` (where they are saved, on the capture PC), `seconds` (recorded, pauses left out), `bytes`, `problem` (why the last recording stopped by itself: a write error or too little space; null once a new one starts) |
 | `streaming` | `state` (`stopped`, `streaming`, `paused`), `viewers` (clients being sent media), `clients` (clients connected) |
 | `video` | `mode` (`h264` or `jpeg`), `frameRate` (the screens'), `jpegQuality`, `bitrateKbps` (the bit rate set for every stream; null when each works its own out, which its source's `bitrateKbps` says) |
-| each of `sources` | `id` (`screen1`, `screen2`, …, `desktop` or `camera`), `number` (the screen number, 0 for the desktop, 100 for the camera), `kind` (`screen`, `desktop` or `camera`), `name`, `screens`, `primary`, position and size on the desktop (`left`, `top`, `width`, `height`; for the camera 0, 0 and its picture size), the encoded size (`videoWidth`, `videoHeight`), `frameRate`, `bitrateKbps`, `capturing` (whether anything uses it), `viewers` (clients receiving it), `capture` (the capture method, for the camera its mode: `camera, NV12 1920x1080 at 30 fps`), `encoder`, `hardware`, and `problem` (why its pictures are missing, frozen or wrong: the PC is locked, a screen in HDR mode whose picture cannot be converted, a camera that stopped; null when they are fine) |
+| each of `sources` | `id` (`screen1`, `screen2`, …, `desktop` or `camera`), `number` (the screen number, 0 for the desktop, 100 for the camera), `kind` (`screen`, `desktop` or `camera`), `name`, `monitor` (for a screen, the name of the monitor showing it, when Windows has one), `screens`, `primary`, position and size on the desktop (`left`, `top`, `width`, `height`; for the camera 0, 0 and its picture size), the encoded size (`videoWidth`, `videoHeight`), `frameRate`, `bitrateKbps`, `capturing` (whether anything uses it), `viewers` (clients receiving it), `capture` (the capture method, for the camera its mode: `camera, NV12 1920x1080 at 30 fps`), `encoder`, `hardware`, and `problem` (why its pictures are missing, frozen or wrong: the PC is locked, a screen in HDR mode whose picture cannot be converted, a camera that stopped; null when they are fine) |
 | `camera` | `selected` (the id of the camera being captured, or null), `frameRate`, `mode` (how it runs, for display), `problem` (why it is not delivering pictures, or why the last one asked for could not be used), `devices` (each camera's `id`, `name` and whether it is `selected`) |
 | `audio` | `enabled`, `selected` (the ids being recorded), `source` (`microphone`, `desktop`, `both` or `none` when the selection is just default devices, otherwise `devices`), `description`, `sampleRate`, `devices` |
 

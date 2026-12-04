@@ -60,7 +60,7 @@ internal sealed class Options
                 (o, name, value) => o.BitrateKbps = ParseInt(name, value, 100, 100_000)),
             Value("--jpeg-quality", "<n>", "JPEG quality, 1-100 (default: 60)",
                 (o, name, value) => o.JpegQuality = ParseInt(name, value, 1, 100)),
-            Value("--max-width", "<px>", "Scale each stream down to at most this width",
+            Value("--max-width", "<px>", "Scale each screen's stream down to at most this width",
                 (o, name, value) => o.MaxWidth = ParseInt(name, value, 64, 8192)),
             Value("--max-height", "<px>", "... and at most this height (the shape is kept)",
                 (o, name, value) => o.MaxHeight = ParseInt(name, value, 64, 8192)),
@@ -80,6 +80,8 @@ internal sealed class Options
                 (o, name, value) => o.CameraSelector = ParseCamera(name, value)),
             Value("--camera-fps", "<n>", $"The camera's frames per second, {VideoSettings.MinFps}-{VideoSettings.MaxFps}, separate from the screens' (default: 30). Viewers can change it.",
                 (o, name, value) => o.CameraFps = ParseInt(name, value, VideoSettings.MinFps, VideoSettings.MaxFps)),
+            Value("--camera-max-height", "<px>", "The camera's video is at most this tall, its shape kept (default: 1080). The screens' --max-width and --max-height do not apply to it.",
+                (o, name, value) => o.CameraMaxHeight = ParseInt(name, value, 64, VideoPipeline.MaxEncodeHeight)),
         ]),
         ("Audio",
         [
@@ -182,6 +184,8 @@ internal sealed class Options
     public string? CameraSelector { get; private set; }
 
     public int CameraFps { get; private set; } = 30;
+
+    public int CameraMaxHeight { get; private set; } = 1080;
 
     public AudioSourceKind AudioSource { get; private set; } = AudioSourceKind.Microphone;
 

@@ -130,7 +130,7 @@ public sealed class ViewerProtocolTests
             Recording: new RecordingInfo(RecordingState.Paused, ["a.mp4"], @"C:\Users\me\Videos\Capture", 1.5, 2048, null),
             Streaming: new StreamingInfo(StreamingState.Streaming, 1, 2),
             Video: new VideoInfo(VideoMode.H264, 30, 60),
-            Sources: [new SourceInfo("screen1", 1, SourceKind.Screen, "Screen 1", [1], true, 0, 0, 2560, 1440, 2560, 1440, 30, 7741, true, 1, "GDI", "Microsoft H264 Encoder MFT", false, "the PC is locked or showing a secure prompt")],
+            Sources: [new SourceInfo("screen1", 1, SourceKind.Screen, "Screen 1", [1], true, 0, 0, 2560, 1440, 2560, 1440, 30, 7741, true, 1, "GDI", "Microsoft H264 Encoder MFT", false, "the PC is locked or showing a secure prompt", "DELL U2720Q")],
             Audio: new AudioInfo(true, "microphone", ["default-input"], "Microphone", 8000,
                 [new AudioDeviceEntry("default-input", AudioDeviceKind.Input, "Default recording device", "Microphone", false, true, true, AudioDeviceStatus.Capturing, null, "48000 Hz, 1 ch")]),
             Camera: new CameraState(@"\\?\usb#cam", 30, "NV12 1920x1080 at 30 fps", null, [new CameraEntry(@"\\?\usb#cam", "USB Live Camera", true)]));
@@ -148,7 +148,7 @@ public sealed class ViewerProtocolTests
         Assert.Equal("h264", json.GetProperty("video").GetProperty("mode").GetString());
         Assert.Equal(["bitrateKbps", "frameRate", "jpegQuality", "mode"], json.GetProperty("video").EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal(
-            ["bitrateKbps", "capture", "capturing", "encoder", "frameRate", "hardware", "height", "id", "kind", "left", "name", "number", "primary", "problem", "screens", "top", "videoHeight", "videoWidth", "viewers", "width"],
+            ["bitrateKbps", "capture", "capturing", "encoder", "frameRate", "hardware", "height", "id", "kind", "left", "monitor", "name", "number", "primary", "problem", "screens", "top", "videoHeight", "videoWidth", "viewers", "width"],
             json.GetProperty("sources")[0].EnumerateObject().Select(p => p.Name).Order());
 
         JsonElement audio = json.GetProperty("audio");

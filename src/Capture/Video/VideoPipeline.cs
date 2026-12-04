@@ -67,8 +67,8 @@ internal readonly record struct VideoStats(
 internal sealed unsafe class VideoPipeline : IDisposable
 {
     // Limits of the Microsoft software H.264 encoder, the encoder that must always be able to take over.
-    private const int MaxEncodeWidth = 4096;
-    private const int MaxEncodeHeight = 2304;
+    internal const int MaxEncodeWidth = 4096;
+    internal const int MaxEncodeHeight = 2304;
 
     private static readonly TimeSpan IdleCheckInterval = TimeSpan.FromMilliseconds(250);
 

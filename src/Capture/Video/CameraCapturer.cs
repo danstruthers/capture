@@ -86,6 +86,13 @@ internal sealed unsafe class CameraCapturer : ICameraSource
         _thread.Start();
     }
 
+    /// <summary>The modes <paramref name="device"/> offers, read by opening it briefly (for --list-devices).</summary>
+    public static IReadOnlyList<CameraMode> ReadModes(CameraDevice device)
+    {
+        using CameraReader reader = CameraReader.Open(device);
+        return reader.ListModes();
+    }
+
     public CameraDevice Device { get; }
 
     /// <summary>Every mode the camera offers.</summary>

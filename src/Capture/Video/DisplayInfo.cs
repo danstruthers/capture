@@ -15,6 +15,9 @@ internal sealed unsafe record DisplayInfo(int Index, string DeviceName, int Left
 
     public int Bottom => Top + Height;
 
+    /// <summary>The name of the monitor showing it ("DELL U2720Q"), when Windows has one.</summary>
+    public string? Monitor { get; init; }
+
     public static IReadOnlyList<DisplayInfo> Enumerate()
     {
         var displays = new List<DisplayInfo>();
@@ -28,7 +31,9 @@ internal sealed unsafe record DisplayInfo(int Index, string DeviceName, int Left
             list.Free();
         }
 
-        return displays;
+        // Named afterwards: EnumDisplayMonitors does not say which monitor shows a screen.
+        IReadOnlyDictionary<string, string> monitors = DisplayConfig.GetMonitorNames();
+        return [.. displays.Select(display => monitors.TryGetValue(display.DeviceName, out string? monitor) ? display with { Monitor = monitor } : display)];
     }
 
     /// <summary>EnumDisplayMonitors calls this for each screen, with the list to add it to.</summary>

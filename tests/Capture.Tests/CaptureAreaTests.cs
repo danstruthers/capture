@@ -26,6 +26,30 @@ public class CaptureAreaTests
     }
 
     [Fact]
+    public void A_screen_carries_its_monitors_name_and_the_desktop_none()
+    {
+        DisplayInfo named = Primary with { Monitor = "DELL U2720Q" };
+
+        CaptureArea screen = CaptureArea.ForScreen(named);
+        Assert.Equal("DELL U2720Q", screen.Monitor);
+        Assert.Equal("Screen 1, DELL U2720Q (2560x1440 at 0,0)", screen.ToString());
+        Assert.Null(CaptureArea.ForScreen(Left).Monitor);
+        Assert.Equal("Screen 2 (1920x1080 at -1920,0)", CaptureArea.ForScreen(Left).ToString());
+        Assert.Null(CaptureArea.ForDesktop([named]).Monitor);
+    }
+
+    [FactNeeding(Needs.Screen)]
+    public void Monitor_names_are_found_only_for_screens_there_are()
+    {
+        IReadOnlyList<DisplayInfo> screens = DisplayInfo.Enumerate();
+        Assert.All(Capture.Interop.DisplayConfig.GetMonitorNames(), pair =>
+        {
+            Assert.Contains(screens, screen => screen.DeviceName.Equals(pair.Key, StringComparison.OrdinalIgnoreCase) && screen.Monitor == pair.Value);
+            Assert.False(string.IsNullOrWhiteSpace(pair.Value));
+        });
+    }
+
+    [Fact]
     public void Desktop_layout_makes_one_area_covering_every_screen()
     {
         CaptureArea desktop = Assert.Single(CaptureArea.ForLayout(ScreenLayout.Desktop, [Primary, Left]));

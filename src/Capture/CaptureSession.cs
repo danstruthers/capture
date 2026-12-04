@@ -637,8 +637,10 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// </summary>
     private VideoPipeline CreateCameraPipeline(CameraDevice device, int fps, IReadOnlyList<CameraMode>? modes = null)
     {
-        ICameraSource capturer = _host.OpenCamera(device, fps, VideoPipeline.MaxOutputSize(_videoSettings), modes);
-        var pipeline = new VideoPipeline(capturer, _videoSettings with { Fps = fps }, _clock, _host.CreateEncoder);
+        // The camera has its own limit (--camera-max-height), not the screens'.
+        VideoSettings settings = _videoSettings with { Fps = fps, MaxWidth = null, MaxHeight = _options.CameraMaxHeight };
+        ICameraSource capturer = _host.OpenCamera(device, fps, VideoPipeline.MaxOutputSize(settings), modes);
+        var pipeline = new VideoPipeline(capturer, settings, _clock, _host.CreateEncoder);
         Log.Info("Video: the camera");
         LogPipeline(pipeline);
         if (capturer.Mode.Fps + 0.1 < fps)
@@ -715,7 +717,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             pipeline.CaptureMethod,
             pipeline.EncoderName,
             pipeline.EncoderIsHardware,
-            pipeline.Problem);
+            pipeline.Problem,
+            area?.Monitor);
     }
 
     private void SetAudioSelection(IReadOnlyList<string> entries)

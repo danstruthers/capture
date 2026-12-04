@@ -151,6 +151,20 @@ public sealed class CaptureSessionTests : IDisposable
     }
 
     [FactNeeding(Needs.MediaFoundation)]
+    public void The_camera_has_its_own_size_limit_and_the_screens_limit_does_not_apply_to_it()
+    {
+        var machine = new FakeSessionHost(1, "Test Camera");
+        using CaptureSession session = Session(machine, "--camera", "Test Camera", "--max-height", "120", "--camera-max-height", "240");
+        session.Start();
+
+        SourceInfo screen = session.GetState().Sources.Single(source => source.Kind == SourceKind.Screen);
+        SourceInfo camera = session.GetState().Sources.Single(source => source.Kind == SourceKind.Camera);
+        Assert.Equal((212, 120), (screen.VideoWidth, screen.VideoHeight));
+        Assert.Equal((426, 240), (camera.VideoWidth, camera.VideoHeight));
+        Assert.Equal(240, Assert.Single(machine.CamerasOpened).MaxVideoSize.Height); // and its mode is chosen for that size
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
     public void A_screen_that_stands_still_is_recorded_at_the_full_frame_rate_all_the_same()
     {
         var machine = new FakeSessionHost(screens: 1);

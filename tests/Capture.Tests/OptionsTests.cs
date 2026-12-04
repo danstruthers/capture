@@ -133,6 +133,11 @@ public sealed class OptionsTests : IDisposable
         // In the file, false means no camera, as it does in a viewer's request.
         Assert.Null(Options.Load(["--config", Config("""{ "camera": false }""")]).CameraSelector);
         Assert.Throws<ArgumentException>(() => Load("--camera-fps", "61"));
+
+        // Its own size limit, 1080 tall unless set: the screens' does not apply to it.
+        Assert.Equal(1080, Load("--max-height", "720").CameraMaxHeight);
+        Assert.Equal(720, Options.Load(["--config", Config("""{ "cameraMaxHeight": 720 }""")]).CameraMaxHeight);
+        Assert.Throws<ArgumentException>(() => Load("--camera-max-height", "5000"));
     }
 
     [Fact]

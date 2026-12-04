@@ -165,6 +165,7 @@ internal enum SourceKind
 /// <param name="Capture">How it is read: "DXGI desktop duplication", "GDI", or "camera, NV12 1920x1080 at 30 fps".</param>
 /// <param name="Hardware">Whether the encoder is a hardware one.</param>
 /// <param name="Problem">Why its pictures are missing, frozen or wrong ("the PC is locked or showing a secure prompt"); null when they are fine.</param>
+/// <param name="Monitor">For a screen, the name of the monitor showing it ("DELL U2720Q"), when Windows has one.</param>
 internal sealed record SourceInfo(
     string Id,
     int Number,
@@ -185,7 +186,8 @@ internal sealed record SourceInfo(
     string Capture,
     string Encoder,
     bool Hardware,
-    string? Problem);
+    string? Problem,
+    string? Monitor = null);
 
 /// <param name="Source">"microphone", "desktop", "both" or "none" when the selection is just Windows' default devices; otherwise "devices".</param>
 /// <param name="Selected">The entries being recorded: device ids, "default-input", "default-output".</param>

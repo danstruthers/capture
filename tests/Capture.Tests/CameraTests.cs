@@ -94,6 +94,27 @@ public sealed class CameraTests
         Assert.Equal("NV12 1920x1080 at 29.97 fps", new CameraMode(MFVideoFormat.MFVideoFormat_NV12, 1920, 1080, 29.97).ToString());
     }
 
+    [Fact]
+    public void The_modes_are_listed_by_size_with_each_formats_fastest_rate()
+    {
+        Assert.Equal(
+            [
+                "2048x1536: NV12 20 fps, MJPG 20 fps", // at the same rate, the preferred format first
+                "1920x1080: NV12 30 fps, MJPG 30 fps, YUY2 5 fps",
+                "1280x720: NV12 30 fps",
+                "640x480: MJPG 60 fps, YUY2 30 fps",
+            ],
+            CameraDevices.DescribeModes([.. Modes, new(MFVideoFormat.MFVideoFormat_MJPG, 640, 480, 15)]));
+        Assert.Empty(CameraDevices.DescribeModes([]));
+    }
+
+    [FactNeeding(Needs.Camera | Needs.MediaFoundation)]
+    public void The_modes_read_for_the_device_list_are_those_a_capturer_finds()
+    {
+        using var camera = new CameraCapturer(Machine.Cameras[0], 30);
+        Assert.Equal(camera.Modes, CameraCapturer.ReadModes(Machine.Cameras[0]));
+    }
+
     [FactNeeding(Needs.Camera | Needs.MediaFoundation)]
     public void The_camera_delivers_pictures_only_while_they_are_wanted()
     {

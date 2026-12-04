@@ -334,7 +334,8 @@ class Tile {
 
   update(source) {
     this.source = source;
-    this.name.textContent = source.primary ? `${source.name} (primary)` : source.name;
+    const name = source.monitor ? `${source.name} – ${source.monitor}` : source.name;
+    this.name.textContent = source.primary ? `${name} (primary)` : name;
     this.view.style.setProperty('--aspect', `${source.videoWidth} / ${source.videoHeight}`);
     this.setProblem(source.problem ? sentence(source.problem) : '');
   }
@@ -522,7 +523,7 @@ function renderScreenList() {
 
   const sources = session?.state?.sources ?? [];
   // Everything the list shows, so that it is rebuilt exactly when it would look different.
-  const key = JSON.stringify([session !== null, sources.map((s) => [s.id, s.name, s.width, s.height, s.primary, s.screens, s.problem]), [...deselected], [...popouts.keys()]]);
+  const key = JSON.stringify([session !== null, sources.map((s) => [s.id, s.name, s.monitor, s.width, s.height, s.primary, s.screens, s.problem]), [...deselected], [...popouts.keys()]]);
   if (key === screenListKey) {
     return;
   }
@@ -570,6 +571,9 @@ function renderScreenList() {
     const detail = document.createElement('span');
     detail.className = 'screen-detail';
     const parts = [`${source.width} × ${source.height}`];
+    if (source.monitor) {
+      parts.push(source.monitor);
+    }
     if (source.kind === 'camera') {
       parts.push('camera');
     }

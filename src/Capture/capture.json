@@ -20,6 +20,10 @@
   // The camera's frames per second (1-60), separate from the screens'.
   // "cameraFps": 30,
 
+  // The camera's video is at most this tall, its shape kept. The screens' "maxWidth" and
+  // "maxHeight" do not apply to it.
+  // "cameraMaxHeight": 1080,
+
   // How viewers get video: "h264" (WebRTC) or "jpeg" (pictures over the WebSocket).
   // "videoMode": "h264",
 

@@ -57,6 +57,9 @@ internal sealed class CaptureArea
 
     public bool IsPrimary => Displays.Count == 1 && Displays[0].IsPrimary;
 
+    /// <summary>The name of the monitor showing a single screen, when Windows has one; null for the desktop.</summary>
+    public string? Monitor => Displays.Count == 1 && Id != DesktopId ? Displays[0].Monitor : null;
+
     public static CaptureArea ForScreen(DisplayInfo display) =>
         new($"screen{display.Number}", display.Number, $"Screen {display.Number}", [display]);
 
@@ -67,5 +70,5 @@ internal sealed class CaptureArea
     public static IReadOnlyList<CaptureArea> ForLayout(ScreenLayout layout, IReadOnlyList<DisplayInfo> displays) =>
         layout == ScreenLayout.Desktop ? [ForDesktop(displays)] : displays.Select(ForScreen).ToList();
 
-    public override string ToString() => $"{Name} ({Width}x{Height} at {Left},{Top})";
+    public override string ToString() => $"{Name}{(Monitor is { } monitor ? $", {monitor}" : string.Empty)} ({Width}x{Height} at {Left},{Top})";
 }

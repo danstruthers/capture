@@ -97,7 +97,7 @@ internal static class Program
         {
             if (options.ListDevices)
             {
-                ListDevices();
+                ListDevices(options);
                 return 0;
             }
 
@@ -216,13 +216,14 @@ internal static class Program
         }
     }
 
-    private static void ListDevices()
+    private static void ListDevices(Options options)
     {
         Console.WriteLine("Screens (--screens):");
         foreach (DisplayInfo display in DisplayInfo.Enumerate())
         {
             string primary = display.IsPrimary ? "  [primary]" : string.Empty;
-            Console.WriteLine($"  {display.Number}: {display.DeviceName}  {display.Width}x{display.Height} at ({display.Left},{display.Top}){primary}");
+            string monitor = display.Monitor is { } name ? $"  {name}" : string.Empty;
+            Console.WriteLine($"  {display.Number}: {display.DeviceName}{monitor}  {display.Width}x{display.Height} at ({display.Left},{display.Top}){primary}");
         }
 
         Console.WriteLine();
@@ -236,6 +237,26 @@ internal static class Program
         foreach (CameraDevice camera in cameras)
         {
             Console.WriteLine($"  {camera.Number}: {camera.Name}");
+            IReadOnlyList<CameraMode> modes;
+            try
+            {
+                modes = CameraCapturer.ReadModes(camera);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"     (its modes cannot be read: {ex.Message})");
+                continue;
+            }
+
+            foreach (string line in CameraDevices.DescribeModes(modes))
+            {
+                Console.WriteLine($"     {line}");
+            }
+
+            if (CameraDevices.ChooseMode(modes, options.CameraFps, VideoPipeline.MaxEncodeWidth, options.CameraMaxHeight) is { } chosen)
+            {
+                Console.WriteLine($"     Used at --camera-fps {options.CameraFps} and --camera-max-height {options.CameraMaxHeight}: {chosen}");
+            }
         }
 
         Console.WriteLine();

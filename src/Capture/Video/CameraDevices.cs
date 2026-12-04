@@ -122,6 +122,21 @@ internal static unsafe partial class CameraDevices
             .First();
     }
 
+    /// <summary>
+    /// The modes, for --list-devices: one line per picture size, largest first, with each format's
+    /// fastest rate at that size, fastest first ("1920x1080: MJPG 30 fps, YUY2 5 fps").
+    /// </summary>
+    internal static IEnumerable<string> DescribeModes(IReadOnlyList<CameraMode> modes) =>
+        modes.GroupBy(mode => (mode.Width, mode.Height))
+            .OrderByDescending(size => (long)size.Key.Width * size.Key.Height)
+            .ThenByDescending(size => size.Key.Width)
+            .Select(size => $"{size.Key.Width}x{size.Key.Height}: " + string.Join(", ", size
+                .GroupBy(mode => mode.Subtype)
+                .Select(format => (Name: FourCc(format.Key), Fps: format.Max(mode => mode.Fps), Rank: FormatRank(format.Key)))
+                .OrderByDescending(format => format.Fps)
+                .ThenBy(format => format.Rank)
+                .Select(format => $"{format.Name} {format.Fps:0.##} fps")));
+
     /// <summary>The size of the video a mode gives: its picture, scaled down (keeping its shape) to fit the maximum.</summary>
     private static long VideoArea(CameraMode mode, int maxWidth, int maxHeight)
     {
