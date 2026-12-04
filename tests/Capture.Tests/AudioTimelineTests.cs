@@ -5,6 +5,8 @@ namespace Capture.Tests;
 public class AudioTimelineTests
 {
     private const long Millisecond = 10_000; // session clock ticks
+    private const int Rate = PcmFormat.SampleRate;
+    private const int Frame = PcmFormat.SamplesPerFrame; // 20 ms
 
     private static short[] Ramp(int count, short first = 1) =>
         [.. Enumerable.Range(0, count).Select(i => (short)(first + i))];
@@ -21,20 +23,20 @@ public class AudioTimelineTests
     {
         var timeline = new AudioTimeline();
 
-        timeline.Write(1000 * Millisecond, Ramp(160)); // one second in = sample 8000
+        timeline.Write(1000 * Millisecond, Ramp(Frame)); // one second in = sample Rate
 
-        Assert.Equal(Ramp(160), Read(timeline, 8000, 160));
+        Assert.Equal(Ramp(Frame), Read(timeline, Rate, Frame));
     }
 
     [Fact]
     public void Anything_never_written_reads_as_silence()
     {
         var timeline = new AudioTimeline();
-        timeline.Write(1000 * Millisecond, Ramp(160));
+        timeline.Write(1000 * Millisecond, Ramp(Frame));
 
-        Assert.All(Read(timeline, 0, 160), sample => Assert.Equal(0, sample));       // before the data
-        Assert.All(Read(timeline, 8160, 160), sample => Assert.Equal(0, sample));    // after the data
-        Assert.Equal(new short[160], Read(new AudioTimeline(), 0, 160));             // nothing written at all
+        Assert.All(Read(timeline, 0, Frame), sample => Assert.Equal(0, sample));       // before the data
+        Assert.All(Read(timeline, Rate + Frame, Frame), sample => Assert.Equal(0, sample));    // after the data
+        Assert.Equal(new short[Frame], Read(new AudioTimeline(), 0, Frame));             // nothing written at all
     }
 
     [Fact]
@@ -43,10 +45,10 @@ public class AudioTimelineTests
         var timeline = new AudioTimeline();
 
         // Second block claims to start 5 ms late; that is jitter, not a gap.
-        timeline.Write(1000 * Millisecond, Ramp(160));
-        timeline.Write(1025 * Millisecond, Ramp(160, first: 1000));
+        timeline.Write(1000 * Millisecond, Ramp(Frame));
+        timeline.Write(1025 * Millisecond, Ramp(Frame, first: 1000));
 
-        Assert.Equal([.. Ramp(160), .. Ramp(160, first: 1000)], Read(timeline, 8000, 320));
+        Assert.Equal([.. Ramp(Frame), .. Ramp(Frame, first: 1000)], Read(timeline, Rate, 2 * Frame));
     }
 
     [Fact]
@@ -54,12 +56,12 @@ public class AudioTimelineTests
     {
         var timeline = new AudioTimeline();
 
-        timeline.Write(1000 * Millisecond, Ramp(160));
-        timeline.Write(1520 * Millisecond, Ramp(160, first: 1000)); // 500 ms after the first block ended
+        timeline.Write(1000 * Millisecond, Ramp(Frame));
+        timeline.Write(1520 * Millisecond, Ramp(Frame, first: 1000)); // 500 ms after the first block ended
 
-        Assert.Equal(Ramp(160), Read(timeline, 8000, 160));
-        Assert.All(Read(timeline, 8160, 4000), sample => Assert.Equal(0, sample));
-        Assert.Equal(Ramp(160, first: 1000), Read(timeline, 12160, 160));
+        Assert.Equal(Ramp(Frame), Read(timeline, Rate, Frame));
+        Assert.All(Read(timeline, Rate + Frame, Rate / 2), sample => Assert.Equal(0, sample));
+        Assert.Equal(Ramp(Frame, first: 1000), Read(timeline, Rate * 152 / 100, Frame));
     }
 
     [Fact]
@@ -68,29 +70,29 @@ public class AudioTimelineTests
         var timeline = new AudioTimeline();
 
         // Fill four seconds (the whole ring) with a non-zero value, then skip one second ahead.
-        short[] loud = [.. Enumerable.Repeat((short)1234, 8000)];
+        short[] loud = [.. Enumerable.Repeat((short)1234, Rate)];
         for (int second = 0; second < 4; second++)
         {
             timeline.Write(second * 1000 * Millisecond, loud);
         }
 
-        timeline.Write(5000 * Millisecond, Ramp(160));
+        timeline.Write(5000 * Millisecond, Ramp(Frame));
 
-        Assert.All(Read(timeline, 4 * 8000, 8000), sample => Assert.Equal(0, sample));
-        Assert.Equal(Ramp(160), Read(timeline, 5 * 8000, 160));
+        Assert.All(Read(timeline, 4 * Rate, Rate), sample => Assert.Equal(0, sample));
+        Assert.Equal(Ramp(Frame), Read(timeline, 5 * Rate, Frame));
     }
 
     [Fact]
     public void Audio_older_than_the_buffer_is_gone()
     {
         var timeline = new AudioTimeline();
-        short[] loud = [.. Enumerable.Repeat((short)1234, 8000)];
+        short[] loud = [.. Enumerable.Repeat((short)1234, Rate)];
         for (int second = 0; second < 6; second++)
         {
             timeline.Write(second * 1000 * Millisecond, loud);
         }
 
-        Assert.All(Read(timeline, 0, 8000), sample => Assert.Equal(0, sample));          // overwritten long ago
-        Assert.All(Read(timeline, 5 * 8000, 8000), sample => Assert.Equal(1234, sample)); // still there
+        Assert.All(Read(timeline, 0, Rate), sample => Assert.Equal(0, sample));          // overwritten long ago
+        Assert.All(Read(timeline, 5 * Rate, Rate), sample => Assert.Equal(1234, sample)); // still there
     }
 }

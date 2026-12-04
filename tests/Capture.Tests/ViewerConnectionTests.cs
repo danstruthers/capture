@@ -120,7 +120,7 @@ public sealed class ViewerConnectionTests : IDisposable
 
         for (int i = 0; i < 60; i++)
         {
-            server.SendAudio(new Capture.Audio.AudioFrame { Samples = new short[160], Timestamp = i * 200_000L });
+            server.SendAudio(new Capture.Audio.AudioFrame { Samples = new short[Capture.Audio.PcmFormat.SamplesPerFrame], Timestamp = i * 200_000L });
         }
 
         socket.Release();
@@ -128,6 +128,7 @@ public sealed class ViewerConnectionTests : IDisposable
         byte[][] audio = [.. socket.Drain().OfType<byte[]>()];
         Assert.Equal(50, audio.Length);
         Assert.Equal(59 * 200_000L, BitConverter.ToInt64(audio[^1], 2)); // the newest one is kept
+        Assert.All(audio, message => Assert.Equal(ViewerProtocol.MediaHeaderLength + (Capture.Audio.StreamFormat.SamplesPerFrame * 2), message.Length)); // at 8 kHz
     }
 
     [Fact]
@@ -269,7 +270,7 @@ public sealed class ViewerConnectionTests : IDisposable
 
         // The JPEG viewer gets pictures and PCM over the WebSocket, and no WebRTC session.
         server.SendPicture("screen1", Picture(1));
-        server.SendAudio(new Capture.Audio.AudioFrame { Samples = new short[160], Timestamp = 0 });
+        server.SendAudio(new Capture.Audio.AudioFrame { Samples = new short[Capture.Audio.PcmFormat.SamplesPerFrame], Timestamp = 0 });
         List<object> sent = pictures.Drain();
         Assert.Contains(sent, message => message is byte[] { Length: > 0 } bytes && bytes[0] == ViewerProtocol.PictureMessage);
         Assert.Contains(sent, message => message is byte[] { Length: > 0 } bytes && bytes[0] == ViewerProtocol.AudioMessage);

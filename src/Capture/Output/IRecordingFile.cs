@@ -21,9 +21,10 @@ internal interface IRecordingFile
     void WriteVideo(ReadOnlySpan<byte> data, long time, long duration, bool isKeyFrame);
 
     /// <summary>
-    /// Adds 8 kHz PCM to the audio track. The track is one continuous run of samples: the first
-    /// block placed in it sets where it starts (<paramref name="time"/>), and every later one
-    /// follows straight on from the one before, whatever its own time.
+    /// Adds 48 kHz PCM (<see cref="Audio.PcmFormat"/>) to the audio track. The track is one
+    /// continuous run of samples: the first block placed in it sets where it starts
+    /// (<paramref name="time"/>), and every later one follows straight on from the one before,
+    /// whatever its own time.
     /// </summary>
     void WriteAudio(long time, ReadOnlySpan<byte> pcm);
 

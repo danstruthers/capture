@@ -236,7 +236,7 @@ internal sealed class WebRtcPeer
         {
             lock (_sendLock)
             {
-                uint timestamp = unchecked(_audioTimestampBase + (uint)(captureTime * PcmFormat.SampleRate / MediaClock.TicksPerSecond));
+                uint timestamp = unchecked(_audioTimestampBase + (uint)(captureTime * StreamFormat.SampleRate / MediaClock.TicksPerSecond));
                 _connection.SendRtpRaw(SDPMediaTypesEnum.audio, muLaw, timestamp, 0, _audioPayloadType);
             }
         }

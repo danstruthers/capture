@@ -109,7 +109,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             {
                 var supervisor = new AudioDeviceSupervisor(_clock, _host.AudioEndpoints, audioSelection);
                 _audio = new AudioMixer(_clock, supervisor);
-                Log.Info($"Audio: {DescribeAudioSelection(supervisor)} -> 16-bit PCM, {PcmFormat.SampleRate} Hz, mono");
+                Log.Info($"Audio: {DescribeAudioSelection(supervisor)} -> 16-bit PCM, {PcmFormat.SampleRate} Hz, mono ({StreamFormat.SampleRate} Hz for viewers)");
             }
             else
             {
@@ -750,7 +750,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             Source: AudioSelection.AsSource([.. selection])?.ToString().ToLowerInvariant() ?? "devices",
             Selected: selection,
             Description: devices.Description,
-            SampleRate: PcmFormat.SampleRate,
+            SampleRate: StreamFormat.SampleRate,
             Devices: AudioDeviceList.Build(devices.GetEntries(), ConnectedAudioDevices()));
     }
 

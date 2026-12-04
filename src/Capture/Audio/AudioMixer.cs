@@ -2,7 +2,7 @@
 namespace Capture.Audio;
 
 /// <summary>
-/// Produces the application's audio: a steady stream of 20 ms frames of 8 kHz mono 16-bit PCM,
+/// Produces the application's audio: a steady stream of 20 ms frames of 48 kHz mono 16-bit PCM,
 /// mixed from the open audio devices (recording devices, and playback devices by loopback), or
 /// silence when none is open.
 /// <para>

@@ -52,7 +52,7 @@ internal sealed record StreamSource(string Id, int Number, Action RequestKeyFram
 /// Media reaches viewers in one of two ways. In H.264 mode each viewer gets a WebRTC session
 /// (<see cref="WebRtcPeer"/>) with a track per stream; only the streams it selected are sent. In
 /// JPEG mode nothing but the WebSocket is used: binary messages hold either a JPEG picture of one
-/// stream or a block of 8 kHz PCM.
+/// stream or a block of 8 kHz PCM (<see cref="StreamFormat"/>).
 /// </para>
 /// <para>
 /// <see cref="Changed"/> is raised, on whichever thread made the change, when the streaming state,
@@ -71,6 +71,7 @@ internal sealed class StreamServer : IDisposable
 
     private readonly ConcurrentDictionary<ViewerConnection, byte> _connections = new();
     private readonly object _stateLock = new();
+    private readonly StreamDownsampler _downsampler = new(); // on the mixer's thread only (SendAudio)
     private HttpServer? _server;
     private StreamingState _state;
     private VideoMode _mode;
@@ -272,19 +273,21 @@ internal sealed class StreamServer : IDisposable
             return;
         }
 
-        // PCM over the WebSocket for viewers in JPEG mode, G.711 over WebRTC for the others; each made once, if anyone wants it.
+        // Viewers get the mix at 8 kHz: PCM over the WebSocket for those in JPEG mode, G.711 over
+        // WebRTC for the others; each made once, if anyone wants it.
+        short[] samples = _downsampler.Process(frame);
         byte[]? pcm = null;
         byte[]? muLaw = null;
         foreach (ViewerConnection connection in _connections.Keys)
         {
             if (connection.Mode == VideoMode.Jpeg)
             {
-                pcm ??= ViewerProtocol.MediaMessage(ViewerProtocol.AudioMessage, 0, frame.Timestamp, MemoryMarshal.AsBytes(frame.Samples.AsSpan()));
+                pcm ??= ViewerProtocol.MediaMessage(ViewerProtocol.AudioMessage, 0, frame.Timestamp, MemoryMarshal.AsBytes(samples.AsSpan()));
                 connection.QueueAudio(pcm);
             }
             else
             {
-                muLaw ??= MuLaw(frame.Samples);
+                muLaw ??= MuLaw(samples);
                 connection.SendAudio(muLaw, frame.Timestamp);
             }
         }

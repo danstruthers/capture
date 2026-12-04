@@ -1,9 +1,13 @@
 namespace Capture.Audio;
 
-/// <summary>The audio format every part of the application works in: 16-bit linear PCM, 8 kHz, mono.</summary>
+/// <summary>
+/// The audio format the capture works in: 16-bit linear PCM, 48 kHz, mono. Each device is
+/// converted to it, the mix is made in it, and the recordings have it, as AAC. Viewers get it cut
+/// down to <see cref="StreamFormat"/>.
+/// </summary>
 internal static class PcmFormat
 {
-    public const int SampleRate = 8000;
+    public const int SampleRate = 48000;
     public const int Channels = 1;
 
     /// <summary>Samples in one 20 ms frame.</summary>
@@ -18,6 +22,22 @@ internal static class PcmFormat
     /// <param name="sampleType">"float", "PCM", or what else the device delivers.</param>
     public static string Describe(int sampleRate, int channels, int bitsPerSample, string sampleType) =>
         $"{sampleRate} Hz, {channels} ch, {bitsPerSample}-bit {sampleType}";
+}
+
+/// <summary>
+/// The audio viewers get: 16-bit PCM at 8 kHz, mono, in the same 20 ms frames. G.711 over WebRTC
+/// takes only 8 kHz, and PCM over the WebSocket is kept as small. Made from the mix by
+/// <see cref="StreamDownsampler"/>.
+/// </summary>
+internal static class StreamFormat
+{
+    public const int SampleRate = 8000;
+
+    /// <summary>Samples in one 20 ms frame.</summary>
+    public const int SamplesPerFrame = SampleRate / 50;
+
+    /// <summary>How many samples of the mix make one of the stream.</summary>
+    public const int Factor = PcmFormat.SampleRate / SampleRate;
 }
 
 /// <summary>20 ms of audio in <see cref="PcmFormat"/>.</summary>

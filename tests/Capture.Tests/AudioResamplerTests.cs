@@ -11,9 +11,9 @@ namespace Capture.Tests;
 public unsafe class AudioResamplerTests
 {
     [FactNeeding(Needs.MediaFoundation)]
-    public void Converts_48_kHz_stereo_float_to_8_kHz_mono_16_bit()
+    public void Converts_44_1_kHz_stereo_float_to_the_mix_format()
     {
-        const int inputRate = 48000;
+        const int inputRate = 44100;
         const double amplitude = 0.5;
 
         IMFMediaType* inputType = Mf.CreateMediaType();
@@ -47,11 +47,11 @@ public unsafe class AudioResamplerTests
         Com.Release(inputType);
         Com.Release(outputType);
 
-        // Two seconds at 8 kHz, less whatever the filter is still holding.
-        Assert.InRange(output.Count, 15800, 16000);
+        // Two seconds at 48 kHz, less whatever the filter is still holding.
+        Assert.InRange(output.Count, (2 * PcmFormat.SampleRate) - 200, 2 * PcmFormat.SampleRate);
 
         // The tone comes through at the same level: RMS of a 0.5 sine on a 16-bit scale is about 11585.
-        double rms = Math.Sqrt(output.Skip(800).Average(sample => (double)sample * sample));
+        double rms = Math.Sqrt(output.Skip(PcmFormat.SampleRate / 10).Average(sample => (double)sample * sample));
         Assert.InRange(rms, 10500, 12500);
     }
 }

@@ -11,8 +11,8 @@ namespace Capture.Output;
 /// One MP4 file being written with a Media Foundation sink writer: H.264 video passed straight
 /// through (no second encode), and optionally the audio, laid out as <see cref="ContainerFormat"/> says.
 /// <para>
-/// The MPEG-4 sink cannot store linear PCM, so the 8 kHz PCM is encoded to AAC-LC; the Microsoft
-/// AAC encoder only runs at 44.1/48 kHz, so the audio is upsampled to 48 kHz first.
+/// The MPEG-4 sink cannot store linear PCM, so the 48 kHz PCM of the mix is encoded to AAC-LC
+/// (the Microsoft AAC encoder takes 44.1 or 48 kHz, so it needs no converting first).
 /// </para>
 /// <para>
 /// Times are on the file's own timeline, which starts at zero. Not thread-safe: the recorder
@@ -21,7 +21,8 @@ namespace Capture.Output;
 /// </summary>
 internal sealed unsafe class Mp4FileWriter : IRecordingFile
 {
-    private const int AacSampleRate = 48000;
+    // The mix is already at the rate AAC is encoded at, so the samples go to the encoder as they are.
+    private const int AacSampleRate = PcmFormat.SampleRate;
     internal const int AacBytesPerSecond = 12000; // 96 kbit/s, the lowest rate the Microsoft AAC encoder offers
     private const int AacProfileLevel = 0x29;    // AAC-LC
 
@@ -29,21 +30,16 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
     private readonly IMFSinkWriter* _writer;
     private readonly uint _videoStream;
     private readonly uint _audioStream;
-    private readonly AudioResampler? _upsampler;
-    private readonly PcmHandler _writeAudioBlock;
     private long? _audioOrigin;
-    private long _audioSamplesGiven;   // at 8 kHz: what the recorder handed in
-    private long _audioSamplesWritten; // at 48 kHz: what came out of the upsampler, which holds a little back
+    private long _audioSamples;
 
-    private Mp4FileWriter(string path, IMFByteStream* file, IMFSinkWriter* writer, uint videoStream, uint audioStream, AudioResampler? upsampler)
+    private Mp4FileWriter(string path, IMFByteStream* file, IMFSinkWriter* writer, uint videoStream, uint audioStream)
     {
         Path = path;
         _file = file;
         _writer = writer;
         _videoStream = videoStream;
         _audioStream = audioStream;
-        _upsampler = upsampler;
-        _writeAudioBlock = WriteAudioBlock;
     }
 
     public string Path { get; }
@@ -52,10 +48,8 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
     public long Duration { get; private set; }
 
     /// <inheritdoc/>
-    public long AudioEnd => (_audioOrigin ?? 0) + _audioSamplesGiven * MediaClock.TicksPerSecond / PcmFormat.SampleRate;
+    public long AudioEnd => (_audioOrigin ?? 0) + _audioSamples * MediaClock.TicksPerSecond / AacSampleRate;
 
-    /// <summary>Where the audio written to the file so far ends: the time of the next block out of the upsampler.</summary>
-    private long WrittenAudioEnd => (_audioOrigin ?? 0) + _audioSamplesWritten * MediaClock.TicksPerSecond / AacSampleRate;
 
     /// <summary>Creates the file; see <see cref="RecordingFileFactory"/>.</summary>
     public static Mp4FileWriter Create(string path, H264EncoderConfig video, byte[] sequenceHeader, bool withAudio, ContainerFormat format)
@@ -64,7 +58,6 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
 
         IMFByteStream* file = null;
         IMFSinkWriter* writer = null;
-        AudioResampler? upsampler = null;
         IMFAttributes* attributes = Mf.CreateAttributes(2);
         try
         {
@@ -90,13 +83,12 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
             }
 
             uint videoStream = AddVideoStream(writer, video, sequenceHeader);
-            uint audioStream = withAudio ? AddAudioStream(writer, out upsampler) : uint.MaxValue;
+            uint audioStream = withAudio ? AddAudioStream(writer) : uint.MaxValue;
             Mf.Check(writer->BeginWriting(), "Begin writing MP4");
-            return new Mp4FileWriter(path, file, writer, videoStream, audioStream, upsampler);
+            return new Mp4FileWriter(path, file, writer, videoStream, audioStream);
         }
         catch
         {
-            upsampler?.Dispose();
             Com.Release(writer);
             if (file is not null)
             {
@@ -136,8 +128,7 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
     public void WriteAudio(long time, ReadOnlySpan<byte> pcm)
     {
         _audioOrigin ??= time;
-        _audioSamplesGiven += pcm.Length / 2;
-        _upsampler!.Process(pcm, _writeAudioBlock);
+        WriteAudioBlock(pcm);
     }
 
     /// <inheritdoc/>
@@ -155,8 +146,7 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
         while (samples > 0)
         {
             int count = (int)Math.Min(samples, silence.Length / 2);
-            _audioSamplesGiven += count;
-            _upsampler!.Process(silence.AsSpan(0, count * 2), _writeAudioBlock);
+            WriteAudioBlock(silence.AsSpan(0, count * 2));
             samples -= count;
         }
 
@@ -186,7 +176,6 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
         }
         finally
         {
-            _upsampler?.Dispose();
             Com.Release(_writer);
 
             // Left to the writer, the file is closed a little later on a Media Foundation thread,
@@ -229,15 +218,13 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
         }
     }
 
-    private static uint AddAudioStream(IMFSinkWriter* writer, out AudioResampler upsampler)
+    private static uint AddAudioStream(IMFSinkWriter* writer)
     {
         IMFMediaType* aacType = Mf.CreateMediaType();
         IMFMediaType* pcmType = null;
-        IMFMediaType* captureType = null;
         try
         {
             pcmType = Mf.CreatePcmType(AacSampleRate, PcmFormat.Channels);
-            captureType = Mf.CreatePcmType(PcmFormat.SampleRate, PcmFormat.Channels);
 
             Mf.Check(Mf.SetGuid(aacType, MF_MT_MAJOR_TYPE, MFMediaType_Audio), "Set MF_MT_MAJOR_TYPE");
             Mf.Check(Mf.SetGuid(aacType, MF_MT_SUBTYPE, MFAudioFormat.MFAudioFormat_AAC), "Set MF_MT_SUBTYPE");
@@ -252,14 +239,12 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
             Mf.Check(writer->AddStream(aacType, &stream), "Add MP4 audio stream");
             Mf.Check(writer->SetInputMediaType(stream, pcmType, null), "Set MP4 audio input type");
 
-            upsampler = new AudioResampler(captureType, pcmType);
             return stream;
         }
         finally
         {
             Com.Release(aacType);
             Com.Release(pcmType);
-            Com.Release(captureType);
         }
     }
 
@@ -268,7 +253,7 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
         int samples = pcm.Length / 2;
         long duration = (long)samples * MediaClock.TicksPerSecond / AacSampleRate;
 
-        IMFSample* sample = Mf.CreateSample(pcm, WrittenAudioEnd, duration);
+        IMFSample* sample = Mf.CreateSample(pcm, AudioEnd, duration);
         try
         {
             Mf.Check(_writer->WriteSample(_audioStream, sample), "Write audio sample");
@@ -278,6 +263,6 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
             Com.Release(sample);
         }
 
-        _audioSamplesWritten += samples;
+        _audioSamples += samples;
     }
 }

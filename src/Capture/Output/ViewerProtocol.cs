@@ -205,7 +205,7 @@ internal sealed record SourceInfo(
 /// <param name="Description">What is being recorded right now, for display.</param>
 internal sealed record AudioInfo(bool Enabled, string Source, IReadOnlyList<string> Selected, string? Description, int SampleRate, IReadOnlyList<AudioDeviceEntry> Devices)
 {
-    public static AudioInfo Off { get; } = new(false, "none", [], null, PcmFormat.SampleRate, []);
+    public static AudioInfo Off { get; } = new(false, "none", [], null, StreamFormat.SampleRate, []);
 }
 
 /// <summary>The camera: which one is captured, if any, and which ones there are.</summary>

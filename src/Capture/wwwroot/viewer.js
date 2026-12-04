@@ -2055,7 +2055,7 @@ function measureSocketMedia(s) {
   const { pcm, pcmCounters } = s.media;
   const audioBits = rateOf(s, 'audioBits', pcmCounters.bytes * 8, now);
   const audio = pcmCounters.blocks === 0 ? null : {
-    codec: 'PCM 16-bit, 8 kHz',
+    codec: `PCM 16-bit, ${(s.state?.audio.sampleRate ?? 8000) / 1000} kHz`,
     bitsPerSecond: roundTo(audioBits, 0),
     packetsReceived: pcmCounters.blocks,
     totalSamplesReceived: pcmCounters.samples,

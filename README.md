@@ -11,9 +11,9 @@ and streams them to viewers. It serves its own web page for watching and remote 
   A hardware encoder is used when the machine has a working one; otherwise the Microsoft software
   encoder.
 - **Audio**: mixed from any number of audio devices, recording devices (microphones, line in) and
-  playback devices (recorded as what they play), into 16-bit PCM at 8 kHz mono; by default, the
-  Windows default microphone. That is stored as AAC in the MP4 files and sent as G.711 over
-  WebRTC, or as the PCM itself over the WebSocket.
+  playback devices (recorded as what they play), into 16-bit PCM at 48 kHz mono; by default, the
+  Windows default microphone. That is stored as AAC in the MP4 files, and cut down to 8 kHz for
+  viewers: sent as G.711 over WebRTC, or as PCM over the WebSocket.
 - **Streaming**: WebRTC (H.264 + G.711), or as a fallback JPEG pictures and raw PCM over a WebSocket.
 - **Remote control**: viewers can start, stop, pause and resume recording and streaming, change the
   frame rate, switch the screen layout and the video method, switch the camera on or off, choose
@@ -229,9 +229,9 @@ the camera, if one is chosen:
              read at the camera's frame rate and from there handled like a screen's
 
 each recording device (MF source reader) ─► resampler MFT ─┐
-each playback device (WASAPI loopback) ───► resampler MFT ─┴─► mixer: 20 ms frames, 8 kHz PCM ─┬─► AAC in every MP4
-                                                                                               ├─► G.711 over WebRTC
-                                                                                               └─► PCM over WebSocket
+each playback device (WASAPI loopback) ───► resampler MFT ─┴─► mixer: 20 ms frames, 48 kHz PCM ┬─► AAC in every MP4
+                                                                                               └─► low-pass, every 6th sample: 8 kHz ┬─► G.711 over WebRTC
+                                                                                                                                     └─► PCM over WebSocket
 ```
 
 - **Nothing runs unless it is needed.** A stream is only captured while it is recorded or while a
@@ -299,8 +299,8 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
 ### Recording
 
 MP4 with H.264 video (the encoder's output, written without re-encoding) and AAC audio. The MPEG-4
-sink cannot hold linear PCM and the AAC encoder only runs at 44.1/48 kHz, so the 8 kHz PCM is
-upsampled to 48 kHz and encoded as AAC-LC.
+sink cannot hold linear PCM, so the 48 kHz PCM of the mix is encoded as AAC-LC (96 kbit/s, the
+lowest rate the Microsoft AAC encoder offers).
 
 - Files are saved in `Capture` in your Videos folder unless `--output-dir` (`"outputDir"` in
   `capture.json`) says otherwise; an account without a Videos folder (a service) uses TEMP,
@@ -381,7 +381,7 @@ The parts of the state:
 | `video` | `mode` (`h264` or `jpeg`), `frameRate` (the screens'), `jpegQuality`, `bitrateKbps` (the bit rate set for every stream; null when each works its own out, which its source's `bitrateKbps` says) |
 | each of `sources` | `id` (`screen1`, `screen2`, …, `desktop` or `camera`), `number` (the screen number, 0 for the desktop, 100 for the camera), `kind` (`screen`, `desktop` or `camera`), `name`, `monitor` (for a screen, the name of the monitor showing it, when Windows has one), `screens`, `primary`, position and size on the desktop (`left`, `top`, `width`, `height`; for the camera 0, 0 and its picture size), the encoded size (`videoWidth`, `videoHeight`), `frameRate`, `bitrateKbps`, `capturing` (whether anything uses it), `viewers` (clients receiving it), `capture` (the capture method, for the camera its mode: `camera, NV12 1920x1080 at 30 fps`), `encoder`, `hardware`, and `problem` (why its pictures are missing, frozen or wrong: the PC is locked, a screen in HDR mode whose picture cannot be converted, a camera that stopped; null when they are fine) |
 | `camera` | `selected` (the id of the camera being captured, or null), `frameRate`, `mode` (how it runs, for display), `problem` (why it is not delivering pictures, or why the last one asked for could not be used), `devices` (each camera's `id`, `name` and whether it is `selected`) |
-| `audio` | `enabled`, `selected` (the ids being recorded), `source` (`microphone`, `desktop`, `both` or `none` when the selection is just default devices, otherwise `devices`), `description`, `sampleRate`, `devices` |
+| `audio` | `enabled`, `selected` (the ids being recorded), `source` (`microphone`, `desktop`, `both` or `none` when the selection is just default devices, otherwise `devices`), `description`, `sampleRate` (of the audio viewers get: 8000; recordings have 48000), `devices` |
 
 Each entry of `audio.devices`:
 
@@ -634,7 +634,7 @@ on changes.
   are picked up within about two seconds: the streams are set up again, so a recording continues
   in new files and viewers get a new WebRTC session.
 - Hardware encoders are fed system-memory NV12 frames; there is no Direct3D zero-copy path.
-- Every audio device is reduced to 8 kHz mono and the devices are simply added together, so
+- Every audio device is reduced to mono and the devices are simply added together, so
   several loud devices at once can clip.
 - A playback device is recorded as what Windows sends to it; a device nothing is playing on
   records silence.

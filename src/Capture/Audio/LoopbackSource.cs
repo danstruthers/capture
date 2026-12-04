@@ -7,7 +7,7 @@ namespace Capture.Audio;
 
 /// <summary>
 /// Records what a playback device is playing ("desktop audio", for the default one), taken with a
-/// WASAPI loopback stream and resampled to 8 kHz mono 16-bit PCM.
+/// WASAPI loopback stream and resampled to 48 kHz mono 16-bit PCM.
 /// <para>
 /// A loopback stream delivers nothing while nothing is playing. That is fine here: every packet is
 /// placed on the timeline by its own timestamp, and the stretches in between read as silence.

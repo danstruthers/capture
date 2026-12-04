@@ -8,7 +8,7 @@ namespace Capture.Audio;
 
 /// <summary>
 /// Records from a recording device (microphone, line in) through a Media Foundation source reader
-/// and resamples to 8 kHz mono 16-bit PCM, whatever format the device itself runs at.
+/// and resamples to 48 kHz mono 16-bit PCM, whatever format the device itself runs at.
 /// </summary>
 internal sealed unsafe class RecordingDeviceSource : IAudioSource
 {
@@ -37,7 +37,7 @@ internal sealed unsafe class RecordingDeviceSource : IAudioSource
             Mf.Check(_reader->SetStreamSelection(unchecked((uint)MF_SOURCE_READER_ALL_STREAMS), BOOL.FALSE), "Deselect streams");
             Mf.Check(_reader->SetStreamSelection(AudioStream, BOOL.TRUE), "Select audio stream");
 
-            // Take the device's own format and convert it explicitly, so the conversion to 8 kHz
+            // Take the device's own format and convert it explicitly, so the conversion to 48 kHz mono
             // (including the anti-aliasing filter) is the resampler MFT's and not driver-dependent.
             IMFMediaType* deviceType = null;
             IMFMediaType* outputType = null;
