@@ -22,6 +22,18 @@ public sealed class AudioSelectionTests
     }
 
     [Fact]
+    public void The_default_devices_stand_ins_are_known_in_any_letter_case_and_spelled_one_way()
+    {
+        Assert.Equal(AudioDeviceKind.Input, AudioSelection.KindOfDefault("Default-Input"));
+        Assert.Equal(AudioDeviceKind.Output, AudioSelection.KindOfDefault("DEFAULT-OUTPUT"));
+        Assert.Null(AudioSelection.KindOfDefault("{0.0.1.00000000}.{mic}"));
+
+        Assert.Equal(
+            [AudioSelection.DefaultInput, "Mic"],
+            AudioSelection.Normalize([" Default-Input ", "Mic", "default-input", "mic", ""]));
+    }
+
+    [Fact]
     public void An_entry_is_labelled_by_the_device_it_stands_for()
     {
         var lower = new AudioDeviceInfo("mic2", "iPhone microphone", AudioDeviceKind.Input);

@@ -16,14 +16,16 @@ internal enum AudioSourceKind
 /// </summary>
 internal static class AudioSelection
 {
+    /// <summary>The stand-in for Windows' default recording device.</summary>
     public const string DefaultInput = "default-input";
+
+    /// <summary>The stand-in for Windows' default playback device.</summary>
     public const string DefaultOutput = "default-output";
 
     /// <summary>More than anyone would select; a limit on what a viewer can send.</summary>
     public const int MaxEntries = 64;
 
-    public static bool IsDefault(string id) => id is DefaultInput or DefaultOutput;
-
+    /// <summary>The stand-in for Windows' default device of a kind.</summary>
     public static string DefaultFor(AudioDeviceKind kind) => kind == AudioDeviceKind.Input ? DefaultInput : DefaultOutput;
 
     /// <summary>
@@ -39,13 +41,16 @@ internal static class AudioSelection
         return startsSentence && device?.Name != label ? char.ToUpperInvariant(label[0]) + label[1..] : label;
     }
 
-    public static AudioDeviceKind? KindOfDefault(string id) => id switch
-    {
-        DefaultInput => AudioDeviceKind.Input,
-        DefaultOutput => AudioDeviceKind.Output,
-        _ => null,
-    };
+    /// <summary>
+    /// Which default device a stand-in stands for, or null for a device ID. Letter case does not
+    /// matter, as it does not for device IDs (<see cref="AudioDevices.IdComparer"/>).
+    /// </summary>
+    public static AudioDeviceKind? KindOfDefault(string entry) =>
+        AudioDevices.IdComparer.Equals(entry, DefaultInput) ? AudioDeviceKind.Input
+        : AudioDevices.IdComparer.Equals(entry, DefaultOutput) ? AudioDeviceKind.Output
+        : null;
 
+    /// <summary>The selection an <c>--audio-source</c> stands for.</summary>
     public static string[] For(AudioSourceKind source) => source switch
     {
         AudioSourceKind.Microphone => [DefaultInput],
@@ -82,7 +87,14 @@ internal static class AudioSelection
         return [.. selection];
     }
 
-    /// <summary>Trims the entries and drops empty and repeated ones, keeping the order.</summary>
+    /// <summary>
+    /// Trims the entries, spells the stand-ins as <see cref="DefaultInput"/> and
+    /// <see cref="DefaultOutput"/> are, and drops empty and repeated entries, keeping the order.
+    /// </summary>
     public static string[] Normalize(IEnumerable<string> entries) =>
-        [.. entries.Select(entry => entry.Trim()).Where(entry => entry.Length > 0).Distinct(AudioDevices.IdComparer)];
+        [.. entries
+            .Select(entry => entry.Trim())
+            .Select(entry => KindOfDefault(entry) is { } kind ? DefaultFor(kind) : entry)
+            .Where(entry => entry.Length > 0)
+            .Distinct(AudioDevices.IdComparer)];
 }

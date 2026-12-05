@@ -57,7 +57,7 @@ internal static class AudioDeviceList
 
             foreach (AudioEntryStatus input in inputs)
             {
-                bool missing = !AudioSelection.IsDefault(input.Id) && !connected.Any(device => AudioDevices.IdComparer.Equals(device.Id, input.Id));
+                bool missing = AudioSelection.KindOfDefault(input.Id) is null && !connected.Any(device => AudioDevices.IdComparer.Equals(device.Id, input.Id));
                 if (missing && (input.Device?.Kind ?? AudioDeviceKind.Input) == kind)
                 {
                     entries.Add(Entry(input.Id, kind, input.Device?.Name ?? input.Id, present: false));

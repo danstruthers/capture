@@ -80,7 +80,10 @@ internal sealed class AudioDeviceSupervisor : IDisposable
     /// <param name="selection">Device IDs and <see cref="AudioSelection.DefaultInput"/> / <see cref="AudioSelection.DefaultOutput"/>.</param>
     /// <param name="checkInterval">How often the devices are looked at while active; tests turn it off (infinite) and call <see cref="CheckDevices"/> themselves.</param>
     /// <param name="time">What time it is, for retries and for how long a device has been recording; tests move it on themselves.</param>
-    /// <param name="openTimeout">How long a newly selected device may take to open (15 s).</param>
+    /// <param name="openTimeout">
+    /// How long a device may take to open (15 s): a newly selected one is refused after it, and one
+    /// opening in the background counts as unavailable, though it is still recorded if it answers.
+    /// </param>
     /// <param name="maxRetryDelay">The longest wait before a device that would not open is tried again (a minute).</param>
     public AudioDeviceSupervisor(
         MediaClock clock,
@@ -327,9 +330,16 @@ internal sealed class AudioDeviceSupervisor : IDisposable
                 return true;
             }
 
-            if (left <= TimeSpan.Zero || !Task.WaitAll(pending, left))
+            try
             {
-                return false;
+                if (left <= TimeSpan.Zero || !Task.WaitAll(pending, left))
+                {
+                    return false;
+                }
+            }
+            catch (AggregateException)
+            {
+                // A device that failed to close is done all the same.
             }
         }
     }
@@ -408,10 +418,15 @@ internal sealed class AudioDeviceSupervisor : IDisposable
                 : new AudioEntryStatus(entry, device, AudioEntryState.Capturing, Format: source.Format);
         }
 
-        return slot is { Opening: false, Failure: { } failed }
-            ? new AudioEntryStatus(entry, device, AudioEntryState.Unavailable, failed)
+        return slot is { Opening: false, Failure: { } failed } ? new AudioEntryStatus(entry, device, AudioEntryState.Unavailable, failed)
+            : slot is not null && NotAnswering(slot, Now) ? new AudioEntryStatus(entry, device, AudioEntryState.Unavailable, NotAnsweringReason)
             : new AudioEntryStatus(entry, device, AudioEntryState.Starting);
     }
+
+    /// <summary>Whether a device has been opening in the background for longer than a new one may take to open.</summary>
+    private bool NotAnswering(DeviceSlot slot, DateTime now) => slot.Opening && now - slot.OpeningSince >= _openTimeout;
+
+    private string NotAnsweringReason => $"it has not answered for {_openTimeout.TotalSeconds:0.#} s since it was asked to open";
 
     private Dictionary<string, Resolution> ResolveAll(string[] selection)
     {
@@ -484,9 +499,24 @@ internal sealed class AudioDeviceSupervisor : IDisposable
 
         if (opening.FirstOrDefault(item => !item.Task.IsCompletedSuccessfully) is { Task: not null } failed)
         {
-            foreach ((_, Task<IAudioSource> task) in opening)
+            // Each one that opened, or opens later, is closed on a thread of its own; Dispose waits for them.
+            lock (_lock)
             {
-                _ = task.ContinueWith(done => done.Result.Dispose(), TaskContinuationOptions.OnlyOnRanToCompletion);
+                _pending.RemoveAll(task => task.IsCompleted);
+                foreach ((_, Task<IAudioSource> task) in opening)
+                {
+                    _pending.Add(task.ContinueWith(
+                        done =>
+                        {
+                            if (done.IsCompletedSuccessfully)
+                            {
+                                done.Result.Dispose();
+                            }
+                        },
+                        CancellationToken.None,
+                        TaskContinuationOptions.LongRunning,
+                        TaskScheduler.Default));
+                }
             }
 
             string reason = failed.Task.IsFaulted
@@ -551,7 +581,14 @@ internal sealed class AudioDeviceSupervisor : IDisposable
             if (slot.Source is null && !slot.Opening && !waiting)
             {
                 slot.Opening = true;
+                slot.OpeningSince = now;
                 OpenLater(device);
+            }
+            else if (NotAnswering(slot, now))
+            {
+                // Not tried again alongside: another open would most likely hang as well, and leave
+                // another thread stuck in the driver. It is recorded if this one ever returns.
+                _problems.Report(device.Id, $"{device.Name} cannot be recorded: {NotAnsweringReason}. It is recorded if it does.");
             }
         }
 
@@ -617,6 +654,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
     /// <summary>A device opened in the background is ready, or could not be opened.</summary>
     private void Opened(AudioDeviceInfo device, IAudioSource? source, Exception? error)
     {
+        IAudioSource? closeNow = null;
         lock (_lock)
         {
             DeviceSlot slot = SlotLocked(device.Id);
@@ -630,10 +668,11 @@ internal sealed class AudioDeviceSupervisor : IDisposable
             }
             else if (source is not null)
             {
-                // No longer wanted (deselected, stopped, or shut down) while it was opening.
+                // No longer wanted (deselected, stopped, or shut down) while it was opening. Once
+                // disposed, closed here (below, outside the lock): Dispose is waiting for this thread.
                 if (_disposed)
                 {
-                    source.Dispose();
+                    closeNow = source;
                 }
                 else
                 {
@@ -652,6 +691,8 @@ internal sealed class AudioDeviceSupervisor : IDisposable
                 _devices.Remove(device.Id);
             }
         }
+
+        closeNow?.Dispose();
     }
 
     /// <summary>A device is open and recording. Called holding _lock.</summary>
@@ -712,6 +753,9 @@ internal sealed class AudioDeviceSupervisor : IDisposable
 
         /// <summary>Being opened in the background.</summary>
         public bool Opening { get; set; }
+
+        /// <summary>When the open now under way began.</summary>
+        public DateTime OpeningSince { get; set; }
 
         /// <summary>Why it is not open: the last attempt failed, or it stopped soon after opening.</summary>
         public string? Failure { get; set; }

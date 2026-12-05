@@ -136,6 +136,28 @@ public sealed class AudioDeviceSupervisorTests : IDisposable
     }
 
     [Fact]
+    public void A_device_that_does_not_answer_counts_as_unavailable_and_is_recorded_if_it_does()
+    {
+        _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true).HeldBack = true;
+        AudioDeviceSupervisor devices = _devices = new AudioDeviceSupervisor(
+            new MediaClock(), _endpoints, ["mic"], checkInterval: Timeout.InfiniteTimeSpan, openTimeout: TimeSpan.FromMilliseconds(100));
+
+        devices.SetActive(true);
+        Assert.Equal(AudioEntryState.Starting, devices.GetEntries()[0].State);
+
+        Thread.Sleep(200);
+        devices.CheckDevices();
+        AudioEntryStatus waiting = devices.GetEntries()[0];
+        Assert.Equal(AudioEntryState.Unavailable, waiting.State);
+        Assert.Contains("has not answered", waiting.Problem);
+        Assert.Equal(1, _endpoints.TimesTried("mic")); // not opened again alongside the one that hangs
+
+        _endpoints.OpenAll();
+        Settle();
+        Assert.Equal(AudioEntryState.Capturing, devices.GetEntries()[0].State);
+    }
+
+    [Fact]
     public void A_device_that_will_not_open_is_tried_again_later_rather_than_at_every_check()
     {
         _endpoints.Add("busy", AudioDeviceKind.Input).FailsToOpen = true;
