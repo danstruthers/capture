@@ -212,7 +212,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
             {
                 _mask = new RedactionMask(
                     new DesktopRect(screen.Area.Left, screen.Area.Top, source.Width, source.Height),
-                    [.. screen.Area.Displays.Select(display => (display.Number, new DesktopRect(display.Left, display.Top, display.Width, display.Height)))]);
+                    [.. screen.Area.Displays.Select(display => (display.Number, display.Rect))]);
                 _paint = pixels => _mask.Paint((byte*)pixels);
             }
 

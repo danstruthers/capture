@@ -15,6 +15,9 @@ internal sealed unsafe record DisplayInfo(int Index, string DeviceName, int Left
 
     public int Bottom => Top + Height;
 
+    /// <summary>Where the screen is on the desktop.</summary>
+    public DesktopRect Rect => new(Left, Top, Width, Height);
+
     /// <summary>The name of the monitor showing it ("DELL U2720Q"), when Windows has one.</summary>
     public string? Monitor { get; init; }
 

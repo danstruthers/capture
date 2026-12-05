@@ -1,31 +1,7 @@
 using System.Text.Json.Serialization;
+using Capture.Audio;
 
 namespace Capture;
-
-/// <summary>A rectangle on the desktop, in desktop pixels (the primary screen's top-left corner is 0, 0).</summary>
-internal readonly record struct DesktopRect(int Left, int Top, int Width, int Height)
-{
-    public int Right => Left + Width;
-
-    public int Bottom => Top + Height;
-
-    public bool IsEmpty => Width <= 0 || Height <= 0;
-
-    /// <summary>The part of this rectangle inside <paramref name="other"/>; empty if none.</summary>
-    public DesktopRect Intersect(DesktopRect other)
-    {
-        int left = Math.Max(Left, other.Left);
-        int top = Math.Max(Top, other.Top);
-        int right = Math.Min(Right, other.Right);
-        int bottom = Math.Min(Bottom, other.Bottom);
-        return right > left && bottom > top ? new DesktopRect(left, top, right - left, bottom - top) : default;
-    }
-
-    /// <summary>The same rectangle moved by <paramref name="x"/>, <paramref name="y"/>.</summary>
-    public DesktopRect Offset(int x, int y) => this with { Left = Left + x, Top = Top + y };
-
-    public override string ToString() => $"{Width}x{Height} at {Left},{Top}";
-}
 
 /// <summary>What a redaction hides, which decides whether it does anything to the sound.</summary>
 internal enum RedactionKind
@@ -92,6 +68,22 @@ internal static class RedactionKinds
         _ => null,
     };
 
+    /// <summary>What a redaction of this kind hides, for the log: "card details", "sensitive data" or "on screen only".</summary>
+    public static string Describe(this RedactionKind kind) => kind switch
+    {
+        RedactionKind.Pci => "card details",
+        RedactionKind.Sensitive => "sensitive data",
+        _ => "on screen only",
+    };
+
+    /// <summary>What redactions do to the sound, for the log and the console title: "the sound muted" or "the sound garbled"; null for nothing.</summary>
+    public static string? Describe(this RedactionAudio audio) => audio switch
+    {
+        RedactionAudio.Mute => "the sound muted",
+        RedactionAudio.Garble => "the sound garbled",
+        _ => null,
+    };
+
     /// <summary>
     /// What a redaction of this kind does to the sound, given what was asked for (null: the
     /// default, <see cref="RedactionAudio.Mute"/> for the kinds that affect it). Throws
@@ -144,6 +136,10 @@ internal sealed record Redaction(
 
     [JsonIgnore]
     public RedactionLook Look => new(Video, Color);
+
+    /// <summary>For the log: "card details, blurred, the sound garbled".</summary>
+    public string Describe() =>
+        $"{Kind.Describe()}, {(Video == RedactionVideo.Blur ? "blurred" : $"blank {Color.ToString().ToLowerInvariant()}")}{(Audio.Describe() is { } sound ? $", {sound}" : string.Empty)}";
 }
 
 /// <summary>A screen whose capture is paused on its own, and why.</summary>
@@ -199,10 +195,10 @@ internal sealed class Privacy
     /// <summary>Why the camera is paused on its own; null if it is not.</summary>
     public PauseReason? Camera => _camera?.Value;
 
-    /// <summary>When the recording devices (microphones) were paused.</summary>
+    /// <summary>When the recording devices (microphones) were paused; <see cref="PauseAudio"/> is what pauses and resumes them.</summary>
     public PauseTimeline Microphone { get; }
 
-    /// <summary>When the playback devices (speakers, recorded as what they play) were paused.</summary>
+    /// <summary>When the playback devices (speakers, recorded as what they play) were paused; see <see cref="PauseAudio"/>.</summary>
     public PauseTimeline Speakers { get; }
 
     /// <summary>What the redactions do to the sound now: muting wins over garbling.</summary>
@@ -337,24 +333,68 @@ internal sealed class Privacy
         }
     }
 
-    /// <summary>Pauses the capture of one screen, for a reason (another reason for a paused screen replaces the first), or (null) resumes it.</summary>
-    public void PauseScreen(int screen, PauseReason? reason)
+    /// <summary>
+    /// Pauses the capture of one screen, for a reason (another reason for a paused screen replaces
+    /// the first), or (null) resumes it. Returns whether anything changed.
+    /// </summary>
+    public bool PauseScreen(int screen, PauseReason? reason)
     {
         lock (_lock)
         {
             if (_screens.PausedFor(screen) == reason)
             {
-                return;
+                return false;
             }
 
             IEnumerable<PausedScreen> others = _screens.PausedScreens.Where(paused => paused.Screen != screen);
             PausedScreen[] paused = reason is { } r ? [.. others, new PausedScreen(screen, r)] : [.. others];
             Publish(_screens.Redactions, [.. paused.OrderBy(p => p.Screen)]);
+            return true;
         }
     }
 
-    /// <summary>Pauses the camera, for a reason, or (null) resumes it.</summary>
-    public void PauseCamera(PauseReason? reason) => _camera = reason is { } r ? new Box<PauseReason>(r) : null;
+    /// <summary>Pauses the camera, for a reason, or (null) resumes it. Returns whether anything changed.</summary>
+    public bool PauseCamera(PauseReason? reason)
+    {
+        lock (_lock)
+        {
+            if (Camera == reason)
+            {
+                return false;
+            }
+
+            _camera = reason is { } r ? new Box<PauseReason>(r) : null;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Pauses the recording devices (<see cref="AudioDeviceKind.Input"/>: <see cref="Microphone"/>)
+    /// or the playback devices (<see cref="Speakers"/>) on their own, for a reason, or (null)
+    /// resumes them. Returns whether anything changed.
+    /// </summary>
+    public bool PauseAudio(AudioDeviceKind kind, PauseReason? reason)
+    {
+        PauseTimeline pauses = kind == AudioDeviceKind.Input ? Microphone : Speakers;
+        lock (_lock)
+        {
+            if (pauses.Current == reason)
+            {
+                return false;
+            }
+
+            if (reason is { } r)
+            {
+                pauses.Begin(r);
+            }
+            else
+            {
+                pauses.End();
+            }
+
+            return true;
+        }
+    }
 
     /// <summary>What these redactions do to the sound together: muting wins over garbling.</summary>
     public static RedactionAudio AudioOf(IReadOnlyList<Redaction> redactions) =>

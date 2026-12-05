@@ -273,8 +273,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             case (CommandTarget.Streaming, CommandAction.Resume): Server().ResumeStreaming(); break;
             case (CommandTarget.Screen, _): PauseScreen(command.Screen!.Value, pause ? reason : null); break;
             case (CommandTarget.Camera, _): PauseCamera(pause ? reason : null); break;
-            case (CommandTarget.Microphone, _): PauseAudio(_privacy.Microphone, "the microphones", pause ? reason : null); break;
-            case (CommandTarget.Speakers, _): PauseAudio(_privacy.Speakers, "the speakers", pause ? reason : null); break;
+            case (CommandTarget.Microphone, _): PauseAudio(AudioDeviceKind.Input, "The microphones", pause ? reason : null); break;
+            case (CommandTarget.Speakers, _): PauseAudio(AudioDeviceKind.Output, "The speakers", pause ? reason : null); break;
         }
     }
 
@@ -298,14 +298,14 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                 case RedactAction.Add:
                     var look = new RedactionLook(request.Video ?? RedactionVideo.Blank, request.Color ?? RedactionColor.Black);
                     Redaction added = _privacy.Add(Place(new RedactionPlace(request.Area, request.Screen)), request.Kind!.Value, look, request.Audio);
-                    Log.Info($"Redacting {added.Area} (redaction {added.Id}: {Describe(added)}).");
+                    Log.Info($"Redacting {added.Area} (redaction {added.Id}: {added.Describe()}).");
                     break;
 
                 case RedactAction.Update:
                     int id = request.Redaction!.Value;
                     DesktopRect? area = request.Area is not null || request.Screen is not null ? Place(new RedactionPlace(request.Area, request.Screen)) : null;
                     Redaction updated = _privacy.Update(id, area, request.Kind, request.Video, request.Color, request.Audio) ?? throw NoSuchRedaction(id);
-                    Log.Info($"Redaction {id} is now {updated.Area} ({Describe(updated)}).");
+                    Log.Info($"Redaction {id} is now {updated.Area} ({updated.Describe()}).");
                     break;
 
                 case RedactAction.Remove:
@@ -346,24 +346,9 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
     private static string Count(int count, string what) => count == 1 ? $"1 {what}" : $"{count} {what}s";
 
-    /// <summary>"card details, blurred, the sound garbled".</summary>
-    private static string Describe(Redaction redaction)
-    {
-        string what = redaction.Kind switch
-        {
-            RedactionKind.Pci => "card details",
-            RedactionKind.Sensitive => "sensitive data",
-            _ => "on screen only",
-        };
-        string look = redaction.Video == RedactionVideo.Blur ? "blurred" : $"blank {redaction.Color.ToString().ToLowerInvariant()}";
-        string sound = redaction.Audio switch
-        {
-            RedactionAudio.Mute => ", the sound muted",
-            RedactionAudio.Garble => ", the sound garbled",
-            _ => string.Empty,
-        };
-        return $"{what}, {look}{sound}";
-    }
+    /// <summary>The refusal for a screen that is not among those captured.</summary>
+    private static string NotCaptured(int number, IReadOnlyList<DisplayInfo> displays) =>
+        $"Screen {number} is not being captured (screens: {string.Join(", ", displays.Select(display => display.Number))}).";
 
     private PrivacyInfo DescribePrivacy()
     {
@@ -396,19 +381,17 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             if (display is null)
             {
                 area = default;
-                problem = $"Screen {number} is not being captured (screens: {string.Join(", ", displays.Select(d => d.Number))}).";
+                problem = NotCaptured(number, displays);
                 return false;
             }
 
-            bounds = new DesktopRect(display.Left, display.Top, display.Width, display.Height);
+            bounds = display.Rect;
             wanted = place.Area?.Offset(display.Left, display.Top) ?? bounds;
         }
         else
         {
             // On the desktop, or (with no area) every screen: all of what is captured.
-            int left = displays.Min(d => d.Left);
-            int top = displays.Min(d => d.Top);
-            bounds = new DesktopRect(left, top, displays.Max(d => d.Right) - left, displays.Max(d => d.Bottom) - top);
+            bounds = DesktopRect.Bounds(displays.Select(display => display.Rect));
             wanted = place.Area ?? bounds;
         }
 
@@ -451,46 +434,42 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
     private void PauseScreen(int number, PauseReason? reason)
     {
-        if (reason is not null && !_displays.Any(display => display.Number == number))
+        IReadOnlyList<DisplayInfo> displays = _displays;
+        if (reason is not null && !displays.Any(display => display.Number == number))
         {
-            throw new RefusedException($"Screen {number} is not being captured (screens: {string.Join(", ", _displays.Select(d => d.Number))}).");
+            throw new RefusedException(NotCaptured(number, displays));
         }
 
-        _privacy.PauseScreen(number, reason);
-        Log.Info(reason is { } r ? $"Screen {number} is paused ({r.Label()}): it is not recorded or streamed, and shows PAUSED instead." : $"Screen {number} is captured again.");
-        OnStateChanged();
+        if (_privacy.PauseScreen(number, reason))
+        {
+            Log.Info(reason is { } r ? $"Screen {number} is paused ({r.Label()}): it is not recorded or streamed, and shows PAUSED instead." : $"Screen {number} is captured again.");
+            OnStateChanged();
+        }
     }
 
     private void PauseCamera(PauseReason? reason)
     {
-        _privacy.PauseCamera(reason);
-        Log.Info(reason is { } r ? $"The camera is paused ({r.Label()}): it shows the PAUSED card and is not captured." : "The camera is captured again.");
-        OnStateChanged();
+        if (_privacy.PauseCamera(reason))
+        {
+            Log.Info(reason is { } r ? $"The camera is paused ({r.Label()}): it shows the PAUSED card and is not captured." : "The camera is captured again.");
+            OnStateChanged();
+        }
     }
 
     /// <summary>Pauses the microphones or the speakers on their own (the audio goes on, as silence from them), or resumes them.</summary>
-    private void PauseAudio(PauseTimeline pauses, string what, PauseReason? reason)
+    /// <param name="what">"The microphones" or "The speakers", for the log.</param>
+    private void PauseAudio(AudioDeviceKind kind, string what, PauseReason? reason)
     {
         if (_audio is null)
         {
             throw new RefusedException("Audio is turned off on the capture client (--no-audio).");
         }
 
-        if (reason is { } r)
+        if (_privacy.PauseAudio(kind, reason))
         {
-            if (pauses.Current != r)
-            {
-                pauses.Begin(r);
-                Log.Info($"{char.ToUpperInvariant(what[0])}{what[1..]} are paused ({r.Label()}): silence from them is recorded.");
-            }
+            Log.Info(reason is { } r ? $"{what} are paused ({r.Label()}): silence from them is recorded." : $"{what} are recorded again.");
+            OnStateChanged();
         }
-        else if (pauses.Current is not null)
-        {
-            pauses.End();
-            Log.Info($"{char.ToUpperInvariant(what[0])}{what[1..]} are recorded again.");
-        }
-
-        OnStateChanged();
     }
 
     /// <summary>
@@ -1113,7 +1092,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         ScreenPrivacy privacy = _privacy.Screens;
         if (privacy.Redactions.Count is > 0 and int redacted)
         {
-            parts.Add($"{redacted} redacted{_privacy.Audio switch { RedactionAudio.Mute => ", sound muted", RedactionAudio.Garble => ", sound garbled", _ => string.Empty }}");
+            parts.Add($"{redacted} redacted{(_privacy.Audio.Describe() is { } sound ? $", {sound}" : string.Empty)}");
         }
 
         foreach (PausedScreen paused in privacy.PausedScreens)

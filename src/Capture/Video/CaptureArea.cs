@@ -30,10 +30,7 @@ internal sealed class CaptureArea
         Number = number;
         Name = name;
         Displays = displays;
-        Left = displays.Min(d => d.Left);
-        Top = displays.Min(d => d.Top);
-        Width = displays.Max(d => d.Right) - Left;
-        Height = displays.Max(d => d.Bottom) - Top;
+        (Left, Top, Width, Height) = DesktopRect.Bounds(displays.Select(display => display.Rect));
     }
 
     /// <summary>"screen1", "screen2", ... or "desktop".</summary>
