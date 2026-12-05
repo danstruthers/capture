@@ -1,3 +1,4 @@
+using System.Security.Cryptography.X509Certificates;
 using Capture.Output;
 
 namespace Capture;
@@ -9,15 +10,16 @@ namespace Capture;
 /// </summary>
 internal static class StartupNotices
 {
-    /// <summary>Logs where viewers open the page, and the warnings (<see cref="ExposureWarnings"/>).</summary>
-    /// <param name="token">The token viewers need, or null if they need none.</param>
-    public static void Log(Options options, string? token)
+    /// <summary>Logs where viewers open the page, with which token, and the warnings (<see cref="ExposureWarnings"/>).</summary>
+    /// <param name="token">The token viewers need to watch and control, or null if they need none.</param>
+    /// <param name="certificate">The certificate the server serves HTTPS with, or null for HTTP.</param>
+    public static void Log(Options options, string? token, X509Certificate2? certificate = null)
     {
         if (options.Server)
         {
             string control = options.RemoteControl ? "watch and control" : "watch";
             string streaming = $"Streaming is {(options.Stream ? $"on ({Describe(options.VideoMode)})" : "off until a viewer starts it")}.";
-            IReadOnlyList<(string Url, string? Adapter)> addresses = ServerAddresses.ViewerAddresses(options.Bind, options.Port);
+            IReadOnlyList<(string Url, string? Adapter)> addresses = ServerAddresses.ViewerAddresses(options.Bind, options.Port, options.UsesTls);
             string query = token is null ? string.Empty : $"?token={token}";
             if (addresses.Count == 1)
             {
@@ -32,9 +34,28 @@ internal static class StartupNotices
                 }
             }
 
+            if (options.ViewToken is { } viewToken)
+            {
+                const string WatchOnly = "to watch only (the view-only token: no control, no recordings)";
+                Capture.Log.Info(addresses.Count == 1
+                    ? $"Open {addresses[0].Url}?token={viewToken} {WatchOnly}."
+                    : $"Open one of these with ?token={viewToken} in place of the token above {WatchOnly}, e.g. {addresses[0].Url}?token={viewToken}");
+            }
+
             if (token is not null && options.Token is null)
             {
-                Capture.Log.Info("The token in the address is what lets a viewer in. It is a new one at each start; to keep one, set \"token\" in capture.json (or --token).");
+                Capture.Log.Info(options.ViewToken is null
+                    ? "The token in the address is what lets a viewer in. It is a new one at each start; to keep one, set \"token\" in capture.json (or --token)."
+                    : $"A view-only token needs a full token beside it, so the one that lets a viewer {control} was made up. It is a new one at each start; to keep one, set \"token\" in capture.json (or --token).");
+            }
+
+            if (certificate is not null)
+            {
+                Capture.Log.Info($"Serving HTTPS and WSS only, with the certificate {certificate.Subject} (valid until {certificate.NotAfter:yyyy-MM-dd}).");
+                if (ServerCertificate.DateWarning(certificate, DateTime.Now) is { } dates)
+                {
+                    Capture.Log.Warn(dates);
+                }
             }
 
             if (options.ListensBeyondThisPc)
@@ -53,7 +74,8 @@ internal static class StartupNotices
     /// <summary>
     /// Settings that let others see more than a capture client on its own PC normally shows, each
     /// said once at startup, whether it came from the command line or a capture.json: listening
-    /// beyond this PC, letting any web page connect, and saving to another computer.
+    /// beyond this PC, and doing so without TLS; letting any web page connect; and saving to
+    /// another computer.
     /// </summary>
     /// <param name="token">The token viewers need, or null if they need none.</param>
     internal static IEnumerable<string> ExposureWarnings(Options options, string? token)
@@ -61,7 +83,15 @@ internal static class StartupNotices
         string watch = options.RemoteControl ? "watch and control the capture" : "watch the capture";
         if (options.Server && options.ListensBeyondThisPc)
         {
-            yield return $"Listening beyond this PC ({options.Bind}): anyone on the network who has the token can {watch}.";
+            yield return options.ViewToken is null
+                ? $"Listening beyond this PC ({options.Bind}): anyone on the network who has the token can {watch}."
+                : $"Listening beyond this PC ({options.Bind}): anyone on the network who has the token can {watch}, and anyone who has the view-only token can watch it.";
+
+            if (!options.UsesTls)
+            {
+                yield return "Listening beyond this PC without TLS: the tokens, the state, JPEG pictures and their sound, and downloaded recordings cross the network in the clear, " +
+                             "for anyone on the way to read (WebRTC media is encrypted regardless). Give the server a certificate with --cert or --cert-thumbprint.";
+            }
         }
 
         if (options.Server && options.AllowedOrigins.Contains("*"))

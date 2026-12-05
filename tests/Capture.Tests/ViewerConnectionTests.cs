@@ -213,6 +213,37 @@ public sealed class ViewerConnectionTests : IDisposable
     }
 
     [Fact]
+    public void A_viewer_with_the_view_only_token_watches_and_is_told_it_cannot_control()
+    {
+        var control = new FakeRemoteControl();
+        StreamServer server = _servers.Create(token: "the-full-token", viewToken: "the-view-token", control: control);
+        var watcher = new FakeViewerSocket("token=the-view-token");
+        var controller = new FakeViewerSocket("token=the-full-token");
+        ViewerConnection watching = server.Open(watcher)!;
+        Assert.True(server.Open(controller)!.MayControl);
+        Assert.False(watching.MayControl);
+
+        // Its state says it cannot control, so that its page shows no controls; every state after it too.
+        Assert.False(watcher.NextOfType("state").GetProperty("remoteControl").GetBoolean());
+        Assert.True(controller.NextOfType("state").GetProperty("remoteControl").GetBoolean());
+        server.BroadcastState();
+        Assert.False(watcher.NextOfType("state").GetProperty("remoteControl").GetBoolean());
+        Assert.True(controller.NextOfType("state").GetProperty("remoteControl").GetBoolean());
+
+        // It chooses what it watches, but a request to change the capture is refused.
+        watching.HandleMessage("""{"type":"select","sources":["screen2"],"audio":false}""");
+        watching.HandleMessage("""{"type":"redact","action":"clear","id":4}""");
+        JsonElement error = watcher.NextOfType("error");
+        Assert.Equal(4, error.GetProperty("request").GetInt32());
+        Assert.Contains("view-only token", error.GetProperty("message").GetString());
+        Assert.Equal(JsonValueKind.Null, error.GetProperty("code").ValueKind); // refused, not turned away: it stays connected
+        Assert.Empty(control.Requests);
+        Assert.True(watching.Receives("screen2"));
+        Assert.False(watching.Receives("screen1"));
+        Assert.False(watcher.Disconnected);
+    }
+
+    [Fact]
     public void A_command_reaches_the_capture_and_a_refusal_goes_back_with_its_id()
     {
         var control = new FakeRemoteControl();

@@ -9,6 +9,7 @@ namespace Capture.Tests;
 public sealed class RecordingDownloadsTests : IDisposable
 {
     private const string Token = "a-test-token-0123";
+    private const string ViewToken = "a-view-token-4567";
     private static readonly IReadOnlySet<string> ThisPc = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "CAPTURE-PC" };
 
     private readonly string _folder = Directory.CreateTempSubdirectory("capture-downloads-").FullName;
@@ -101,6 +102,18 @@ public sealed class RecordingDownloadsTests : IDisposable
     }
 
     [Theory]
+    [InlineData("/recordings")]
+    [InlineData("/recordings/1")]
+    public void The_view_only_token_gets_neither_the_list_nor_a_file(string path)
+    {
+        RecordingDownloads.Refusal refusal = Assert.IsType<RecordingDownloads.Refusal>(Decide(path, token: ViewToken, viewToken: ViewToken));
+        Assert.Equal(403, refusal.Status);
+        Assert.Contains("view-only token", refusal.Message);
+
+        Assert.IsNotType<RecordingDownloads.Refusal>(Decide(path, token: Token, viewToken: ViewToken));
+    }
+
+    [Theory]
     [InlineData("/recordings", true)]
     [InlineData("/recordings/12", true)]
     [InlineData("/Recordings/", true)]
@@ -126,9 +139,10 @@ public sealed class RecordingDownloadsTests : IDisposable
         string? host = "localhost:8081",
         bool needsToken = true,
         bool remoteControl = true,
-        IReadOnlyList<string>? allowedOrigins = null)
+        IReadOnlyList<string>? allowedOrigins = null,
+        string? viewToken = null)
     {
-        var settings = new StreamSettings(IPAddress.Loopback, 8081, allowedOrigins ?? [], null, H264Profile.Baseline, remoteControl, needsToken ? Token : null);
+        var settings = new StreamSettings(IPAddress.Loopback, 8081, allowedOrigins ?? [], null, H264Profile.Baseline, remoteControl, needsToken ? Token : null, viewToken);
         return RecordingDownloads.Decide(Uri.UnescapeDataString(path), token, origin, host, settings, _control, ThisPc);
     }
 }

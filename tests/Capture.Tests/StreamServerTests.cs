@@ -1,5 +1,6 @@
 using System.Net;
 using Capture.Output;
+using Capture.Video;
 
 namespace Capture.Tests;
 
@@ -43,6 +44,47 @@ public sealed class StreamServerTests : IDisposable
         Assert.True(ViewerAccess.IsOriginAllowed("https://anywhere.example", "localhost:8081", ["*"], ThisPc));
         Assert.True(ViewerAccess.IsOriginAllowed("http://evil.example:8081", "evil.example:8081", ["http://evil.example:8081"], ThisPc));
     }
+
+    [Theory]
+    [InlineData("https://localhost:8081", "localhost:8081", true)]
+    [InlineData("https://192.168.1.20:8081", "192.168.1.20:8081", true)]
+    [InlineData("https://capture-pc:8081", "capture-pc:8081", true)]
+    [InlineData("http://localhost:8081", "localhost:8081", false)]          // not what this capture client serves now
+    [InlineData("https://evil.example:8081", "evil.example:8081", false)]
+    public void Served_over_https_the_page_is_its_own_by_its_https_origin(string origin, string host, bool allowed)
+    {
+        Assert.Equal(allowed, ViewerAccess.IsOriginAllowed(origin, host, [], ThisPc, secure: true));
+    }
+
+    [Fact]
+    public void The_full_token_gives_every_right_and_the_view_only_token_watching()
+    {
+        StreamSettings both = Settings(token: "full-token-0123", viewToken: "view-token-4567");
+        Assert.Equal(ViewerRights.Control, ViewerAccess.RightsOf("full-token-0123", both));
+        Assert.Equal(ViewerRights.Watch, ViewerAccess.RightsOf("view-token-4567", both));
+        Assert.Equal(ViewerRights.None, ViewerAccess.RightsOf(null, both));
+        Assert.Equal(ViewerRights.None, ViewerAccess.RightsOf("view-token-456", both));
+        Assert.Equal(ViewerRights.None, ViewerAccess.RightsOf(string.Empty, both));
+
+        // Without tokens anyone who passes the other checks may do everything, as before.
+        Assert.Equal(ViewerRights.Control, ViewerAccess.RightsOf(null, Settings(token: null, viewToken: null)));
+        Assert.Equal(ViewerRights.Control, ViewerAccess.RightsOf("anything", Settings(token: null, viewToken: null)));
+        Assert.Equal(ViewerRights.None, ViewerAccess.RightsOf(null, Settings(token: "full-token-0123", viewToken: null)));
+    }
+
+    [Fact]
+    public void The_view_only_token_lets_a_client_in()
+    {
+        StreamServer server = _servers.Create(token: "full-token-0123", viewToken: "view-token-4567");
+
+        Assert.Null(server.Admit("full-token-0123"));
+        Assert.Null(server.Admit("view-token-4567"));
+        Assert.Contains("needs a token", server.Admit(null));
+        Assert.Contains("not this capture client's", server.Admit("view-token-4567x"));
+    }
+
+    private static StreamSettings Settings(string? token, string? viewToken) =>
+        new(IPAddress.Loopback, 8081, [], null, H264Profile.Baseline, RemoteControl: true, token, viewToken);
 
     [Fact]
     public void This_pc_is_known_by_its_computer_name()
@@ -124,6 +166,10 @@ public sealed class StreamServerTests : IDisposable
         Assert.Equal(("http://127.0.0.1:8081/", "this PC"), all[0]);
         Assert.All(all.Skip(1), address => Assert.Matches(@"^http://\d+\.\d+\.\d+\.\d+:8081/$", address.Url));
         Assert.All(all.Skip(1), address => Assert.False(string.IsNullOrEmpty(address.Adapter)));
+
+        // With a certificate the page is served over HTTPS only, and the addresses say so.
+        Assert.Equal(new (string, string?)[] { ("https://192.168.1.20:8081/", null) }, ServerAddresses.ViewerAddresses(IPAddress.Parse("192.168.1.20"), 8081, secure: true));
+        Assert.All(ServerAddresses.ViewerAddresses(IPAddress.Any, 8081, secure: true), address => Assert.StartsWith("https://", address.Url));
     }
 
     [Fact]

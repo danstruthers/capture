@@ -1,12 +1,12 @@
 using System.Text;
-using WebSocketSharp.Server;
+using Microsoft.AspNetCore.Http;
 
 namespace Capture.Output;
 
 /// <summary>
 /// The viewer page (HTML, CSS and JavaScript from wwwroot, built into the program), served by the
 /// capture client on the same port as its WebSocket: http://host:8081/ is the page, and the page
-/// connects back to ws://host:8081/.
+/// connects back to ws://host:8081/ (with --cert, https:// and wss://).
 /// </summary>
 internal static class ViewerPage
 {
@@ -23,32 +23,22 @@ internal static class ViewerPage
     }
 
     /// <summary>Answers a GET: the file, or 404.</summary>
-    internal static void Serve(HttpRequestEventArgs request)
+    internal static Task Serve(HttpContext context)
     {
-        var response = request.Response;
+        HttpResponse response = context.Response;
 
         // No other site may show the page inside a frame of its own, where it could be made to
         // connect or have its buttons clicked unseen (X-Frame-Options for browsers that predate CSP).
-        response.Headers["Content-Security-Policy"] = "frame-ancestors 'none'";
-        response.Headers["X-Frame-Options"] = "DENY";
-        response.Headers["X-Content-Type-Options"] = "nosniff";
+        response.Headers.ContentSecurityPolicy = "frame-ancestors 'none'";
+        response.Headers.XFrameOptions = "DENY";
+        response.Headers.XContentTypeOptions = "nosniff";
 
         // The page always matches the program that serves it: never let a browser keep an older copy.
-        response.Headers["Cache-Control"] = "no-store";
+        response.Headers.CacheControl = "no-store";
 
-        if (Find(request.Request.Url.AbsolutePath) is not { } file)
-        {
-            byte[] notFound = Encoding.UTF8.GetBytes("Not found. The viewer page is at /.");
-            response.StatusCode = 404;
-            response.ContentType = "text/plain; charset=utf-8";
-            response.ContentLength64 = notFound.Length;
-            response.Close(notFound, willBlock: true);
-            return;
-        }
-
-        response.ContentType = file.ContentType;
-        response.ContentLength64 = file.Content.Length;
-        response.Close(file.Content, willBlock: true);
+        return Find(context.Request.Path.Value ?? "/") is { } file
+            ? HttpRequests.Send(response, 200, file.ContentType, file.Content, context.RequestAborted)
+            : HttpRequests.Send(response, 404, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("Not found. The viewer page is at /."), context.RequestAborted);
     }
 
     private static Dictionary<string, (byte[], string)> Load()

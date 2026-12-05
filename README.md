@@ -36,7 +36,8 @@ declares the Windows SDK for C#.
 ## Requirements
 
 - Windows 10 or later, with an interactive desktop session
-- .NET 10 SDK
+- .NET 10 SDK to build; to run a build elsewhere, the .NET 10 runtime and the ASP.NET Core 10
+  runtime (the viewer's web server is ASP.NET Core's Kestrel; see [Publishing](#publishing))
 - A current Chromium-based browser or Firefox for the viewer
 
 ## Quick start
@@ -67,6 +68,8 @@ capture --video-mode jpeg                 # JPEG pictures instead of WebRTC
 capture --no-server -o demo.mp4           # just record: demo-screen1.mp4, … (demo.mp4 with one stream)
 capture --output-dir D:\Recordings        # save recordings somewhere other than Videos\Capture
 capture --bind 0.0.0.0                    # viewers on other PCs too: see "Watching from another PC"
+capture --bind 0.0.0.0 --cert capture.pfx # ... over HTTPS and WSS (the password in CAPTURE_CERT_PASSWORD)
+capture --view-token <secret>             # a second token that may only watch: see Security
 ```
 
 `capture --help` lists every option, and `capture --version` prints the version and the commit it
@@ -101,7 +104,9 @@ lists the rest.
   "port": 8081,
   "redact": ["1:0,1040,1920,40/gray"], // areas always hidden (black, white, gray or blur); see Privacy
   "privacyRule": ["redact:pci/blur; window=*Payment*"], // windows kept out by themselves; see Privacy
-  "token": "choose-a-long-secret" // viewers open http://host:8081/?token=…; see Security
+  "token": "choose-a-long-secret", // viewers open http://host:8081/?token=…; see Security
+  "viewToken": "another-long-secret", // a second token, with which viewers may only watch
+  "cert": "C:\\Certificates\\capture.pfx" // serve HTTPS and WSS; the password in "certPassword" or CAPTURE_CERT_PASSWORD
 }
 ```
 
@@ -153,8 +158,9 @@ capture --pause pci                       # pause the recording, for a reason; c
   captured, a recording that stopped by itself, a lost audio device, less than 1 GB free), with
   status `200` when all is well and `503` when not. `GET /metrics?token=...` gives the same and
   each stream's running totals (pictures taken, unchanged, encoded, dropped; bytes) in the
-  Prometheus text format. They only read, so they answer with `--no-remote-control` too; the token
-  and the address checks apply as for the page.
+  Prometheus text format. They only read, so they answer with `--no-remote-control` too, and to
+  the view-only token (`--view-token`) as well as the full one; the address checks apply as for
+  the page.
 - `--log-file` adds the log to the end of a file, each line with its date, and errors with their
   full details. Output redirected to a file also gets dated lines.
 - In the capture client's console window, **R** starts or stops recording, **P** pauses or
@@ -171,8 +177,9 @@ capture --pause pci                       # pause the recording, for a reason; c
 ## The viewer
 
 The capture client serves the viewer page on its own port: <http://localhost:8081/> (with the
-token, if it has one: `http://localhost:8081/?token=…`). The page connects back to the capture
-client that served it as soon as it opens. It is one static page in `src/Capture/wwwroot`: HTML,
+token, if it has one: `http://localhost:8081/?token=…`; `https://` with a certificate). The page
+connects back to the capture client that served it as soon as it opens, over `ws://`, or `wss://`
+when it was served over `https://`. It is one static page in `src/Capture/wwwroot`: HTML,
 CSS and a few JavaScript modules, with no build step or dependencies, built into `capture.exe` so
 that the page always matches the program. `viewer.js` puts the page together and starts it; each
 other module holds one part (its header comment says which), and `protocol.js` has the messages.
@@ -249,10 +256,17 @@ one: `--token <secret>`, or better `"token"` in `capture.json`, which other user
 see the way they might see a command line. Use 8-128 letters, digits and `- . _ ~`. With a token
 of your own, a bookmark of the address keeps working.
 
+To let someone watch without controlling the capture or downloading recordings (a trainer, say),
+give them a second token: `--view-token <secret>` (`"viewToken"` in `capture.json`), written the
+same way and different from the first. At startup the capture client shows the address with each
+token. A viewer with the view-only token sees the screens and hears the sound, chooses what it
+watches and pops tiles out, but its page shows no controls, as with `--no-remote-control`. With a
+view-only token and no `--token`, the full token is made up at each start, on this PC alone too.
+
 Open the page by this PC's address (`192.168.1.20`) or its computer name. Under any other name
 (one your router's DNS gives it, say) the capture client cannot tell the page from a web site
 whose name was pointed at this PC, and turns it away; allow such a name with
-`--allow-origin http://<that name>:8081`.
+`--allow-origin http://<that name>:8081` (`https://` with a certificate).
 
 **Firewall.** Windows asks the first time `capture.exe` listens on the network: allow it on
 private networks. If that question was dismissed,
@@ -267,8 +281,25 @@ UDP ports chosen for each session. The media go through every network adapter (o
 `--bind` names), and the capture client offers the viewer all of this PC's addresses to choose from.
 
 Anyone who can reach the port and has the token can watch, and control unless
-`--no-remote-control` is given. The connection is not encrypted, so use this on a network you
-trust; see Security.
+`--no-remote-control` is given; with the view-only token, watch.
+
+**HTTPS.** Without a certificate the page, the WebSocket and the tokens in their addresses are not
+encrypted (the WebRTC media are, regardless), and the capture client warns about that at startup.
+Give it a certificate and it serves HTTPS and WSS on the same port, and nothing unencrypted:
+
+```powershell
+$env:CAPTURE_CERT_PASSWORD = '…'                       # or --cert-password, or "certPassword" in capture.json
+capture --bind 0.0.0.0 --cert C:\Certificates\capture.pfx
+capture --bind 0.0.0.0 --cert-thumbprint 3A1F…          # or one in the Windows certificate store, with its private key
+```
+
+The addresses it shows then start with `https://`, and the page connects back with `wss://`. A
+`.pfx` file has to hold the private key; `--cert-thumbprint` looks in the "Personal" store of the
+current user, then of the computer (`certmgr.msc`, `certlm.msc`). Browsers trust the certificate
+only if it was issued for the name or address in the address bar by an authority they trust (your
+organisation's, or a public one); a self-signed one makes them warn, which is acceptable for a
+test but teaches people to click warnings away. A certificate that cannot be opened stops the
+capture client at startup with exit code 2, saying why; one that has expired is warned about.
 
 ## How it works
 
@@ -534,7 +565,7 @@ pictures from the start; its pop-out windows do the same.
 ## WebSocket protocol
 
 A client connects to `ws://<host>:8081/`, or `ws://<host>:8081/?token=<token>` when the capture
-client has a token (see Security). Text messages are JSON, with camelCase names and
+client has a token (see Security); `wss://` when it serves HTTPS (`--cert`). Text messages are JSON, with camelCase names and
 values (`"h264"`). The code that defines them is
 [`ViewerProtocol.cs`](src/Capture/Output/ViewerProtocol.cs) (the framing), with
 [`ViewerMessages.cs`](src/Capture/Output/ViewerMessages.cs) (what the capture client sends) and
@@ -545,7 +576,7 @@ From the capture client:
 
 | Message | Meaning |
 |---|---|
-| `{"type":"state", "version":"1.0.0+5f1c2a9", "remoteControl":true, "layout":"separate", "recording":{…}, "streaming":{…}, "video":{…}, "sources":[…], "audio":{…}, "camera":{…}, "privacy":{…}}` | Current state; sent on connect, on every change and once a second. `version` is what `capture --version` prints. |
+| `{"type":"state", "version":"1.0.0+5f1c2a9", "remoteControl":true, "layout":"separate", "recording":{…}, "streaming":{…}, "video":{…}, "sources":[…], "audio":{…}, "camera":{…}, "privacy":{…}}` | Current state; sent on connect, on every change and once a second. `version` is what `capture --version` prints. `remoteControl` says whether this client may control the capture: false with `--no-remote-control`, and for a client that connected with the view-only token. |
 | `{"type":"error","message":"…","request":7,"code":null}` | A request was refused or failed, or a message could not be understood. `message` is written for the person who asked; `request` is the `id` of the request it answers, if that had one. `code` says what kind of error it is: `invalid` (a message this capture client does not understand: not JSON, no type or one it does not know, or a field it cannot take), `webrtc` (a WebRTC session could not be set up; ask for another with `restart`) or `refused` (the connection is not accepted: no token, the wrong one, or too many clients; the capture client closes it next, and trying the same address again will not help). A request that was understood, and then refused or failed, has no `code`. |
 | `{"type":"offer","session":1,"sdp":"…","sources":{"1":"screen1","2":"screen2"}}` | WebRTC offer (H.264 mode), with the stream each video section (by `mid`) carries. Reply with the answer. `session` numbers this client's WebRTC sessions; see below. |
 | `{"candidate":"…","sdpMid":"…","sdpMLineIndex":0,"session":1}` | ICE candidate. |
@@ -585,9 +616,10 @@ To the capture client:
 | `{"candidate":"…","sdpMid":"…","sdpMLineIndex":0,"session":1}` | ICE candidate. |
 | `{"type":"restart","session":1}` | The session failed on this side (or the capture client closed it as `failed`): set up a new one. Ignored if that session has been replaced already. Allowed even when remote control is off. |
 
-`command`, `redact` and `configure` need remote control: with `--no-remote-control` each is
-refused with an error saying so. `select`, `restart`, the answer and ICE candidates are always
-allowed.
+`command`, `redact` and `configure` need remote control and the full token: with
+`--no-remote-control`, or from a client that connected with the view-only token, each is refused
+with an error saying so (without a `code`; the client stays connected). `select`, `restart`, the
+answer and ICE candidates are always allowed.
 
 `id` is optional; an `error` refusing the request carries it back, so a client can tell which of
 its requests failed. A client can also choose up front, in the address:
@@ -624,7 +656,8 @@ A program that would rather not hold a WebSocket open can send one `command`, `c
 body: `{"type":"command","target":"recording","action":"pause","reason":"pci"}`. The
 answer is `204` when it was done; otherwise the `error` message above, as JSON, with `400` for a
 request that could not be understood, `409` for one that was refused, `500` for one that failed
-and `403` for a client that may not ask. Who may ask is as for the recordings (see Security). On
+and `403` for a client that may not ask. Who may ask is as for the recordings (see Security): the
+view-only token is not enough. On
 the PC itself, `capture --pause` and `capture --resume` do the same without the server.
 
 ## Security
@@ -643,7 +676,8 @@ the PC itself, `capture --pause` and `capture --resume` do the same without the 
   status (`/health`, `/metrics`).
 - The recordings (`GET /recordings`, the list as JSON, and `GET /recordings/{id}`, a finished
   file) are only the files this run of the capture client has recorded, never anything else in
-  the folder. They, and control requests over HTTP (`POST /control`), are served only with the token, only when viewers may control the capture
+  the folder. They, and control requests over HTTP (`POST /control`), are served only with the
+  full token (not the view-only one), only when viewers may control the capture
   (not with `--no-remote-control`), and only to a client that reached the capture client by an IP
   address, `localhost` or this PC's name, or to a page from an origin given with `--allow-origin`,
   as for the WebSocket. A page from another site cannot post control requests: its `Origin` is not
@@ -656,16 +690,29 @@ the PC itself, `capture --pause` and `capture --resume` do the same without the 
   if none was set, one is made up at each start and shown with the addresses. On localhost no
   token is needed unless one is set; setting one keeps out other users of the PC and other
   programs on it, which can otherwise connect like any client.
+- A second token, `--view-token`, lets a client watch and no more: connect, get the state and
+  the media, choose streams and ask for a new WebRTC session, and read `/health` and `/metrics`.
+  Its requests to change the capture are refused, its state says `remoteControl: false`, and it
+  gets neither the recordings nor `POST /control`. It has to differ from `--token`; with it, a
+  full token is always needed (made up at each start if none was set). Tokens are compared in
+  constant time.
 - At most 16 clients are connected at once (a viewer page uses one per window). A client that
   stops reading is disconnected: when its messages pile up, when its connection reports an
   error, or when one send to it has waited for 10 seconds (a suspended browser, a computer gone to
   sleep), so that it no longer keeps its screens captured.
 - At startup the capture client warns about each setting that lets others see more: listening
-  beyond this PC, `--allow-origin *`, and recordings saved in a shared folder or on a network
+  beyond this PC, doing so without TLS, `--allow-origin *`, and recordings saved in a shared folder or on a network
   drive. It also says when `capture.json` was found in the current folder, since whoever can put
   a file there can change the settings.
-- There is no TLS: the token, the pictures and the sound cross the network unencrypted. Watch
-  from other PCs only on a network you trust.
+- With a certificate (`--cert` with a `.pfx` file, or `--cert-thumbprint` for one in the Windows
+  certificate store) the port serves HTTPS and WSS only: the page, the tokens, the state, JPEG
+  pictures and their sound, and downloads are encrypted. Without one they cross the network in
+  the clear, so watch from other PCs without a certificate only on a network you trust. The WebRTC
+  media are encrypted (DTLS-SRTP) either way. The `.pfx` password can come from the
+  `CAPTURE_CERT_PASSWORD` environment variable, which keeps it off the command line.
+- The web server is ASP.NET Core's Kestrel, with its limits on request headers and bodies and
+  its WebSocket handling; it logs nothing to the console itself (its errors reach the capture
+  client's log as warnings).
 
 ## Tests
 
@@ -774,9 +821,10 @@ src/Capture/            the capture client: options, the capture session that wi
   Video/                screens and capture areas, capture (desktop duplication, GDI, HDR conversion),
                         cameras, conversion, H.264 encoders and JPEG, the video pipeline, the PAUSED card, redaction boxes and blur
   Audio/                audio devices and selection, recording-device and loopback sources, timeline, mixer, resampler, garbler
-  Output/               MP4 recorder and its files (fragmented MP4 written box by box); stream server,
-                        one connection per viewer, WebRTC sessions, RTP packetization; the viewer
-                        protocol and the audio device list viewers see; serving the page
+  Output/               MP4 recorder and its files (fragmented MP4 written box by box); stream server
+                        (Kestrel: the page, the WebSocket, the HTTP endpoints, TLS), one connection
+                        per viewer, WebRTC sessions, RTP packetization; the viewer protocol and the
+                        audio device list viewers see; tokens and the server's certificate
   Interop/              Helpers over TerraFX's declarations: COM, Media Foundation, Direct3D, Core Audio, Win32
   wwwroot/              the viewer page, built into capture.exe
 tests/Capture.Tests/    unit and round-trip tests
@@ -858,8 +906,11 @@ on changes.
 dotnet publish src/Capture -c Release -o publish/capture
 ```
 
-The folder can be copied to another PC that has the .NET 10 runtime; the viewer page is built
-into `capture.exe`. It is published framework-dependent, not as a single file and not trimmed
+The folder can be copied to another PC that has the .NET 10 runtime and the ASP.NET Core 10
+runtime (the web server is ASP.NET Core's Kestrel, part of the shared framework rather than a
+package; the .NET download page has both, and the Hosting Bundle installs both at once). Without
+the ASP.NET Core runtime, `capture.exe` does not start, and says which framework is missing. The
+viewer page is built into `capture.exe`. It is published framework-dependent, not as a single file and not trimmed
 (trimming needs a self-contained publish). The folder includes TerraFX.Interop.Windows.dll, about
 29 MB, which declares the whole Windows SDK. `capture --version` and the state's `version` say
 which commit a copy was built from.
@@ -877,3 +928,5 @@ MIT: see [LICENSE](LICENSE). The components below have licences of their own.
 - [SIPSorcery](https://github.com/sipsorcery-org/sipsorcery) (WebRTC). Its licence is BSD 3-Clause
   with an additional use restriction; read its `LICENSE.md` before distributing.
 - System.Drawing.Common (GDI+ JPEG encoding).
+- ASP.NET Core (MIT), part of .NET: Kestrel serves the viewer page, its WebSocket, the HTTP
+  endpoints and TLS.

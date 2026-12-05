@@ -71,5 +71,18 @@
   // A secret viewers have to give, in the address they open: http://host:8081/?token=...
   // 8-128 letters, digits and - . _ ~. Listening beyond this PC always takes one; without this
   // line a new one is made up at each start.
-  // "token": "choose-a-long-secret"
+  // "token": "choose-a-long-secret",
+
+  // A second secret, written the same way, with which viewers may only watch: not control the
+  // capture, download recordings or POST /control. It has to differ from "token"; with it, a
+  // token is always needed, and made up at each start unless "token" is set.
+  // "viewToken": "another-long-secret",
+
+  // Serve the page and the WebSocket over HTTPS and WSS, and nothing unencrypted, with this
+  // certificate: a .pfx file with its private key, and its password (or leave "certPassword" out
+  // and set the CAPTURE_CERT_PASSWORD environment variable). Instead of both, a certificate in
+  // the Windows certificate store can be named by its thumbprint: "certThumbprint": "<40 hex
+  // digits>". Watching over a network you do not fully trust needs one; see Security in the README.
+  // "cert": "C:\\Certificates\\capture.pfx",
+  // "certPassword": "the-pfx-password"
 }

@@ -2,8 +2,6 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using Capture.Video;
 using SIPSorcery.Net;
-using WebSocketSharp;
-using WebSocketSharp.Server;
 using AppLog = Capture.Log;
 
 namespace Capture.Output;
@@ -12,7 +10,7 @@ namespace Capture.Output;
 /// One viewer: what it wants to be sent, its WebRTC session (H.264 mode), and the messages waiting
 /// to go to it.
 /// <para>
-/// Threads: the viewer's messages arrive on WebSocketSharp's receive thread; video and audio come
+/// Threads: the viewer's messages arrive on its socket's receive loop; video and audio come
 /// from the encoder and mixer threads; WebRTC events from SIPSorcery's threads; state changes from
 /// the capture session. <c>_peerLock</c> guards starting, replacing and closing the WebRTC session
 /// (<c>_peer</c>, <c>_closed</c>); <c>_peer</c> is read without it, so a reader takes the value once
@@ -52,10 +50,15 @@ internal sealed class ViewerConnection
     private volatile bool _overflowed; // MaxQueuedTextMessages reached
     private long _sendingSince;        // Environment.TickCount64 when the send in progress began; 0 when not sending
 
-    public ViewerConnection(StreamServer server, IViewerSocket socket)
+    /// <param name="mayControl">
+    /// Whether the viewer gave the full token, so that it may control the capture (if remote
+    /// control is on); false for the view-only token, with which it may only watch.
+    /// </param>
+    public ViewerConnection(StreamServer server, IViewerSocket socket, bool mayControl = true)
     {
         _server = server;
         _socket = socket;
+        MayControl = mayControl;
 
         // A viewer can say up front what it wants (?select=screen2&audio=0), so it is never sent anything else.
         if (socket.QueryValue("select") is { } select)
@@ -84,6 +87,12 @@ internal sealed class ViewerConnection
     }
 
     public string Name => _socket.RemoteEndPoint;
+
+    /// <summary>
+    /// Whether this viewer's token lets it control the capture: false for the view-only token. The
+    /// state it is sent says it cannot control (remoteControl false), so that its page offers no controls.
+    /// </summary>
+    public bool MayControl { get; }
 
     /// <summary>How this viewer gets its video: the mode it chose for itself, or else the capture client's.</summary>
     public VideoMode Mode => _ownMode < 0 ? _server.Mode : (VideoMode)_ownMode;
@@ -491,6 +500,12 @@ internal sealed class ViewerConnection
             return;
         }
 
+        if (!MayControl)
+        {
+            SendText(ViewerProtocol.Error("This viewer connected with the view-only token: it may watch, not control the capture client.", id));
+            return;
+        }
+
         if (ControlRequests.Handle(request, _server.Control, Name) is { } error)
         {
             SendText(ViewerProtocol.Error(error.Message, id, error.Code));
@@ -611,100 +626,4 @@ internal interface IViewerSocket
 
     /// <summary>Closes the WebSocket; never throws. <paramref name="withoutWaiting"/>: for one stuck in a send, which the close would otherwise wait for.</summary>
     void Disconnect(bool withoutWaiting = false);
-}
-
-/// <summary>The WebSocket of one viewer. WebSocketSharp makes one for each connection; it hands everything to its <see cref="ViewerConnection"/>.</summary>
-internal sealed class ViewerSocket : WebSocketBehavior, IViewerSocket
-{
-    // Set on the thread that opens the connection, read on the one that receives from it.
-    private volatile ViewerConnection? _connection;
-
-    // An error made the connection unusable. WebSocketSharp reports a send that failed (the viewer
-    // dropped the connection) through OnError rather than by throwing, and a viewer that vanished
-    // without closing may never raise OnClose: without this, such a connection would be thought
-    // alive for ever, keeping its place among the clients and its streams captured.
-    private volatile bool _broken;
-
-    public StreamServer Server { get; set; } = null!;
-
-    public string RemoteEndPoint { get; private set; } = "client";
-
-    public string? QueryValue(string name) => Context.QueryString[name];
-
-    /// <summary>Sends now, on the calling thread; only the connection's sender thread calls this.</summary>
-    public bool SendText(string text) => Send(() => Context.WebSocket.Send(text));
-
-    /// <summary>Sends now, on the calling thread; only the connection's sender thread calls this.</summary>
-    public bool SendBytes(byte[] data) => Send(() => Context.WebSocket.Send(data));
-
-    /// <summary>False if the send failed: it threw, or it raised <see cref="OnError"/> (which happens on this thread, inside the send).</summary>
-    private bool Send(Action send)
-    {
-        if (_broken)
-        {
-            return false;
-        }
-
-        try
-        {
-            send();
-            return !_broken && Context.WebSocket.ReadyState == WebSocketState.Open;
-        }
-        catch (Exception ex)
-        {
-            AppLog.Debug($"Send to {RemoteEndPoint} failed: {ex.Message}");
-            return false;
-        }
-    }
-
-    public void Disconnect(bool withoutWaiting = false)
-    {
-        try
-        {
-            // A close sends a close frame, which would wait behind a send that is stuck because
-            // the viewer stopped reading (ViewerConnection.CloseIfStuck): that close goes on by itself.
-            if (withoutWaiting)
-            {
-                Context.WebSocket.CloseAsync();
-            }
-            else
-            {
-                Context.WebSocket.Close();
-            }
-        }
-        catch (Exception ex)
-        {
-            AppLog.Debug($"Closing the connection to {RemoteEndPoint}: {ex.Message}");
-        }
-    }
-
-    protected override void OnOpen()
-    {
-        RemoteEndPoint = Context.UserEndPoint?.ToString() ?? "client";
-        _connection = Server.Open(this);
-
-        // The socket receives (and can close) while Open runs, and a close then found no
-        // connection to end; end it here instead.
-        if (_connection is not null && Context.WebSocket.ReadyState != WebSocketState.Open)
-        {
-            _connection.Close("client disconnected");
-        }
-    }
-
-    protected override void OnMessage(MessageEventArgs e)
-    {
-        if (e.IsText)
-        {
-            _connection?.HandleMessage(e.Data);
-        }
-    }
-
-    protected override void OnClose(CloseEventArgs e) => _connection?.Close("client disconnected");
-
-    protected override void OnError(WebSocketSharp.ErrorEventArgs e)
-    {
-        // The next send reports the failure, and the connection's sender then closes it.
-        _broken = true;
-        AppLog.Debug($"WebSocket error for {RemoteEndPoint}: {e.Message}");
-    }
 }

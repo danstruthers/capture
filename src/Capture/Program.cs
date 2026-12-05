@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography.X509Certificates;
 using Capture.Audio;
 using Capture.Interop;
 using Capture.Output;
@@ -99,6 +100,32 @@ internal static class Program
             Log.Info($"Configuration: {options.ConfigFile}{(options.ConfigFromCurrentFolder ? " (found in the current folder)" : string.Empty)}");
         }
 
+        // The server's certificate (--cert, --cert-thumbprint), opened before anything starts: one
+        // that cannot be used is a mistake in the options.
+        X509Certificate2? certificate = null;
+        if (options.Server && !options.ListDevices)
+        {
+            try
+            {
+                certificate = ServerCertificate.Load(options);
+            }
+            catch (ArgumentException ex)
+            {
+                Log.Flush(TimeSpan.FromSeconds(1)); // so that this comes after what was logged
+                Console.Error.WriteLine($"capture: {ex.Message}");
+                return 2;
+            }
+        }
+
+        using (certificate)
+        {
+            return StartCapture(options, certificate);
+        }
+    }
+
+    /// <summary>Starts Media Foundation, then lists the devices or runs the capture.</summary>
+    private static int StartCapture(Options options, X509Certificate2? certificate)
+    {
         try
         {
             Mf.Startup();
@@ -142,7 +169,7 @@ internal static class Program
                 return 2;
             }
 
-            return Run(options, screens, audioSelection, camera);
+            return Run(options, certificate, screens, audioSelection, camera);
         }
         catch (ListenFailedException ex)
         {
@@ -160,7 +187,7 @@ internal static class Program
         }
     }
 
-    private static int Run(Options options, IReadOnlyList<DisplayInfo> screens, string[] audioSelection, CameraDevice? camera)
+    private static int Run(Options options, X509Certificate2? certificate, IReadOnlyList<DisplayInfo> screens, string[] audioSelection, CameraDevice? camera)
     {
         using var stopRequested = new ManualResetEventSlim(false);
         using var finished = new ManualResetEventSlim(false);
@@ -202,7 +229,7 @@ internal static class Program
 
         try
         {
-            using var session = new CaptureSession(options, screens, audioSelection, camera);
+            using var session = new CaptureSession(options, screens, audioSelection, camera, certificate: certificate);
             session.Faulted += _ => stopRequested.Set();
             session.Start();
 

@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Text;
-using WebSocketSharp.Server;
+using Microsoft.AspNetCore.Http;
 using AppLog = Capture.Log;
 
 namespace Capture.Output;
@@ -9,7 +9,8 @@ namespace Capture.Output;
 /// The recordings, over HTTP on the viewer's port: GET /recordings lists the files this run of the
 /// capture client has recorded (<see cref="RecordingsList"/>, as JSON), and GET /recordings/{id}
 /// downloads a finished one. Only those files, never anything else in the folder, and only to a
-/// client that could control the capture (<see cref="ViewerAccess"/>).
+/// client that could control the capture: one with the full token, not the view-only one
+/// (<see cref="ViewerAccess"/>).
 /// </summary>
 internal static class RecordingDownloads
 {
@@ -54,21 +55,22 @@ internal static class RecordingDownloads
     }
 
     /// <summary>Answers a GET for the recordings (see <see cref="Handles"/>).</summary>
-    public static void Serve(HttpRequestEventArgs request, StreamServer server)
+    public static async Task Serve(HttpContext context, StreamServer server)
     {
-        var response = request.Response;
-        string? origin = request.Request.Headers["Origin"];
-        string? host = request.Request.Headers["Host"];
-        Answer answer = Decide(request.Request.Url.AbsolutePath, request.Request.QueryString["token"], origin, host, server.Settings, server.Control);
+        HttpRequest request = context.Request;
+        HttpResponse response = context.Response;
+        string? origin = HttpRequests.Header(request, "Origin");
+        string? host = HttpRequests.Header(request, "Host");
+        Answer answer = Decide(request.Path.Value!, HttpRequests.Query(request, "token"), origin, host, server.Settings, server.Control);
 
-        response.Headers["Cache-Control"] = "no-store";
-        response.Headers["X-Content-Type-Options"] = "nosniff";
+        response.Headers.CacheControl = "no-store";
+        response.Headers.XContentTypeOptions = "nosniff";
 
         // A page from an origin given with --allow-origin may read the answer.
         if (ViewerAccess.MayRead(origin, host, server.Settings))
         {
-            response.Headers["Access-Control-Allow-Origin"] = origin;
-            response.Headers["Vary"] = "Origin";
+            response.Headers.AccessControlAllowOrigin = origin;
+            response.Headers.Vary = "Origin";
         }
 
         switch (answer)
@@ -76,18 +78,18 @@ internal static class RecordingDownloads
             case Refusal refusal:
                 if (refusal.Status == 403)
                 {
-                    AppLog.Warn($"Refused {request.Request.Url.AbsolutePath} to {request.Request.RemoteEndPoint}: {refusal.Message}");
+                    AppLog.Warn($"Refused {request.Path} to {HttpRequests.RemoteEndPoint(context)}: {refusal.Message}");
                 }
 
-                Send(response, refusal.Status, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(refusal.Message));
+                await HttpRequests.Send(response, refusal.Status, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(refusal.Message), context.RequestAborted);
                 break;
 
             case Listing listing:
-                Send(response, 200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(ViewerProtocol.Serialize(listing.List)));
+                await HttpRequests.Send(response, 200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(ViewerProtocol.Serialize(listing.List)), context.RequestAborted);
                 break;
 
             case Download download:
-                SendFile(response, download);
+                await SendFile(context, download);
                 break;
         }
     }
@@ -99,46 +101,36 @@ internal static class RecordingDownloads
         return $"attachment; filename=\"{plain}\"; filename*=UTF-8''{Uri.EscapeDataString(name)}";
     }
 
-    private static void Send(WebSocketSharp.Net.HttpListenerResponse response, int status, string contentType, byte[] body)
+    private static async Task SendFile(HttpContext context, Download download)
     {
-        response.StatusCode = status;
-        response.ContentType = contentType;
-        response.ContentLength64 = body.Length;
-        response.Close(body, willBlock: true);
-    }
-
-    private static void SendFile(WebSocketSharp.Net.HttpListenerResponse response, Download download)
-    {
+        HttpResponse response = context.Response;
         FileStream file;
         try
         {
             // Shared: the recording may still have other files open in the folder, and Windows may index or scan it.
-            file = new FileStream(download.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, CopyBufferSize);
+            file = new FileStream(download.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, CopyBufferSize, useAsync: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Send(response, 404, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes($"The file cannot be read: {ex.Message}"));
+            await HttpRequests.Send(response, 404, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes($"The file cannot be read: {ex.Message}"), context.RequestAborted);
             return;
         }
 
-        using (file)
+        await using (file)
         {
             response.StatusCode = 200;
             response.ContentType = "video/mp4";
-            response.ContentLength64 = file.Length;
-            response.Headers["Content-Disposition"] = ContentDisposition(download.Name);
+            response.ContentLength = file.Length;
+            response.Headers.ContentDisposition = ContentDisposition(download.Name);
 
             // In pieces, each sent as it is read, so that a large file is never held in memory.
-            Stream output = response.OutputStream;
             byte[] buffer = new byte[CopyBufferSize];
             int read;
-            while ((read = file.Read(buffer, 0, buffer.Length)) > 0)
+            while ((read = await file.ReadAsync(buffer, context.RequestAborted)) > 0)
             {
-                output.Write(buffer, 0, read);
-                output.Flush();
+                await response.Body.WriteAsync(buffer.AsMemory(0, read), context.RequestAborted);
+                await response.Body.FlushAsync(context.RequestAborted);
             }
-
-            response.Close();
         }
     }
 

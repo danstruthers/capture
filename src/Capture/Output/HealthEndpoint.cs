@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Text;
 using Capture.Interop;
 using Capture.Video;
-using WebSocketSharp.Server;
+using Microsoft.AspNetCore.Http;
 using AppLog = Capture.Log;
 
 namespace Capture.Output;
@@ -27,8 +27,8 @@ internal sealed record HealthReport(
 /// The capture client's health and running totals over HTTP, for monitoring many PCs: GET /health
 /// (<see cref="HealthReport"/> as JSON: 200 when all is well, 503 when something is wrong) and
 /// GET /metrics (the same and each stream's running totals, in the Prometheus text format). They
-/// only read, so remote control does not have to be on; the token and the address checks apply
-/// as for everything else (<see cref="ViewerAccess"/>).
+/// only read, so remote control does not have to be on and the view-only token will do; the token
+/// and the address checks apply as for everything else (<see cref="ViewerAccess"/>).
 /// </summary>
 internal static class HealthEndpoint
 {
@@ -126,38 +126,34 @@ internal static class HealthEndpoint
     }
 
     /// <summary>Answers a GET of <see cref="HealthPath"/> or <see cref="MetricsPath"/>.</summary>
-    public static void Serve(HttpRequestEventArgs request, StreamServer server)
+    public static Task Serve(HttpContext context, StreamServer server)
     {
-        var response = request.Response;
-        response.Headers["Cache-Control"] = "no-store";
-        response.Headers["X-Content-Type-Options"] = "nosniff";
+        HttpRequest request = context.Request;
+        HttpResponse response = context.Response;
+        response.Headers.CacheControl = "no-store";
+        response.Headers.XContentTypeOptions = "nosniff";
+
+        // Either token will do: the status only reads.
         string? refusal = ViewerAccess.Refusal(
-            "the status", request.Request.QueryString["token"], request.Request.Headers["Origin"], request.Request.Headers["Host"], server.Settings, needsControl: false);
+            "the status", HttpRequests.Query(request, "token"), HttpRequests.Header(request, "Origin"), HttpRequests.Header(request, "Host"), server.Settings, needsControl: false);
         if (refusal is not null)
         {
-            AppLog.Warn($"Refused {request.Request.Url.AbsolutePath} to {request.Request.RemoteEndPoint}: {refusal}");
-            Send(response, 403, "text/plain; charset=utf-8", refusal);
+            AppLog.Warn($"Refused {request.Path} to {HttpRequests.RemoteEndPoint(context)}: {refusal}");
+            return Send(context, 403, "text/plain; charset=utf-8", refusal);
         }
-        else if (request.Request.Url.AbsolutePath.Equals(MetricsPath, StringComparison.OrdinalIgnoreCase))
+
+        if (request.Path.Value!.Equals(MetricsPath, StringComparison.OrdinalIgnoreCase))
         {
-            Send(response, 200, "text/plain; version=0.0.4; charset=utf-8", Metrics(server.Control, Win32.FreeSpace));
+            return Send(context, 200, "text/plain; version=0.0.4; charset=utf-8", Metrics(server.Control, Win32.FreeSpace));
         }
-        else
-        {
-            HealthReport health = Health(server.Control, Win32.FreeSpace);
-            Send(response, health.Problems.Count == 0 ? 200 : 503, "application/json; charset=utf-8", ViewerProtocol.Serialize(health));
-        }
+
+        HealthReport health = Health(server.Control, Win32.FreeSpace);
+        return Send(context, health.Problems.Count == 0 ? 200 : 503, "application/json; charset=utf-8", ViewerProtocol.Serialize(health));
     }
 
     private static string Name<T>(T value)
         where T : struct, Enum => value.ToString().ToLowerInvariant();
 
-    private static void Send(WebSocketSharp.Net.HttpListenerResponse response, int status, string contentType, string body)
-    {
-        byte[] bytes = Encoding.UTF8.GetBytes(body);
-        response.StatusCode = status;
-        response.ContentType = contentType;
-        response.ContentLength64 = bytes.Length;
-        response.Close(bytes, willBlock: true);
-    }
+    private static Task Send(HttpContext context, int status, string contentType, string body) =>
+        HttpRequests.Send(context.Response, status, contentType, Encoding.UTF8.GetBytes(body), context.RequestAborted);
 }

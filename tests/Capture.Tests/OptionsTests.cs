@@ -70,13 +70,67 @@ public sealed class OptionsTests : IDisposable
     }
 
     [Fact]
+    public void A_view_only_token_is_written_like_the_token_and_differs_from_it()
+    {
+        Assert.Null(Load().ViewToken);
+        Assert.Equal("view-only-secret", Load("--view-token", "view-only-secret").ViewToken);
+        Assert.Equal("view-only-secret", Options.Load(["--config", Config("""{ "viewToken": "view-only-secret" }""")]).ViewToken);
+        Assert.Contains("8-128 characters", Assert.Throws<ArgumentException>(() => Load("--view-token", "short")).Message);
+
+        ArgumentException same = Assert.Throws<ArgumentException>(() => Load("--token", "the-same-secret", "--view-token", "the-same-secret"));
+        Assert.Contains("differ", same.Message);
+        Assert.DoesNotContain("the-same-secret", same.Message);
+    }
+
+    [Fact]
+    public void A_full_token_is_made_up_beyond_this_pc_and_beside_a_view_only_token()
+    {
+        Assert.Null(CaptureSession.FullToken(Load()));
+        Assert.Equal("given-secret", CaptureSession.FullToken(Load("--token", "given-secret", "--view-token", "view-only-secret")));
+        Assert.NotNull(CaptureSession.FullToken(Load("--bind", "0.0.0.0")));
+
+        string? madeUp = CaptureSession.FullToken(Load("--view-token", "view-only-secret"));
+        Assert.NotNull(madeUp);
+        Assert.NotEqual("view-only-secret", madeUp);
+    }
+
+    private const string Thumbprint = "0123456789ABCDEF0123456789ABCDEF01234567";
+
+    [Fact]
+    public void A_certificate_is_a_pfx_file_with_its_password_or_one_in_the_store_by_its_thumbprint()
+    {
+        Assert.False(Load().UsesTls);
+
+        Options file = Load("--cert", "server.pfx", "--cert-password", " two words ");
+        Assert.True(file.UsesTls);
+        Assert.Equal(Path.GetFullPath("server.pfx"), file.CertificateFile);
+        Assert.Equal(" two words ", file.CertificatePassword); // as given: a password may have spaces
+
+        // As copied from the certificate dialog: in pairs, lower case, with an invisible mark in front.
+        string copied = "‎" + string.Join(' ', Thumbprint.ToLowerInvariant().Chunk(2).Select(pair => new string(pair)));
+        Options store = Load("--cert-thumbprint", copied);
+        Assert.True(store.UsesTls);
+        Assert.Equal(Thumbprint, store.CertificateThumbprint);
+
+        Assert.Contains("40 hex digits", Assert.Throws<ArgumentException>(() => Load("--cert-thumbprint", "0123")).Message);
+        Assert.Contains("give one", Assert.Throws<ArgumentException>(() => Load("--cert", "server.pfx", "--cert-thumbprint", Thumbprint)).Message);
+        Assert.Contains("no --cert", Assert.Throws<ArgumentException>(() => Load("--cert-password", "secret")).Message);
+    }
+
+    [Fact]
     public void Settings_that_widen_who_can_watch_are_warned_about()
     {
         Assert.Empty(StartupNotices.ExposureWarnings(Load(), token: null));
 
-        string lan = Assert.Single(StartupNotices.ExposureWarnings(Load("--bind", "0.0.0.0"), token: "made-up-token"));
-        Assert.Contains("anyone on the network who has the token can watch and control", lan);
-        Assert.Contains("can watch the capture.", Assert.Single(StartupNotices.ExposureWarnings(Load("--bind", "0.0.0.0", "--no-remote-control"), "made-up-token")));
+        string[] lan = [.. StartupNotices.ExposureWarnings(Load("--bind", "0.0.0.0"), token: "made-up-token")];
+        Assert.Equal(2, lan.Length);
+        Assert.Contains("anyone on the network who has the token can watch and control", lan[0]);
+        Assert.Contains("without TLS", lan[1]);
+        Assert.Contains("--cert", lan[1]);
+
+        // With a certificate the network sees nothing in the clear; who can watch is still said.
+        Assert.Contains("can watch the capture.", Assert.Single(StartupNotices.ExposureWarnings(Load("--bind", "0.0.0.0", "--no-remote-control", "--cert", "server.pfx"), "made-up-token")));
+        Assert.Contains("view-only token can watch", Assert.Single(StartupNotices.ExposureWarnings(Load("--bind", "0.0.0.0", "--view-token", "view-only-secret", "--cert-thumbprint", Thumbprint), "made-up-token")));
 
         Assert.Contains("any web site", Assert.Single(StartupNotices.ExposureWarnings(Load("--allow-origin", "*"), token: null)));
         Assert.Contains("only the token", Assert.Single(StartupNotices.ExposureWarnings(Load("--allow-origin", "*"), token: "made-up-token")));
@@ -116,6 +170,8 @@ public sealed class OptionsTests : IDisposable
 
         Options withEverything = Options.Load(["--config", Config($"{{ {string.Join(",\n", examples)} }}")]);
         Assert.Equal("choose-a-long-secret", withEverything.Token);
+        Assert.Equal("another-long-secret", withEverything.ViewToken);
+        Assert.True(withEverything.UsesTls);
         Assert.Equal(ContainerFormat.Fmp4, withEverything.Container);
     }
 

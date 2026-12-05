@@ -124,12 +124,20 @@ internal sealed class Options
         ]),
         ("Streaming and remote control",
         [
-            Value("--port", "<n>", $"Port of the viewer page (http://host:port/) and of the WebSocket it connects to (default: {DefaultPort})",
+            Value("--port", "<n>", $"Port of the viewer page (http://host:port/, or https:// with a certificate) and of the WebSocket it connects to (default: {DefaultPort})",
                 (o, name, value) => o.Port = ParseInt(name, value, 1, 65535)),
             Value("--bind", "<address>", "Listen address (default: 127.0.0.1, also called localhost; use 0.0.0.0 to accept viewers from other PCs, which also need the firewall to let them in: see the README)",
                 (o, name, value) => o.Bind = ParseAddress(name, value)),
-            Value("--token", "<secret>", $"Viewers must put this in the address they open: http://host:port/?token=<secret>. {MinTokenLength}-{MaxTokenLength} letters, digits and - . _ ~. With a --bind other than localhost one is made up at each start unless given here.",
+            Value("--token", "<secret>", $"Viewers must put this in the address they open: http://host:port/?token=<secret>. {MinTokenLength}-{MaxTokenLength} letters, digits and - . _ ~. With a --bind other than localhost, or a --view-token, one is made up at each start unless given here. It lets a viewer watch and control.",
                 (o, name, value) => o.Token = ParseToken(name, value)),
+            Value("--view-token", "<secret>", "A second token, with which viewers may only watch: not control the capture, download recordings or POST /control (GET /health and /metrics take either token). Written like --token, and different from it. With it, a --token is made up at each start unless given.",
+                (o, name, value) => o.ViewToken = ParseToken(name, value)),
+            Value("--cert", "<file>", $"Serve HTTPS and WSS, and nothing unencrypted, with this certificate: a .pfx file with its private key. Its password is --cert-password, or the {CertificatePasswordVariable} environment variable.",
+                (o, name, value) => o.CertificateFile = ParseFile(name, value)),
+            Value("--cert-password", "<password>", $"The password of the --cert file. Setting the {CertificatePasswordVariable} environment variable instead keeps it off the command line.",
+                (o, _, value) => o.CertificatePassword = value),
+            Value("--cert-thumbprint", "<hex>", "Serve HTTPS and WSS with this certificate from the Windows certificate store (\"My\" of the current user, then of the computer), instead of --cert. It needs its private key.",
+                (o, name, value) => o.CertificateThumbprint = ParseThumbprint(name, value)),
             List("--allow-origin", "<url>", "Another web origin whose pages may connect, e.g. http://192.168.1.20:8000 for a copy of the viewer page served elsewhere (repeatable; * allows any). The page this program serves is always allowed.",
                 (o, name, value) => o.AllowedOrigins.Add(ParseText(name, value).TrimEnd('/')), o => o.AllowedOrigins.Clear()),
             Value("--stun", "<url>", "STUN server, e.g. stun:stun.l.google.com:19302",
@@ -252,6 +260,27 @@ internal sealed class Options
 
     /// <summary>The secret viewers have to give (--token); null if none was set. Listening beyond this PC without one, the capture session makes one up (<see cref="Output.ViewerAccess.NewToken"/>).</summary>
     public string? Token { get; private set; }
+
+    /// <summary>
+    /// The secret with which viewers may only watch (--view-token); null if none was set. With one,
+    /// the capture session makes up a full <see cref="Token"/> if none was set.
+    /// </summary>
+    public string? ViewToken { get; private set; }
+
+    /// <summary>The environment variable that holds the --cert file's password when --cert-password does not.</summary>
+    public const string CertificatePasswordVariable = "CAPTURE_CERT_PASSWORD";
+
+    /// <summary>--cert: the .pfx file the server's certificate is in, as a full path; null for none. Opened at startup (<see cref="Output.ServerCertificate"/>).</summary>
+    public string? CertificateFile { get; private set; }
+
+    /// <summary>--cert-password: the password of <see cref="CertificateFile"/>; null to use <see cref="CertificatePasswordVariable"/>, if it is set.</summary>
+    public string? CertificatePassword { get; private set; }
+
+    /// <summary>--cert-thumbprint: the SHA-1 thumbprint, in upper-case hex, of the certificate to take from the Windows certificate store; null for none.</summary>
+    public string? CertificateThumbprint { get; private set; }
+
+    /// <summary>Whether the server is to serve HTTPS and WSS: a certificate was named.</summary>
+    public bool UsesTls => CertificateFile is not null || CertificateThumbprint is not null;
 
     public List<string> AllowedOrigins { get; } = [];
 
@@ -657,6 +686,18 @@ internal sealed class Options
         return token;
     }
 
+    /// <summary>
+    /// A certificate's SHA-1 thumbprint: 40 hex digits, which may be written with spaces or colons
+    /// between them (and with the invisible mark that copying one from the certificate dialog adds).
+    /// </summary>
+    private static string ParseThumbprint(string name, string text)
+    {
+        string digits = new([.. text.Where(c => !char.IsWhiteSpace(c) && c is not ':' and not '‎' and not '‏')]);
+        return digits.Length == 40 && digits.All(char.IsAsciiHexDigit)
+            ? digits.ToUpperInvariant()
+            : throw new ArgumentException($"{name} must be a certificate's thumbprint: 40 hex digits, as certmgr.msc shows it (got '{text}').");
+    }
+
     private static string ParseText(string name, string text) =>
         string.IsNullOrWhiteSpace(text) ? throw new ArgumentException($"{name} needs a value.") : text.Trim();
 
@@ -808,6 +849,22 @@ internal sealed class Options
         if (!Record && (!RemoteControl || !Server) && !Stream)
         {
             throw new ArgumentException("With recording and streaming both off at launch and remote control disabled, nothing could ever start.");
+        }
+
+        // The tokens are not repeated back: they are secrets, and the error may end up in a log.
+        if (ViewToken is not null && ViewToken == Token)
+        {
+            throw new ArgumentException("--view-token has to differ from --token: with the same secret, a viewer who may only watch could also control.");
+        }
+
+        if (CertificateFile is not null && CertificateThumbprint is not null)
+        {
+            throw new ArgumentException("--cert and --cert-thumbprint both name the server's certificate; give one of them.");
+        }
+
+        if (CertificatePassword is not null && CertificateFile is null)
+        {
+            throw new ArgumentException("--cert-password is the password of a --cert file, and no --cert was given.");
         }
     }
 

@@ -70,6 +70,19 @@ public sealed class ExternalControlTests
     }
 
     [Fact]
+    public void The_view_only_token_may_not_post()
+    {
+        var settings = new StreamSettings(IPAddress.Loopback, 8081, [], null, H264Profile.Baseline, RemoteControl: true, Token, ViewToken: "a-view-token-4567");
+
+        (int status, string? body) = ControlEndpoint.Decide(PauseForPci, "a-view-token-4567", null, "localhost:8081", settings, _control, "a test", ThisPc);
+
+        Assert.Equal(403, status);
+        Assert.Contains("view-only token", body!);
+        Assert.Empty(_control.Requests);
+        Assert.Equal(204, ControlEndpoint.Decide(PauseForPci, Token, null, "localhost:8081", settings, _control, "a test", ThisPc).Status);
+    }
+
+    [Fact]
     public void The_pipe_answers_ok_or_why_not()
     {
         Assert.Equal(ControlPipe.Done, ControlPipe.Answer(ControlPipe.RecordingCommand(CommandAction.Pause, PauseReason.Break), _control));

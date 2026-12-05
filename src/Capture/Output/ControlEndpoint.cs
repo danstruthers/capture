@@ -1,6 +1,6 @@
 using System.Text;
 using System.Text.Json;
-using WebSocketSharp.Server;
+using Microsoft.AspNetCore.Http;
 using AppLog = Capture.Log;
 
 namespace Capture.Output;
@@ -10,10 +10,10 @@ namespace Capture.Output;
 /// a payment page that pauses the recording while card details are taken): POST /control?token=...
 /// with one request as the body, in the same JSON as over the WebSocket, such as
 /// <c>{"type":"command","target":"recording","action":"pause","reason":"pci"}</c>. Only for the
-/// clients that may control the capture (<see cref="ViewerAccess"/>). The answer is 204 when it
-/// was done; otherwise the error message the WebSocket would send, as JSON, with 400 for a request
-/// that could not be understood, 409 for one that was refused, 500 for one that failed, and 403
-/// for a client that may not ask.
+/// clients that may control the capture (<see cref="ViewerAccess"/>): with the full token, not the
+/// view-only one. The answer is 204 when it was done; otherwise the error message the WebSocket
+/// would send, as JSON, with 400 for a request that could not be understood, 409 for one that was
+/// refused, 500 for one that failed, and 403 for a client that may not ask.
 /// </summary>
 internal static class ControlEndpoint
 {
@@ -46,66 +46,63 @@ internal static class ControlEndpoint
     }
 
     /// <summary>Answers a POST to <see cref="Path"/>.</summary>
-    public static void Serve(HttpRequestEventArgs request, StreamServer server)
+    public static async Task Serve(HttpContext context, StreamServer server)
     {
-        var response = request.Response;
-        string? origin = request.Request.Headers["Origin"];
-        string? host = request.Request.Headers["Host"];
+        HttpRequest request = context.Request;
+        HttpResponse response = context.Response;
+        string? origin = HttpRequests.Header(request, "Origin");
+        string? host = HttpRequests.Header(request, "Host");
         AllowReading(response, origin, host, server.Settings);
 
-        (int status, string? body) = request.Request.ContentLength64 is < 0 or > MaxBodyLength
+        (int status, string? body) = request.ContentLength is not { } length || length > MaxBodyLength
             ? (413, ViewerProtocol.Error($"A request has to say how long it is, and be at most {MaxBodyLength / 1024} KB.", code: ErrorCodes.Invalid))
-            : Decide(ReadBody(request.Request), request.Request.QueryString["token"], origin, host, server.Settings, server.Control, $"an HTTP client at {request.Request.RemoteEndPoint}");
+            : Decide(await ReadBody(request, context.RequestAborted), HttpRequests.Query(request, "token"), origin, host, server.Settings, server.Control, $"an HTTP client at {HttpRequests.RemoteEndPoint(context)}");
 
-        response.StatusCode = status;
-        response.Headers["Cache-Control"] = "no-store";
+        response.Headers.CacheControl = "no-store";
         if (body is null)
         {
-            response.Close();
+            response.StatusCode = status;
             return;
         }
 
-        byte[] bytes = Encoding.UTF8.GetBytes(body);
-        response.ContentType = "application/json; charset=utf-8";
-        response.ContentLength64 = bytes.Length;
-        response.Close(bytes, willBlock: true);
+        await HttpRequests.Send(response, status, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(body), context.RequestAborted);
     }
 
     /// <summary>
     /// Answers a browser's preflight (OPTIONS) before a page from another origin posts JSON: allowed
     /// for an origin given with --allow-origin, as reading the answer is.
     /// </summary>
-    public static void Preflight(HttpRequestEventArgs request, StreamServer server)
+    public static Task Preflight(HttpContext context, StreamServer server)
     {
-        var response = request.Response;
-        bool allowed = AllowReading(response, request.Request.Headers["Origin"], request.Request.Headers["Host"], server.Settings);
+        HttpResponse response = context.Response;
+        bool allowed = AllowReading(response, HttpRequests.Header(context.Request, "Origin"), HttpRequests.Header(context.Request, "Host"), server.Settings);
         if (allowed)
         {
-            response.Headers["Access-Control-Allow-Methods"] = "POST";
-            response.Headers["Access-Control-Allow-Headers"] = "Content-Type";
-            response.Headers["Access-Control-Max-Age"] = "600";
+            response.Headers.AccessControlAllowMethods = "POST";
+            response.Headers.AccessControlAllowHeaders = "Content-Type";
+            response.Headers.AccessControlMaxAge = "600";
         }
 
         response.StatusCode = allowed ? 204 : 403;
-        response.Close();
+        return Task.CompletedTask;
     }
 
     /// <summary>Lets a page from an origin given with --allow-origin read the answer; returns whether it may.</summary>
-    private static bool AllowReading(WebSocketSharp.Net.HttpListenerResponse response, string? origin, string? host, StreamSettings settings)
+    private static bool AllowReading(HttpResponse response, string? origin, string? host, StreamSettings settings)
     {
         if (!ViewerAccess.MayRead(origin, host, settings))
         {
             return false;
         }
 
-        response.Headers["Access-Control-Allow-Origin"] = origin;
-        response.Headers["Vary"] = "Origin";
+        response.Headers.AccessControlAllowOrigin = origin;
+        response.Headers.Vary = "Origin";
         return true;
     }
 
-    private static string ReadBody(WebSocketSharp.Net.HttpListenerRequest request)
+    private static async Task<string> ReadBody(HttpRequest request, CancellationToken cancel)
     {
-        using var reader = new StreamReader(request.InputStream, Encoding.UTF8);
-        return reader.ReadToEnd();
+        using var reader = new StreamReader(request.Body, Encoding.UTF8);
+        return await reader.ReadToEndAsync(cancel);
     }
 }

@@ -62,4 +62,14 @@ public sealed class HealthEndpointTests
         Assert.NotNull(ViewerAccess.Refusal("the status", null, null, "localhost:8081", settings, needsControl: false));
         Assert.NotNull(ViewerAccess.Refusal("control requests", "a-test-token-0123", null, "localhost:8081", settings));
     }
+
+    [Fact]
+    public void The_view_only_token_reads_the_status_too()
+    {
+        var settings = new StreamSettings(IPAddress.Loopback, 8081, [], null, H264Profile.Baseline, RemoteControl: true, Token: "a-test-token-0123", ViewToken: "a-view-token-4567");
+
+        Assert.Null(ViewerAccess.Refusal("the status", "a-view-token-4567", null, "localhost:8081", settings, needsControl: false));
+        Assert.Null(ViewerAccess.Refusal("the status", "a-test-token-0123", null, "localhost:8081", settings, needsControl: false));
+        Assert.NotNull(ViewerAccess.Refusal("the status", "another-token-890", null, "localhost:8081", settings, needsControl: false));
+    }
 }

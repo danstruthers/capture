@@ -1,11 +1,20 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography.X509Certificates;
 using Capture.Audio;
 using Capture.Video;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using SIPSorcery.Media;
 using SIPSorcery.Net;
-using WebSocketSharp.Server;
 using AppLog = Capture.Log;
 
 namespace Capture.Output;
@@ -43,13 +52,31 @@ internal interface IRemoteControl : ICaptureStatus
 internal sealed class ListenFailedException(string message, Exception inner) : Exception(message, inner);
 
 /// <param name="RemoteControl">Whether viewers may control the capture, or only watch.</param>
-/// <param name="Token">The secret a client has to give (?token=) to connect; null lets in any client that passes the origin check.</param>
-internal sealed record StreamSettings(IPAddress BindAddress, int Port, IReadOnlyList<string> AllowedOrigins, string? StunServer, H264Profile Profile, bool RemoteControl, string? Token = null);
+/// <param name="Token">The secret a client has to give (?token=) to connect with full rights; null lets in any client that passes the origin check.</param>
+/// <param name="ViewToken">A second secret, with which a client may watch but not control the capture or download recordings (<see cref="ViewerRights.Watch"/>); null for none.</param>
+/// <param name="Certificate">The certificate, with its private key, to serve HTTPS and WSS with (--cert); null for HTTP and WS.</param>
+internal sealed record StreamSettings(
+    IPAddress BindAddress,
+    int Port,
+    IReadOnlyList<string> AllowedOrigins,
+    string? StunServer,
+    H264Profile Profile,
+    bool RemoteControl,
+    string? Token = null,
+    string? ViewToken = null,
+    X509Certificate2? Certificate = null)
+{
+    /// <summary>Whether the server serves HTTPS and WSS (only), rather than HTTP and WS.</summary>
+    public bool Secure => Certificate is not null;
+}
 
 /// <summary>
-/// The network side of the capture client: a WebSocket server that each viewer connects to (one
-/// <see cref="ViewerConnection"/> each), the streaming state, and the video mode. The messages are
-/// defined in <see cref="ViewerProtocol"/>.
+/// The network side of the capture client: a web server (Kestrel) on one port, for the viewer
+/// page, the WebSocket that each viewer connects to (one <see cref="ViewerConnection"/> each) and
+/// the HTTP endpoints (<see cref="RecordingDownloads"/>, <see cref="HealthEndpoint"/>,
+/// <see cref="ControlEndpoint"/>); the streaming state; and the video mode. The messages are
+/// defined in <see cref="ViewerProtocol"/>. With a certificate it serves HTTPS and WSS, and nothing
+/// unencrypted.
 /// <para>
 /// Media reaches viewers in one of two ways. In H.264 mode each viewer gets a WebRTC session
 /// (<see cref="WebRtcPeer"/>) with a track per stream; only the streams it selected are sent. In
@@ -71,10 +98,13 @@ internal sealed class StreamServer : IDisposable
 
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(2);
 
+    /// <summary>How long stopping the web server waits for requests in progress (a download, say) before it drops them.</summary>
+    private static readonly TimeSpan ServerStopTimeout = TimeSpan.FromSeconds(1.5);
+
     private readonly ConcurrentDictionary<ViewerConnection, byte> _connections = new();
     private readonly object _stateLock = new();
     private readonly StreamDownsampler _downsampler = new(); // on the mixer's thread only (SendAudio)
-    private HttpServer? _server;
+    private WebApplication? _server;
     private StreamingState _state;
     private VideoMode _mode;
     private volatile EncodedStream[] _sources = [];
@@ -139,63 +169,133 @@ internal sealed class StreamServer : IDisposable
 
     public bool WantsJpeg(string sourceId) => _connections.Keys.Any(connection => connection.Mode == VideoMode.Jpeg && connection.Receives(sourceId));
 
+    /// <summary>
+    /// Starts listening. Throws <see cref="ListenFailedException"/> if the port cannot be had.
+    /// </summary>
     public void Start()
     {
         SipSorceryLogging.Install();
 
-        // One port for both: the viewer page over HTTP, and the WebSocket it connects back to.
-        _server = new HttpServer(Settings.BindAddress, Settings.Port);
+        // An empty builder: no configuration files or environment variables (ASPNETCORE_URLS and the
+        // like) take part, and nothing is logged but what ServerLogging passes on.
+        WebApplicationBuilder builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions { ApplicationName = "capture" });
+        builder.Logging.ClearProviders().AddProvider(new ServerLogging()).SetMinimumLevel(LogLevel.Warning);
 
-        // The server otherwise prints its own diagnostics (port probes, malformed requests) straight to the console.
-        _server.Log.Output = (data, _) => AppLog.Debug($"[signaling] {data.Message}");
-
-        _server.OnGet += (_, request) =>
+        // The capture client handles Ctrl+C and closing its console itself (it finishes its files first).
+        builder.Services.AddSingleton<IHostLifetime, NoHostLifetime>();
+        builder.WebHost.UseKestrel(kestrel =>
         {
-            try
+            kestrel.AddServerHeader = false;
+
+            // One port for everything: the viewer page, the WebSocket it connects back to, and the
+            // HTTP endpoints. With a certificate only HTTPS and WSS, over HTTP/1.1 or HTTP/2.
+            kestrel.Listen(Settings.BindAddress, Settings.Port, listen =>
             {
-                if (RecordingDownloads.Handles(request.Request.Url.AbsolutePath))
+                if (Settings.Certificate is { } certificate)
                 {
-                    RecordingDownloads.Serve(request, this);
-                }
-                else if (HealthEndpoint.Handles(request.Request.Url.AbsolutePath))
-                {
-                    HealthEndpoint.Serve(request, this);
+                    listen.Protocols = HttpProtocols.Http1AndHttp2;
+                    listen.UseHttps(certificate);
                 }
                 else
                 {
-                    ViewerPage.Serve(request);
+                    listen.Protocols = HttpProtocols.Http1;
                 }
-            }
-            catch (Exception ex)
-            {
-                AppLog.Debug($"Serving {request.Request.Url} failed: {ex.Message}");
-            }
-        };
-
-        // Control requests from programs (ControlEndpoint), and a browser's preflight before one.
-        _server.OnPost += (_, request) => Answer(request, ControlEndpoint.Serve);
-        _server.OnOptions += (_, request) => Answer(request, ControlEndpoint.Preflight);
-
-        _server.AddWebSocketService<ViewerSocket>("/", socket =>
-        {
-            socket.Server = this;
-
-            // Runs during the handshake, when the socket already has the request's headers.
-            socket.OriginValidator = origin => CheckOrigin(origin, socket.Context.Headers["Host"]);
+            });
         });
+
+        WebApplication server = builder.Build();
+        server.UseWebSockets();
+        server.Run(Serve);
 
         try
         {
-            _server.Start();
+            server.StartAsync().GetAwaiter().GetResult();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or SocketException)
         {
-            // WebSocketSharp says only that its listener failed; the socket's error says why.
-            string reason = ex.InnerException?.Message ?? ex.Message;
+            // Kestrel says it could not bind; the socket's error, innermost, says why.
+            string reason = ex.GetBaseException().Message;
+            DisposeQuietly(server);
             throw new ListenFailedException(
                 $"Port {Settings.Port} on {Settings.BindAddress} is in use or not allowed ({reason}). Is another capture client running? Choose another --port, or stop it with capture --stop --port {Settings.Port}.",
                 ex);
         }
+
+        _server = server;
+    }
+
+    /// <summary>Answers one request: the viewer's WebSocket at /, or one of the HTTP endpoints.</summary>
+    private async Task Serve(HttpContext context)
+    {
+        HttpRequest request = context.Request;
+        string path = request.Path.Value ?? "/";
+        try
+        {
+            if (context.WebSockets.IsWebSocketRequest && path == "/")
+            {
+                await ServeViewer(context);
+            }
+            else if (HttpMethods.IsGet(request.Method))
+            {
+                if (RecordingDownloads.Handles(path))
+                {
+                    await RecordingDownloads.Serve(context, this);
+                }
+                else if (HealthEndpoint.Handles(path))
+                {
+                    await HealthEndpoint.Serve(context, this);
+                }
+                else
+                {
+                    await ViewerPage.Serve(context);
+                }
+            }
+            else if (HttpMethods.IsPost(request.Method) || HttpMethods.IsOptions(request.Method))
+            {
+                // Control requests from programs (ControlEndpoint), and a browser's preflight before one.
+                if (!ControlEndpoint.Handles(path))
+                {
+                    context.Response.StatusCode = 404;
+                }
+                else if (HttpMethods.IsPost(request.Method))
+                {
+                    await ControlEndpoint.Serve(context, this);
+                }
+                else
+                {
+                    await ControlEndpoint.Preflight(context, this);
+                }
+            }
+            else
+            {
+                context.Response.StatusCode = 501;
+            }
+        }
+        catch (Exception ex)
+        {
+            // The path only: the query may hold the token.
+            AppLog.Debug($"Serving {request.Method} {path} failed: {ex.Message}");
+            if (!context.Response.HasStarted)
+            {
+                context.Response.StatusCode = 500;
+            }
+        }
+    }
+
+    /// <summary>
+    /// A viewer's WebSocket: refused (403) from a page this capture client does not allow, before the
+    /// handshake; otherwise accepted, and served until it closes (<see cref="ViewerSocket.RunAsync"/>).
+    /// </summary>
+    private async Task ServeViewer(HttpContext context)
+    {
+        if (!CheckOrigin(HttpRequests.Header(context.Request, "Origin"), HttpRequests.Header(context.Request, "Host")))
+        {
+            context.Response.StatusCode = 403;
+            return;
+        }
+
+        WebSocket socket = await context.WebSockets.AcceptWebSocketAsync();
+        await new ViewerSocket(socket, context.Request.Query, HttpRequests.RemoteEndPoint(context)).RunAsync(this);
     }
 
     /// <summary>
@@ -328,10 +428,10 @@ internal sealed class StreamServer : IDisposable
             connection.CloseIfStuck();
         }
 
-        string json = ViewerProtocol.Serialize(Control.GetState());
+        var states = new StateMessages(Control.GetState());
         foreach (ViewerConnection connection in _connections.Keys)
         {
-            connection.SendState(json);
+            connection.SendState(states.For(connection));
         }
     }
 
@@ -359,14 +459,33 @@ internal sealed class StreamServer : IDisposable
                 connection.Close("capture stopped");
             }
 
-            try
+            if (_server is { } server)
             {
-                _server?.Stop();
+                try
+                {
+                    // Requests still in progress when the time is up are dropped.
+                    using var patience = new CancellationTokenSource(ServerStopTimeout);
+                    server.StopAsync(patience.Token).GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Debug($"Stopping the web server: {ex.Message}");
+                }
+
+                DisposeQuietly(server);
             }
-            catch (Exception ex)
-            {
-                AppLog.Debug($"Stopping the signaling server: {ex.Message}");
-            }
+        }
+    }
+
+    private static void DisposeQuietly(WebApplication server)
+    {
+        try
+        {
+            server.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug($"Disposing of the web server: {ex.Message}");
         }
     }
 
@@ -377,7 +496,7 @@ internal sealed class StreamServer : IDisposable
     /// </summary>
     internal string? Admit(string? token)
     {
-        if (Settings.Token is { } expected && !ViewerAccess.TokenMatches(token, expected))
+        if (ViewerAccess.RightsOf(token, Settings) == ViewerRights.None)
         {
             return token is null
                 ? "This capture client needs a token. Open the address it shows at startup, which ends in ?token=..."
@@ -392,11 +511,13 @@ internal sealed class StreamServer : IDisposable
     /// <summary>
     /// A client that has just connected (and passed the origin check): refused, told why and
     /// disconnected if <see cref="Admit"/> says so; otherwise it becomes a viewer, which gets the
-    /// state, and a WebRTC offer if streaming in H.264 mode. Null if it was refused or could not be set up.
+    /// state, and a WebRTC offer if streaming in H.264 mode. One that gave the view-only token may
+    /// only watch (<see cref="ViewerConnection.MayControl"/>). Null if it was refused or could not be set up.
     /// </summary>
     internal ViewerConnection? Open(IViewerSocket socket)
     {
-        if (Admit(socket.QueryValue("token")) is { } refusal)
+        string? token = socket.QueryValue("token");
+        if (Admit(token) is { } refusal)
         {
             // Said before closing, so that the viewer can show why and stop trying.
             AppLog.Warn($"Refused client {socket.RemoteEndPoint}: {refusal}");
@@ -405,13 +526,14 @@ internal sealed class StreamServer : IDisposable
             return null;
         }
 
-        var connection = new ViewerConnection(this, socket);
+        bool mayControl = ViewerAccess.RightsOf(token, Settings) == ViewerRights.Control;
+        var connection = new ViewerConnection(this, socket, mayControl);
         _connections[connection] = 0;
-        AppLog.Info($"Client {connection.Name} connected. Clients: {_connections.Count}");
+        AppLog.Info($"Client {connection.Name} connected{(mayControl ? string.Empty : " with the view-only token")}. Clients: {_connections.Count}");
 
         try
         {
-            connection.SendState(ViewerProtocol.Serialize(Control.GetState()));
+            connection.SendState(new StateMessages(Control.GetState()).For(connection));
             connection.Reconcile();
         }
         catch (Exception ex)
@@ -424,27 +546,6 @@ internal sealed class StreamServer : IDisposable
 
         Changed?.Invoke();
         return connection;
-    }
-
-    /// <summary>Answers a POST or OPTIONS request: for <see cref="ControlEndpoint.Path"/>, with <paramref name="serve"/>; anything else is not found.</summary>
-    private void Answer(HttpRequestEventArgs request, Action<HttpRequestEventArgs, StreamServer> serve)
-    {
-        try
-        {
-            if (ControlEndpoint.Handles(request.Request.Url.AbsolutePath))
-            {
-                serve(request, this);
-            }
-            else
-            {
-                request.Response.StatusCode = 404;
-                request.Response.Close();
-            }
-        }
-        catch (Exception ex)
-        {
-            AppLog.Debug($"Serving {request.Request.HttpMethod} {request.Request.Url} failed: {ex.Message}");
-        }
     }
 
     internal void Remove(ViewerConnection connection)
@@ -554,12 +655,27 @@ internal sealed class StreamServer : IDisposable
 
     private bool CheckOrigin(string? origin, string? host)
     {
-        bool allowed = ViewerAccess.IsOriginAllowed(origin, host, Settings.AllowedOrigins);
+        bool allowed = ViewerAccess.IsOriginAllowed(origin, host, Settings.AllowedOrigins, secure: Settings.Secure);
         if (!allowed)
         {
             AppLog.Warn($"Rejected a client from origin {origin}. Pass --allow-origin {origin} to allow it.");
         }
 
         return allowed;
+    }
+
+    /// <summary>
+    /// The state as each viewer is sent it, each form serialized once, when first wanted: as it is,
+    /// and for a viewer with the view-only token, saying that it may not control the capture.
+    /// </summary>
+    private sealed class StateMessages(StateMessage state)
+    {
+        private string? _asItIs;
+        private string? _watchOnly;
+
+        public string For(ViewerConnection connection) =>
+            connection.MayControl || !state.RemoteControl
+                ? _asItIs ??= ViewerProtocol.Serialize(state)
+                : _watchOnly ??= ViewerProtocol.Serialize(state with { RemoteControl = false });
     }
 }

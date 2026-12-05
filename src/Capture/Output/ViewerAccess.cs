@@ -5,34 +5,76 @@ using System.Text;
 
 namespace Capture.Output;
 
+/// <summary>What a client's token lets it do.</summary>
+internal enum ViewerRights
+{
+    /// <summary>Nothing: it gave no token, or not one of this capture client's.</summary>
+    None,
+
+    /// <summary>
+    /// Watch: connect, get the state and the media, choose streams, ask for a new WebRTC session,
+    /// and read the status (GET /health, /metrics). Not control the capture or download recordings.
+    /// </summary>
+    Watch,
+
+    /// <summary>Everything a client can do, so far as --no-remote-control allows.</summary>
+    Control,
+}
+
 /// <summary>
 /// Who may connect, and who may use what the server offers beyond watching. A page may open the
 /// WebSocket if it is this capture client's own or from an origin given with --allow-origin
-/// (<see cref="IsOriginAllowed"/>), and a client needs the token if there is one. Over HTTP (the
-/// recordings, and control requests) a client also has to be one that could control the capture
-/// over the WebSocket: it reached this server by an IP address, localhost or this PC's name (or is
-/// a page from an origin given with --allow-origin), and remote control is on (<see cref="Refusal"/>).
+/// (<see cref="IsOriginAllowed"/>), and a client needs a token if there is one: the full token
+/// (--token) for everything, the view-only token (--view-token) to watch (<see cref="RightsOf"/>).
+/// Over HTTP (the recordings, and control requests) a client also has to be one that could
+/// control the capture over the WebSocket: it reached this server by an IP address, localhost or
+/// this PC's name (or is a page from an origin given with --allow-origin), it gave the full
+/// token, and remote control is on (<see cref="Refusal"/>).
 /// </summary>
 internal static class ViewerAccess
 {
+    /// <summary>
+    /// What a client that gave <paramref name="token"/> may do: everything when the capture client
+    /// has no token at all; otherwise everything with the full token, watch with the view-only one,
+    /// and nothing with any other or none.
+    /// </summary>
+    public static ViewerRights RightsOf(string? token, StreamSettings settings)
+    {
+        if (settings.Token is null && settings.ViewToken is null)
+        {
+            return ViewerRights.Control;
+        }
+
+        // Both compared, whichever matches, so that the time taken says nothing about which one it was.
+        bool full = settings.Token is { } expected && TokenMatches(token, expected);
+        bool view = settings.ViewToken is { } viewOnly && TokenMatches(token, viewOnly);
+        return full ? ViewerRights.Control : view ? ViewerRights.Watch : ViewerRights.None;
+    }
+
     /// <summary>Why a client may not use <paramref name="what"/> ("the recordings"); null when it may.</summary>
     /// <param name="origin">The Origin header: present when a page asked (fetch), absent for a link followed or a program.</param>
     /// <param name="host">The Host header: how the client reached this server.</param>
     /// <param name="thisPc">This PC's names; <see cref="ThisPcNames"/> unless a test says otherwise.</param>
-    /// <param name="needsControl">Whether it changes or hands over something (not just reads the status), so that remote control has to be on.</param>
+    /// <param name="needsControl">Whether it changes or hands over something (not just reads the status), so that the full token and remote control are needed.</param>
     public static string? Refusal(string what, string? token, string? origin, string? host, StreamSettings settings, IReadOnlySet<string>? thisPc = null, bool needsControl = true)
     {
         bool reachable = origin is { Length: > 0 }
-            ? IsOriginAllowed(origin, host, settings.AllowedOrigins, thisPc)
+            ? IsOriginAllowed(origin, host, settings.AllowedOrigins, thisPc, settings.Secure)
             : IsTrustedHost(host, thisPc);
         if (!reachable)
         {
             return $"{Capitalized(what)} are served only to this capture client's own page, opened by an IP address, localhost or this PC's name, to a program that reached it so, or to a page from an origin given with --allow-origin.";
         }
 
-        if (settings.Token is { } expected && !TokenMatches(token, expected))
+        ViewerRights rights = RightsOf(token, settings);
+        if (rights == ViewerRights.None)
         {
             return $"{Capitalized(what)} need this capture client's token: add ?token=... as in the address it shows at startup.";
+        }
+
+        if (needsControl && rights == ViewerRights.Watch)
+        {
+            return $"The view-only token lets a client watch this capture client, not use {what}.";
         }
 
         return settings.RemoteControl || !needsControl ? null : $"Viewers may only watch this capture client (--no-remote-control), not use {what}.";
@@ -40,7 +82,7 @@ internal static class ViewerAccess
 
     /// <summary>Whether a page from <paramref name="origin"/> may read the answer (CORS): one from an origin given with --allow-origin.</summary>
     public static bool MayRead(string? origin, string? host, StreamSettings settings) =>
-        origin is { Length: > 0 } && IsOriginAllowed(origin, host, settings.AllowedOrigins);
+        origin is { Length: > 0 } && IsOriginAllowed(origin, host, settings.AllowedOrigins, secure: settings.Secure);
 
     /// <summary>
     /// A WebSocket is not covered by the browser's same-origin policy: any web page can open one to
@@ -56,12 +98,13 @@ internal static class ViewerAccess
     /// </summary>
     /// <param name="host">The request's Host header: how the browser reached this server.</param>
     /// <param name="thisPc">This PC's names; <see cref="ThisPcNames"/> unless a test says otherwise.</param>
-    public static bool IsOriginAllowed(string? origin, string? host, IReadOnlyList<string> allowedOrigins, IReadOnlySet<string>? thisPc = null) =>
+    /// <param name="secure">Whether this server serves HTTPS (--cert), so that its own page's origin is https:// rather than http://.</param>
+    public static bool IsOriginAllowed(string? origin, string? host, IReadOnlyList<string> allowedOrigins, IReadOnlySet<string>? thisPc = null, bool secure = false) =>
         string.IsNullOrEmpty(origin)
         || allowedOrigins.Contains("*")
         || allowedOrigins.Contains(origin, StringComparer.OrdinalIgnoreCase)
         || (host is { Length: > 0 }
-            && origin.Equals($"http://{host}", StringComparison.OrdinalIgnoreCase)
+            && origin.Equals($"{(secure ? "https" : "http")}://{host}", StringComparison.OrdinalIgnoreCase)
             && IsTrustedHostName(HostName(host), thisPc ?? ThisPcNames));
 
     /// <summary>Whether a Host header names this server by an IP address, localhost or this PC's name, which no other site can take over (see <see cref="IsOriginAllowed"/>).</summary>
@@ -113,7 +156,7 @@ internal static class ViewerAccess
     public static bool TokenMatches(string? given, string expected) =>
         given is not null && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(expected));
 
-    /// <summary>A token for viewers when none was set: 128 random bits, in characters that need no escaping in a URL.</summary>
+    /// <summary>A token for viewers when none was set (or only a view-only one): 128 random bits, in characters that need no escaping in a URL.</summary>
     public static string NewToken() =>
         Convert.ToBase64String(RandomNumberGenerator.GetBytes(16)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 

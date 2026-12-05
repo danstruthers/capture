@@ -1,3 +1,4 @@
+using System.Security.Cryptography.X509Certificates;
 using Capture.Audio;
 using Capture.Output;
 using Capture.Video;
@@ -47,7 +48,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private readonly Mp4Recorder _recorder;
     private readonly RecordingRetention? _retention; // --keep-days and --max-folder-gb
     private readonly StreamServer? _server;
-    private readonly string? _viewerToken; // what viewers have to give: --token, or one made up
+    private readonly string? _viewerToken; // what viewers have to give to watch and control: --token, or one made up
     private readonly object _layoutLock = new();
     private readonly TimedList<AudioDeviceInfo> _audioDevices; // the devices connected, for the state
     private readonly TimedList<CameraDevice> _cameras;         // likewise the cameras
@@ -77,7 +78,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// <param name="audioSelection">What to record audio from (<see cref="AudioSelection"/>), when audio is on.</param>
     /// <param name="camera">The camera to capture as well, if any. If it cannot be used, the capture starts without it and viewers are told why.</param>
     /// <param name="host">The machine's screens, cameras, audio devices and encoders: <see cref="SessionHost.Real"/>, unless a test puts stand-ins in their place.</param>
-    public CaptureSession(Options options, IReadOnlyList<DisplayInfo> screens, IReadOnlyList<string> audioSelection, CameraDevice? camera = null, SessionHost? host = null)
+    /// <param name="certificate">The certificate the server serves HTTPS and WSS with (<see cref="ServerCertificate"/>), or null for HTTP and WS. The caller keeps it, and disposes of it after the session.</param>
+    public CaptureSession(Options options, IReadOnlyList<DisplayInfo> screens, IReadOnlyList<string> audioSelection, CameraDevice? camera = null, SessionHost? host = null, X509Certificate2? certificate = null)
     {
         _options = options;
         _clock = new MediaClock();
@@ -129,9 +131,9 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
             if (options.Server)
             {
-                // Beyond this PC a token is a must: one is made up if none was set.
-                _viewerToken = options.Token ?? (options.ListensBeyondThisPc ? ViewerAccess.NewToken() : null);
-                var settings = new StreamSettings(options.Bind, options.Port, options.AllowedOrigins, options.Stun, options.Profile, options.RemoteControl, _viewerToken);
+                _viewerToken = FullToken(options);
+                var settings = new StreamSettings(
+                    options.Bind, options.Port, options.AllowedOrigins, options.Stun, options.Profile, options.RemoteControl, _viewerToken, options.ViewToken, certificate);
                 StreamingState initial = options.Stream ? StreamingState.Streaming : StreamingState.Stopped;
                 _server = new StreamServer(settings, this, initial, options.VideoMode, _audio is not null);
                 _server.Changed += OnStateChanged;
@@ -189,7 +191,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     public void Start()
     {
         _server?.Start();
-        StartupNotices.Log(_options, _viewerToken);
+        StartupNotices.Log(_options, _viewerToken, _server?.Settings.Certificate);
 
         _audio?.Start();
         lock (_layoutLock)
@@ -548,6 +550,14 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             throw new RefusedException("The capture client is shutting down.");
         }
     }
+
+    /// <summary>
+    /// The token viewers need to watch and control: --token if it was set. Otherwise one is made up
+    /// when listening beyond this PC, where a token is a must, and beside a view-only token, without
+    /// which nobody could control the capture (<see cref="ViewerAccess.RightsOf"/>); otherwise none.
+    /// </summary>
+    internal static string? FullToken(Options options) =>
+        options.Token ?? (options.ListensBeyondThisPc || options.ViewToken is not null ? ViewerAccess.NewToken() : null);
 
     private StreamServer Server() =>
         _server ?? throw new RefusedException("The capture client was started without its server (--no-server).");

@@ -9,8 +9,8 @@ import { invalidate } from './render-scheduler.js';
 import { sendRequest, session } from './session.js';
 import { ownVideoMode, setOwnVideoMode, videoMode } from './watch.js';
 
-/** Why the page cannot change something: said in several places, the same way. */
-export const REMOTE_CONTROL_OFF = 'Remote control is turned off on the capture client';
+/** Why the page cannot change something (the state's remoteControl is false): said in several places, the same way. */
+export const REMOTE_CONTROL_OFF = 'This viewer may only watch (remote control is off on the capture client, or the address has its view-only token)';
 
 /**
  * The files this run of the capture client has recorded, from GET /recordings: fetched again
