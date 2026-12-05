@@ -3,7 +3,7 @@ using Capture.Video;
 namespace Capture.Tests;
 
 /// <summary>What a screen stream paints over its pictures: the redactions, and the screens in it paused on their own.</summary>
-public sealed unsafe class RedactionMaskTests
+public sealed class RedactionMaskTests
 {
     // Two 640x360 screens side by side, the second one left of the first, as one desktop stream.
     private static readonly DesktopRect Left = new(-640, 0, 640, 360);
@@ -20,12 +20,13 @@ public sealed unsafe class RedactionMaskTests
         privacy.Add(new DesktopRect(100, 100, 300, 120), RedactionKind.Pci);
 
         Assert.True(mask.Update(privacy.Screens));
-        byte[] picture = Paint(mask, Right);
+        var picture = new TestPicture(Right.Width, Right.Height, fill: 0x80);
+        picture.Paint(mask);
 
-        Assert.Equal(0x80, Pixel(picture, Right, 50, 50));    // outside: as it was
-        Assert.Equal(0x80, Pixel(picture, Right, 400, 100));  // just right of it
-        Assert.Equal(0, Pixel(picture, Right, 110, 110));     // inside, away from the text: black
-        Assert.True(WhitePixels(picture, Right, new DesktopRect(100, 100, 300, 120)) > 200, "no REDACTED across it");
+        Assert.Equal(0x80, picture[50, 50]);    // outside: as it was
+        Assert.Equal(0x80, picture[400, 100]);  // just right of it
+        Assert.Equal(0, picture[110, 110]);     // inside, away from the text: black
+        Assert.True(picture.WhitePixels(new DesktopRect(100, 100, 300, 120)) > 200, "no REDACTED across it");
         Assert.Equal(("REDACTED", "PCI"), (mask.Boxes.Single().Title, mask.Boxes.Single().Detail));
     }
 
@@ -111,9 +112,9 @@ public sealed unsafe class RedactionMaskTests
         desktop.Update(privacy.Screens);
         card.Show(desktop.PausedFor(privacy.Screens)!.Value, source, desktop);
 
-        byte* pixels = (byte*)card.Pixels;
-        Assert.Equal(0x80 * 77 >> 8, pixels[(10 * 1280 + 10) * 4]); // screen 2: its last picture, darkened
-        Assert.Equal(0, pixels[(10 * 1280 + 650) * 4]);               // screen 1: its PAUSED box, never the picture
+        TestPicture shown = Shown(card, Desktop);
+        Assert.Equal(0x80 * 77 >> 8, shown[10, 10]); // screen 2: its last picture, darkened
+        Assert.Equal(0, shown[650, 10]);              // screen 1: its PAUSED box, never the picture
     }
 
     [Fact]
@@ -127,47 +128,17 @@ public sealed unsafe class RedactionMaskTests
         mask.Update(privacy.Screens);
 
         card.Show(PauseReason.Manual, source, mask);
-        byte* pixels = (byte*)card.Pixels;
-        Assert.Equal(0, pixels[(5 * 640 + 100) * 4]);                    // in the redaction: black
-        Assert.Equal(0x80 * 77 >> 8, pixels[(300 * 640 + 600) * 4]);     // elsewhere: the picture, darkened
+        TestPicture shown = Shown(card, Right);
+        Assert.Equal(0, shown[100, 5]);                 // in the redaction: black
+        Assert.Equal(0x80 * 77 >> 8, shown[600, 300]);  // elsewhere: the picture, darkened
 
         // A redaction added during the pause makes a new card.
         privacy.Add(new DesktopRect(500, 300, 100, 40), RedactionKind.Pci);
         mask.Update(privacy.Screens);
         Assert.True(card.Show(PauseReason.Manual, source, mask));
-        Assert.Equal(0, ((byte*)card.Pixels)[(305 * 640 + 505) * 4]);
+        Assert.Equal(0, Shown(card, Right)[505, 305]);
     }
 
-    private static byte[] Paint(RedactionMask mask, DesktopRect area)
-    {
-        byte[] picture = new byte[area.Width * area.Height * 4];
-        Array.Fill(picture, (byte)0x80);
-        fixed (byte* p = picture)
-        {
-            mask.Paint(p);
-        }
-
-        return picture;
-    }
-
-    /// <summary>The blue value of a pixel.</summary>
-    private static byte Pixel(byte[] picture, DesktopRect area, int x, int y) => picture[(y * area.Width + x) * 4];
-
-    private static int WhitePixels(byte[] picture, DesktopRect area, DesktopRect within)
-    {
-        int count = 0;
-        for (int y = within.Top; y < within.Bottom; y++)
-        {
-            for (int x = within.Left; x < within.Right; x++)
-            {
-                int i = (y * area.Width + x) * 4;
-                if (picture[i] > 200 && picture[i + 1] > 200 && picture[i + 2] > 200)
-                {
-                    count++;
-                }
-            }
-        }
-
-        return count;
-    }
+    /// <summary>A copy of what the card shows, for a stream of the area's size.</summary>
+    private static TestPicture Shown(PauseCard card, DesktopRect area) => TestPicture.Copy(card.Pixels, area.Width, area.Height);
 }

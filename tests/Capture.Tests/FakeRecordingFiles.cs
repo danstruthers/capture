@@ -28,6 +28,7 @@ internal sealed class FakeRecordingFiles
     /// <summary>Makes creating the file of this number (counting from 1, over all streams) throw.</summary>
     public int? FailCreating { get; set; }
 
+    /// <summary>Every file the recorder made, in order.</summary>
     public IReadOnlyList<FakeRecordingFile> Created
     {
         get
@@ -39,8 +40,10 @@ internal sealed class FakeRecordingFiles
         }
     }
 
+    /// <summary>The only file made; fails the test if there is not exactly one.</summary>
     public FakeRecordingFile Single() => Assert.Single(Created);
 
+    /// <summary>The file made with this name (without its folder).</summary>
     public FakeRecordingFile Named(string name) => Created.Single(file => Path.GetFileName(file.Path) == name);
 
     /// <summary>The free space the recorder is told about; null for "unknown".</summary>
@@ -50,6 +53,11 @@ internal sealed class FakeRecordingFiles
         set => Interlocked.Exchange(ref _freeSpace, value ?? -1);
     }
 
+    /// <summary>
+    /// A recorder that writes to these files. Unless told otherwise it records take.mp4 in
+    /// <see cref="Folder"/>, with audio and without segments, and waits up to ten seconds for a file's
+    /// last audio (<paramref name="audioGrace"/>); it looks at the free space every 100 ms.
+    /// </summary>
     public Mp4Recorder NewRecorder(string? output = "take.mp4", TimeSpan? segmentLength = null, bool hasAudio = true, TimeSpan? audioGrace = null) =>
         new(Folder, output, segmentLength, overwrite: false, hasAudio, Create, Existing.Contains, _ => FreeSpace, CreateFolder, pauses: Pauses)
         {
@@ -110,6 +118,7 @@ internal sealed class FakeRecordingFile(string path, byte[] sequenceHeader, bool
     /// <summary>While set, every video write throws, like a full disk.</summary>
     public bool FailWrites { get; set; }
 
+    /// <summary>How often the recorder finished the file: it should be once.</summary>
     public int TimesFinished => Volatile.Read(ref _finished);
 
     public void WriteVideo(ReadOnlySpan<byte> data, long time, long duration, bool isKeyFrame)

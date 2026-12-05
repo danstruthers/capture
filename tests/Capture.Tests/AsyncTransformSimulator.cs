@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Capture.Interop;
+using Capture.Video;
 using TerraFX.Interop.Windows;
 using static TerraFX.Interop.Windows.MF;
 using static TerraFX.Interop.Windows.MFT_MESSAGE_TYPE;
@@ -93,6 +94,18 @@ internal sealed unsafe class AsyncTransformSimulator
     public bool WasShutDown => _shutdown.IsCancellationRequested;
 
     public bool WasUnlocked => Mf.GetUInt32(_attributes, MF_TRANSFORM_ASYNC_UNLOCK, out uint unlocked).SUCCEEDED && unlocked != 0;
+
+    /// <summary>An H.264 encoder that takes a new simulator, set up by <paramref name="configure"/>, for a hardware encoder.</summary>
+    public static H264Encoder CreateEncoder(H264EncoderConfig config, Action<AsyncTransformSimulator>? configure = null) =>
+        CreateEncoder(config, out _, configure);
+
+    /// <summary>As <see cref="CreateEncoder(H264EncoderConfig, Action{AsyncTransformSimulator}?)"/>, handing out the simulator too, to see what the encoder did with it.</summary>
+    public static H264Encoder CreateEncoder(H264EncoderConfig config, out AsyncTransformSimulator simulator, Action<AsyncTransformSimulator>? configure = null)
+    {
+        simulator = new AsyncTransformSimulator();
+        configure?.Invoke(simulator);
+        return new H264Encoder(simulator.AsTransform(), activate: null, "simulated hardware encoder", isHardware: true, config);
+    }
 
     /// <summary>This simulator as an IMFTransform: a new reference, which the caller (the encoder) owns.</summary>
     public IMFTransform* AsTransform()

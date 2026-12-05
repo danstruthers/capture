@@ -2,6 +2,7 @@ using Capture.Audio;
 
 namespace Capture.Tests;
 
+/// <summary>A device's audio kept by the time it was captured: read back by that time, silence where nothing was written, and only the last few seconds kept.</summary>
 public class AudioTimelineTests
 {
     private const long Millisecond = 10_000; // session clock ticks

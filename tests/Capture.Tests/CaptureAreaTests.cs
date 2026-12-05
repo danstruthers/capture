@@ -3,6 +3,7 @@ using Capture.Video;
 
 namespace Capture.Tests;
 
+/// <summary>What is captured: one area per screen or the whole desktop, which screens, and the size the video is encoded at.</summary>
 public class CaptureAreaTests
 {
     // This development machine's arrangement: a 2560x1440 primary screen, and a 1080p screen to its left.

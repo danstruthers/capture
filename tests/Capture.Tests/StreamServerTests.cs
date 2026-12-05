@@ -1,13 +1,16 @@
 using System.Net;
 using Capture.Output;
-using Capture.Video;
 
 namespace Capture.Tests;
 
 /// <summary>The stream server's checks that need no network: who may connect, the addresses it names, and reading its own WebRTC offers.</summary>
-public sealed class StreamServerTests
+public sealed class StreamServerTests : IDisposable
 {
     private static readonly IReadOnlySet<string> ThisPc = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "CAPTURE-PC", "capture-pc.home.example" };
+
+    private readonly TestStreamServers _servers = new();
+
+    public void Dispose() => _servers.Dispose();
 
     /// <param name="host">How the browser reached the capture client: the request's Host header.</param>
     [Theory]
@@ -89,8 +92,8 @@ public sealed class StreamServerTests
     [Fact]
     public void With_a_token_only_clients_that_give_it_are_let_in()
     {
-        StreamServer open = Server(token: null);
-        StreamServer guarded = Server(token: "s3cret-token");
+        StreamServer open = _servers.Create(token: null, mode: VideoMode.H264);
+        StreamServer guarded = _servers.Create(token: "s3cret-token", mode: VideoMode.H264);
 
         Assert.Null(open.Admit(null));
         Assert.Null(open.Admit("anything"));
@@ -110,9 +113,6 @@ public sealed class StreamServerTests
         Assert.All(tokens, token => Assert.Matches("^[A-Za-z0-9_-]{22}$", token)); // 128 bits
         Assert.All(tokens, token => Assert.Equal(token, Uri.EscapeDataString(token)));
     }
-
-    private static StreamServer Server(string? token) =>
-        new(new StreamSettings(IPAddress.Loopback, 8081, [], null, H264Profile.Baseline, RemoteControl: true, token), null!, StreamingState.Streaming, VideoMode.H264, hasAudio: false);
 
     [Fact]
     public void Listening_on_every_address_names_each_one_viewers_can_use()

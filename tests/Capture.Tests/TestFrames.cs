@@ -53,5 +53,21 @@ internal static unsafe class TestFrames
         return Mf.CreateSample(pixels, index * duration, duration);
     }
 
+    /// <summary>When frame <paramref name="index"/> was captured: frames follow each other at <see cref="Fps"/>.</summary>
     public static long TimeOf(int index) => index * (MediaClock.TicksPerSecond / Fps);
+
+    /// <summary>A converter from the test frames to NV12 of the same size, as a pipeline makes for its encoder.</summary>
+    public static VideoConverter Nv12Converter(bool bt709 = false) => VideoConverter.ToNv12(Width, Height, Width, Height, bt709);
+
+    /// <summary>Frame <paramref name="index"/> converted to NV12, as a pipeline hands it to its encoder.</summary>
+    public static IMFSample* CreateNv12(VideoConverter converter, int index)
+    {
+        IMFSample* screen = Create(index);
+        IMFSample* nv12 = converter.Convert(screen, TimeOf(index), Config.FrameDuration);
+        Com.Release(screen);
+        return nv12;
+    }
+
+    /// <summary>A stream as the recorder and the stream server see it, encoded with <see cref="Config"/>; asking it for a key frame does nothing.</summary>
+    public static EncodedStream Stream(string id, int number = 1) => new(id, number, () => Config, () => { });
 }

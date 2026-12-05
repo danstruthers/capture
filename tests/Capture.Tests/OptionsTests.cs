@@ -5,6 +5,7 @@ using Capture.Video;
 
 namespace Capture.Tests;
 
+/// <summary>The command line and the configuration file: what each option sets, the defaults, and the mistakes that are refused.</summary>
 public sealed class OptionsTests : IDisposable
 {
     private readonly string _directory = Directory.CreateTempSubdirectory("capture-options-").FullName;

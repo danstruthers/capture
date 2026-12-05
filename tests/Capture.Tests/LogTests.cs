@@ -3,6 +3,7 @@ using System.Diagnostics;
 
 namespace Capture.Tests;
 
+/// <summary>The log: it goes on when the console stops taking output, and text from outside cannot pass for its lines.</summary>
 public sealed class LogTests
 {
     [Fact]

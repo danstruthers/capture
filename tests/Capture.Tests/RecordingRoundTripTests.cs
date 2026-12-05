@@ -1,10 +1,6 @@
 using Capture.Audio;
-using Capture.Interop;
 using Capture.Output;
 using Capture.Video;
-using TerraFX.Interop.Windows;
-using static TerraFX.Interop.Windows.MF;
-using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Tests;
 
@@ -28,7 +24,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
     public void A_recording_plays_back_with_the_right_picture_sound_and_length(string container)
     {
         string path = Path.Combine(_directory, "plain.mp4");
-        using (var rig = new Rig(path, Format(container)))
+        using (var rig = new Rig(NewRecorder(path, Format(container))))
         {
             rig.Recorder.Start();
             rig.Feed(frames: 45); // three seconds
@@ -71,7 +67,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
     public void Several_streams_are_recorded_to_one_file_each_with_the_audio_in_every_file(string container)
     {
         string path = Path.Combine(_directory, "multi.mp4");
-        using (var rig = new Rig(path, Format(container), "screen1", "screen2"))
+        using (var rig = new Rig(NewRecorder(path, Format(container)), ["screen1", "screen2"]))
         {
             rig.Recorder.Start();
             Assert.Equal(["multi-screen1.mp4", "multi-screen2.mp4"], rig.Recorder.GetStatus().Files.Select(Path.GetFileName));
@@ -94,7 +90,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
     public void Changing_the_streams_while_recording_carries_on_in_the_same_recording(string container)
     {
         string path = Path.Combine(_directory, "switch.mp4");
-        using (var rig = new Rig(path, Format(container), "desktop"))
+        using (var rig = new Rig(NewRecorder(path, Format(container)), ["desktop"]))
         {
             rig.Recorder.Start();
             rig.Feed(frames: 15);
@@ -116,7 +112,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
     public void A_pause_keeps_its_length_in_the_file(string container)
     {
         string path = Path.Combine(_directory, "paused.mp4");
-        using (var rig = new Rig(path, Format(container)))
+        using (var rig = new Rig(NewRecorder(path, Format(container))))
         {
             rig.Recorder.Start();
             rig.Feed(frames: 30);          // 2 s recorded
@@ -144,8 +140,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
         // a second (6 frames here); a key frame every 28 frames would fall part way through one,
         // unless the writer starts a fragment at each key frame. (Not every 30: those would line up.)
         string path = Path.Combine(_directory, "keys.mp4");
-        var recorder = new Mp4Recorder(_directory, path, null, overwrite: false, hasAudio: true, format: ContainerFormat.Fmp4);
-        using (var rig = new Rig(recorder, TestFrames.Config with { GopFrames = 28 }))
+        using (var rig = new Rig(NewRecorder(path, ContainerFormat.Fmp4), config: TestFrames.Config with { GopFrames = 28 }))
         {
             rig.Recorder.Start();
             rig.Feed(frames: 105); // 7 s
@@ -159,7 +154,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
     [FactNeeding(Needs.MediaFoundation)]
     public void Pausing_or_resuming_a_stopped_recording_is_refused()
     {
-        using var rig = new Rig(Path.Combine(_directory, "never.mp4"), ContainerFormat.Fmp4);
+        using var rig = new Rig(NewRecorder(Path.Combine(_directory, "never.mp4"), ContainerFormat.Fmp4));
 
         Assert.Throws<RefusedException>(() => rig.Recorder.Pause());
         Assert.Throws<RefusedException>(rig.Recorder.Resume);
@@ -172,7 +167,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
     public void Every_start_makes_a_new_file(string container)
     {
         string path = Path.Combine(_directory, "take.mp4");
-        using (var rig = new Rig(path, Format(container)))
+        using (var rig = new Rig(NewRecorder(path, Format(container))))
         {
             rig.Recorder.Start();
             rig.Feed(frames: 15);
@@ -195,7 +190,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
     public void A_segment_length_splits_the_recording_into_playable_files(string container)
     {
         string path = Path.Combine(_directory, "long.mp4");
-        using (var rig = new Rig(path, Format(container), TimeSpan.FromSeconds(2)))
+        using (var rig = new Rig(NewRecorder(path, Format(container), TimeSpan.FromSeconds(2))))
         {
             rig.Recorder.Start();
             rig.Feed(frames: 75); // five seconds -> 2 s + 2 s + 1 s
@@ -216,7 +211,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
         string path = Path.Combine(_directory, "crashed.mp4");
         string leftOver = Path.Combine(_directory, "left-over.mp4");
         Mp4File? unfinished = null;
-        using (var rig = new Rig(path, ContainerFormat.Fmp4))
+        using (var rig = new Rig(NewRecorder(path, ContainerFormat.Fmp4)))
         {
             rig.Recorder.Start();
             rig.Feed(frames: 45); // three seconds
@@ -262,7 +257,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
     {
         string path = Path.Combine(_directory, "existing.mp4");
         File.WriteAllText(path, "not a video");
-        EncodedStream[] sources = [new EncodedStream("screen1", 1, () => TestFrames.Config, () => { })];
+        EncodedStream[] sources = [TestFrames.Stream("screen1")];
 
         using (var careful = new Mp4Recorder(_directory, path, null, overwrite: false, hasAudio: false))
         {
@@ -285,7 +280,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
         string path = Path.Combine(_directory, "take.mp4");
         File.WriteAllText(path, "not a video");
         using var recorder = new Mp4Recorder(_directory, path, null, overwrite: false, hasAudio: false);
-        recorder.SetSources([new EncodedStream("screen1", 1, () => TestFrames.Config, () => { })]);
+        recorder.SetSources([TestFrames.Stream("screen1")]);
 
         Assert.Throws<RefusedException>(recorder.Start);
         File.Delete(path); // the person moves the old file away and tries again
@@ -326,13 +321,17 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
 
         foreach (Mp4Recorder recorder in new[] { relative, absolute })
         {
-            recorder.SetSources([new EncodedStream("screen1", 1, () => TestFrames.Config, () => { })]);
+            recorder.SetSources([TestFrames.Stream("screen1")]);
             recorder.Start();
         }
 
         Assert.Equal([Path.Combine(folder, "monday", "take.mp4")], relative.GetStatus().Files);
         Assert.Equal([elsewhere], absolute.GetStatus().Files);
     }
+
+    /// <summary>A recorder with audio that writes to <paramref name="path"/>, in its folder.</summary>
+    private static Mp4Recorder NewRecorder(string path, ContainerFormat format, TimeSpan? segmentLength = null) =>
+        new(Path.GetDirectoryName(path)!, path, segmentLength, overwrite: false, hasAudio: true, format: format);
 
     /// <summary>The theories name the layout as text, as the command line does ("fmp4", "mp4").</summary>
     private static ContainerFormat Format(string container) => Enum.Parse<ContainerFormat>(container, ignoreCase: true);
@@ -359,27 +358,14 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
         private int _nextVideoFrame;
         private long _nextAudioFrame;
 
-        public Rig(string path, ContainerFormat format, params string[] sourceIds)
-            : this(path, format, null, sourceIds)
-        {
-        }
-
-        public Rig(string path, ContainerFormat format, TimeSpan? segmentLength, params string[] sourceIds)
-            : this(new Mp4Recorder(Path.GetDirectoryName(path)!, path, segmentLength, overwrite: false, hasAudio: true, format: format), sourceIds)
-        {
-        }
-
-        public Rig(Mp4Recorder recorder, params string[] sourceIds)
-            : this(recorder, TestFrames.Config, sourceIds)
-        {
-        }
-
-        /// <param name="config">How the streams are encoded: the test frames' size and rate, with a key frame interval of the test's choosing.</param>
-        public Rig(Mp4Recorder recorder, H264EncoderConfig config, params string[] sourceIds)
+        /// <param name="recorder">The recorder, which the rig disposes of.</param>
+        /// <param name="sourceIds">The streams to record; screen1 alone if none are given.</param>
+        /// <param name="config">How the streams are encoded: the test frames' size and rate (<see cref="TestFrames.Config"/> if not given), with a key frame interval of the test's choosing.</param>
+        public Rig(Mp4Recorder recorder, string[]? sourceIds = null, H264EncoderConfig? config = null)
         {
             Recorder = recorder;
-            Config = config;
-            ReplaceSources(sourceIds.Length > 0 ? sourceIds : ["screen1"]);
+            Config = config ?? TestFrames.Config;
+            ReplaceSources(sourceIds ?? ["screen1"]);
         }
 
         public Mp4Recorder Recorder { get; }
@@ -412,7 +398,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
 
                 foreach (Stream stream in _streams)
                 {
-                    stream.Encode(_nextVideoFrame, time);
+                    stream.Encode(_nextVideoFrame);
                 }
 
                 _nextVideoFrame++;
@@ -444,13 +430,12 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
         private sealed class Stream : IDisposable
         {
             private readonly VideoConverter _converter;
-            private readonly H264EncoderConfig _config;
 
+            /// <param name="config">The test frames' size and rate, as <see cref="TestFrames.CreateNv12"/> times them.</param>
             public Stream(string id, Mp4Recorder recorder, H264EncoderConfig config)
             {
                 Id = id;
-                _config = config;
-                _converter = VideoConverter.ToNv12(TestFrames.Width, TestFrames.Height, TestFrames.Width, TestFrames.Height, config.Bt709);
+                _converter = TestFrames.Nv12Converter(config.Bt709);
                 Encoder = H264Encoders.CreateSoftware(config);
                 Encoder.FrameEncoded += frame => recorder.WriteVideo(id, frame);
             }
@@ -459,13 +444,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
 
             public H264Encoder Encoder { get; }
 
-            public void Encode(int index, long time)
-            {
-                IMFSample* screen = TestFrames.Create(index);
-                IMFSample* nv12 = _converter.Convert(screen, time, _config.FrameDuration);
-                Com.Release(screen);
-                Encoder.Encode(nv12);
-            }
+            public void Encode(int index) => Encoder.Encode(TestFrames.CreateNv12(_converter, index));
 
             public void Dispose()
             {

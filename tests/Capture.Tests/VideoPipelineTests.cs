@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Capture.Video;
+using static Capture.Tests.TestTimeouts;
 
 namespace Capture.Tests;
 
@@ -11,8 +12,6 @@ namespace Capture.Tests;
 [Collection(MediaFoundationCollection.Name)]
 public sealed unsafe class VideoPipelineTests
 {
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
-
     [FactNeeding(Needs.MediaFoundation)]
     public void A_hardware_encoder_that_fails_is_replaced_by_the_software_encoder()
     {
@@ -21,7 +20,7 @@ public sealed unsafe class VideoPipelineTests
             new FakeFrameSource(),
             frames,
             EncoderPreference.Auto,
-            (config, _) => new H264Encoder(new AsyncTransformSimulator { ProducesOutput = false }.AsTransform(), activate: null, "simulated hardware encoder", isHardware: true, config));
+            (config, _) => AsyncTransformSimulator.CreateEncoder(config, s => s.ProducesOutput = false));
         Assert.True(pipeline.EncoderIsHardware);
 
         // The encoder takes frames and gives nothing back; after three seconds of that it counts as failed.
@@ -41,7 +40,7 @@ public sealed unsafe class VideoPipelineTests
             new FakeFrameSource(),
             frames,
             EncoderPreference.Auto,
-            (config, _) => new H264Encoder(new AsyncTransformSimulator { ErrorEventAfter = 20 }.AsTransform(), activate: null, "simulated hardware encoder", isHardware: true, config));
+            (config, _) => AsyncTransformSimulator.CreateEncoder(config, s => s.ErrorEventAfter = 20));
         pipeline.Faulted += _ => Interlocked.Increment(ref faults);
 
         // It works for a while (the device is lost after 20 frames), then the software encoder takes over.
@@ -100,7 +99,7 @@ public sealed unsafe class VideoPipelineTests
             frames,
             EncoderPreference.Auto,
             (config, _) => Interlocked.Increment(ref created) == 1
-                ? new H264Encoder(new AsyncTransformSimulator().AsTransform(), activate: null, "simulated hardware encoder", isHardware: true, config)
+                ? AsyncTransformSimulator.CreateEncoder(config)
                 : throw new InvalidOperationException("No encoder session left"));
         Assert.True(frames.TryTake(out _, Patience), "no video");
 
@@ -121,7 +120,7 @@ public sealed unsafe class VideoPipelineTests
             EncoderPreference.Hardware,
             (config, _) => Interlocked.Increment(ref created) == 2
                 ? throw new InvalidOperationException("Not at that frame rate")
-                : new H264Encoder(new AsyncTransformSimulator().AsTransform(), activate: null, "simulated hardware encoder", isHardware: true, config));
+                : AsyncTransformSimulator.CreateEncoder(config));
         Assert.True(frames.TryTake(out _, Patience), "no video");
 
         pipeline.SetFrameRate(5);
@@ -143,7 +142,7 @@ public sealed unsafe class VideoPipelineTests
             EncoderPreference.Hardware,
             (config, _) => Interlocked.Increment(ref created) == 2
                 ? throw new InvalidOperationException("Not at that frame rate")
-                : new H264Encoder(new AsyncTransformSimulator().AsTransform(), activate: null, "simulated hardware encoder", isHardware: true, config));
+                : AsyncTransformSimulator.CreateEncoder(config));
         Assert.True(frames.TryTake(out _, Patience), "no video");
         int at15 = pipeline.Config.BitrateBps;
 

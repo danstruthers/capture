@@ -22,10 +22,12 @@ internal sealed class FakeViewerSocket(string query = "") : IViewerSocket
     /// <summary>Every send fails from now on, as when the network went away.</summary>
     public bool FailSends { get; set; }
 
+    /// <summary>How many times the connection asked for the socket to be closed (see <see cref="Disconnected"/>).</summary>
     public int Disconnects => Volatile.Read(ref _disconnects);
 
     public bool Disconnected => Disconnects > 0;
 
+    /// <summary>A value from the query the viewer connected with (such as video=jpeg), unescaped; null if it gave none.</summary>
     public string? QueryValue(string name) =>
         query.Split('&', StringSplitOptions.RemoveEmptyEntries)
             .Select(pair => pair.Split('=', 2))
@@ -49,6 +51,7 @@ internal sealed class FakeViewerSocket(string query = "") : IViewerSocket
     /// <summary>The viewer stops reading: the next send waits until <see cref="Release"/>.</summary>
     public void Hold() => _reading.Reset();
 
+    /// <summary>The viewer reads again after <see cref="Hold"/>: the send that waited, and every one after it, goes through.</summary>
     public void Release() => _reading.Set();
 
     /// <summary>The next message, text (a string) or binary (a byte array); throws if none comes in time.</summary>

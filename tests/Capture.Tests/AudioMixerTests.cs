@@ -18,11 +18,7 @@ public sealed class AudioMixerTests : IDisposable
     }
 
     /// <summary>A mixer for the selection, running, with its frames going to <see cref="_frames"/>.</summary>
-    private AudioMixer StartMixing(params string[] selection) => StartMixing(null, selection);
-
-    private AudioMixer StartMixing(PauseTimeline? pauses, params string[] selection) => StartMixing(pauses, null, selection);
-
-    private AudioMixer StartMixing(PauseTimeline? pauses, Privacy? privacy, params string[] selection)
+    private AudioMixer StartMixing(string[] selection, PauseTimeline? pauses = null, Privacy? privacy = null)
     {
         _mixer = new AudioMixer(_clock, new AudioDeviceSupervisor(_clock, _endpoints, selection, checkInterval: Timeout.InfiniteTimeSpan), pauses, privacy);
         _mixer.FrameMixed += _frames.Add;
@@ -39,8 +35,8 @@ public sealed class AudioMixerTests : IDisposable
         _endpoints.Add("headphones", AudioDeviceKind.Output).Level = 5000;
 
         // The microphone is selected twice, by its own entry and as the default; it is mixed in once.
-        AudioMixer mixer = StartMixing(AudioSelection.DefaultInput, "mic", "speakers");
-        Assert.True(mixer.Devices.WaitUntilSettled(TimeSpan.FromSeconds(5)), "devices are still opening");
+        AudioMixer mixer = StartMixing([AudioSelection.DefaultInput, "mic", "speakers"]);
+        mixer.Devices.Settle();
 
         // Frames from before both devices were open may hold only one of them; take recent ones.
         while (_frames.TryTake(out _))
@@ -59,8 +55,8 @@ public sealed class AudioMixerTests : IDisposable
     {
         _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true).Level = 1000;
         var pauses = new PauseTimeline(_clock);
-        AudioMixer mixer = StartMixing(pauses, "mic");
-        Assert.True(mixer.Devices.WaitUntilSettled(TimeSpan.FromSeconds(5)), "the device is still opening");
+        AudioMixer mixer = StartMixing(["mic"], pauses);
+        mixer.Devices.Settle();
 
         // Frames from before the device was open are silent anyway; start from one that is not.
         while (_frames.TryTake(out _))
@@ -121,7 +117,7 @@ public sealed class AudioMixerTests : IDisposable
     public void Nothing_selected_is_silence()
     {
         _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true).Level = 1000;
-        StartMixing();
+        StartMixing([]);
 
         Assert.True(_frames.TryTake(out AudioFrame? frame, TimeSpan.FromSeconds(2)), "no audio frames");
         Assert.All(frame!.Samples, sample => Assert.Equal(0, sample));
@@ -133,15 +129,15 @@ public sealed class AudioMixerTests : IDisposable
     {
         _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true).Level = 1000;
         _endpoints.Add("speakers", AudioDeviceKind.Output, isDefault: true).Level = 200;
-        AudioMixer mixer = StartMixing("mic");
-        Assert.True(mixer.Devices.WaitUntilSettled(TimeSpan.FromSeconds(5)), "devices are still opening");
+        AudioMixer mixer = StartMixing(["mic"]);
+        mixer.Devices.Settle();
         while (_frames.TryTake(out _))
         {
         }
 
         mixer.Devices.SetSelection(["speakers"]);
         mixer.Devices.SetSelection(["mic", "speakers"]);
-        Assert.True(mixer.Devices.WaitUntilSettled(TimeSpan.FromSeconds(5)), "devices are still opening or closing");
+        mixer.Devices.Settle();
 
         // Half a second of frames, from before the changes on.
         var frames = new List<AudioFrame>();
@@ -167,8 +163,8 @@ public sealed class AudioMixerTests : IDisposable
     {
         _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true).Level = 1000;
         var privacy = new Privacy(_clock);
-        AudioMixer mixer = StartMixing(null, privacy, "mic");
-        Assert.True(mixer.Devices.WaitUntilSettled(TimeSpan.FromSeconds(5)), "the device is still opening");
+        AudioMixer mixer = StartMixing(["mic"], privacy: privacy);
+        mixer.Devices.Settle();
 
         privacy.Add(new DesktopRect(0, 0, 100, 100), RedactionKind.Display);
         Assert.All(FramesFromNow(5), frame => Assert.All(frame.Samples, sample => Assert.Equal(1000, sample)));
@@ -186,8 +182,8 @@ public sealed class AudioMixerTests : IDisposable
         _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true).Level = 1000;
         _endpoints.Add("speakers", AudioDeviceKind.Output, isDefault: true).Level = 200;
         var privacy = new Privacy(_clock);
-        AudioMixer mixer = StartMixing(null, privacy, "mic", "speakers");
-        Assert.True(mixer.Devices.WaitUntilSettled(TimeSpan.FromSeconds(5)), "devices are still opening");
+        AudioMixer mixer = StartMixing(["mic", "speakers"], privacy: privacy);
+        mixer.Devices.Settle();
         Assert.All(FramesFromNow(3), frame => Assert.All(frame.Samples, sample => Assert.Equal(1200, sample)));
 
         privacy.Microphone.Begin(PauseReason.Pci);
@@ -222,8 +218,8 @@ public sealed class AudioMixerTests : IDisposable
     {
         _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true).Level = 1000;
         var privacy = new Privacy(_clock);
-        AudioMixer mixer = StartMixing(null, privacy, "mic");
-        Assert.True(mixer.Devices.WaitUntilSettled(TimeSpan.FromSeconds(5)), "the device is still opening");
+        AudioMixer mixer = StartMixing(["mic"], privacy: privacy);
+        mixer.Devices.Settle();
 
         Redaction garbled = privacy.Add(new DesktopRect(0, 0, 100, 100), RedactionKind.Pci, new RedactionLook(RedactionVideo.Blur), RedactionAudio.Garble);
         List<AudioFrame> wah = FramesFromNow(10);

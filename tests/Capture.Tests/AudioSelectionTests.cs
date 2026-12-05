@@ -2,6 +2,7 @@ using Capture.Audio;
 
 namespace Capture.Tests;
 
+/// <summary>Which audio devices a selection names: the default-device entries, names given in part, and what the command line adds.</summary>
 public sealed class AudioSelectionTests
 {
     private static readonly AudioDeviceInfo Microphone = new("mic", "Microphone", AudioDeviceKind.Input);

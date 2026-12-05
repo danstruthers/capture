@@ -46,10 +46,13 @@ internal sealed class FakeSessionHost
             (config, _) => H264Encoders.CreateSoftware(config));
     }
 
+    /// <summary>The host to give the session under test.</summary>
     public SessionHost Host { get; }
 
+    /// <summary>The screens Windows lists, which a test may change as if one were plugged in or out.</summary>
     public IReadOnlyList<DisplayInfo> Displays { get; set; }
 
+    /// <summary>The cameras Windows lists, which a test may change likewise.</summary>
     public IReadOnlyList<CameraDevice> Cameras { get; set; }
 
     /// <summary>When set, looking up the screens fails with this, as when a screen named in the options was unplugged.</summary>
@@ -58,6 +61,7 @@ internal sealed class FakeSessionHost
     /// <summary>Every source opened, in order.</summary>
     public ConcurrentQueue<FakeFrameSource> Opened { get; } = new();
 
+    /// <summary>The screen sources opened, in order: the screens and the desktop the session captured.</summary>
     public IEnumerable<FakeScreen> Screens => Opened.OfType<FakeScreen>();
 
     public IEnumerable<FakeCamera> CamerasOpened => Opened.OfType<FakeCamera>();

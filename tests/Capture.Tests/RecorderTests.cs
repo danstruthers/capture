@@ -13,8 +13,8 @@ namespace Capture.Tests;
 public sealed class RecorderTests
 {
     private static readonly long FrameDuration = Ms(100);
-    private static readonly byte[] FirstSequenceHeader = [0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 1];
-    private static readonly byte[] OtherSequenceHeader = [0, 0, 0, 1, 0x67, 2, 0, 0, 0, 1, 0x68, 2];
+    private static readonly byte[] FirstSequenceHeader = TestNals.AccessUnit(TestNals.Sps, TestNals.Pps);
+    private static readonly byte[] OtherSequenceHeader = TestNals.AccessUnit([0x67, 0x64, 0x00, 0x28], TestNals.Pps); // another SPS: High profile, level 4
 
     [Fact]
     public void Nothing_is_written_until_the_first_key_frame()
@@ -339,7 +339,7 @@ public sealed class RecorderTests
         Assert.False(recorder.WantsAudio);
 
         Assert.Equal(Ms(1000), files.Single().AudioEnd);
-        Assert.True(SpinWait.SpinUntil(() => files.Single().TimesFinished == 1, TimeSpan.FromSeconds(10)), "the file was not finished");
+        AssertFinishedSoon(files);
     }
 
     [Fact]
@@ -388,7 +388,7 @@ public sealed class RecorderTests
         screen.Frames(from: 0, count: 10);
 
         recorder.Stop();
-        Assert.True(SpinWait.SpinUntil(() => files.Single().TimesFinished == 1, TimeSpan.FromSeconds(10)), "the file was not finished");
+        AssertFinishedSoon(files);
         Assert.False(recorder.WantsAudio);
     }
 
@@ -403,7 +403,7 @@ public sealed class RecorderTests
 
         recorder.Stop();
         Assert.False(recorder.WantsAudio);
-        Assert.True(SpinWait.SpinUntil(() => files.Single().TimesFinished == 1, TimeSpan.FromSeconds(10)), "the file was not finished");
+        AssertFinishedSoon(files);
     }
 
     [Fact]
@@ -450,7 +450,7 @@ public sealed class RecorderTests
         files.FreeSpace = 400L * 1024 * 1024;
 
         Assert.True(SpinWait.SpinUntil(() => recorder.State == RecordingState.Stopped, TimeSpan.FromSeconds(10)), "recording went on");
-        Assert.True(SpinWait.SpinUntil(() => files.Single().TimesFinished == 1, TimeSpan.FromSeconds(10)), "the file was not finished");
+        AssertFinishedSoon(files);
         Assert.Equal(1, Volatile.Read(ref changes));
         Assert.StartsWith("Only 400 MB is free", recorder.GetStatus().Problem);
     }
@@ -593,6 +593,10 @@ public sealed class RecorderTests
     }
 
     private static long Ms(long milliseconds) => milliseconds * MediaClock.TicksPerSecond / 1000;
+
+    /// <summary>Waits for the recording's one file to be finished, which the recorder does in the background.</summary>
+    private static void AssertFinishedSoon(FakeRecordingFiles files) =>
+        Assert.True(SpinWait.SpinUntil(() => files.Single().TimesFinished == 1, TimeSpan.FromSeconds(10)), "the file was not finished");
 
     private static Stream[] Attach(Mp4Recorder recorder, params string[] ids)
     {

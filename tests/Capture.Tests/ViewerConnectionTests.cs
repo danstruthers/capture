@@ -1,5 +1,5 @@
-using System.Net;
 using System.Text.Json;
+using Capture.Audio;
 using Capture.Output;
 using Capture.Video;
 
@@ -11,20 +11,14 @@ namespace Capture.Tests;
 /// </summary>
 public sealed class ViewerConnectionTests : IDisposable
 {
-    private readonly List<StreamServer> _servers = [];
+    private readonly TestStreamServers _servers = new();
 
-    public void Dispose()
-    {
-        foreach (StreamServer server in _servers)
-        {
-            server.Dispose();
-        }
-    }
+    public void Dispose() => _servers.Dispose();
 
     [Fact]
     public void A_viewer_gets_the_state_as_soon_as_it_connects()
     {
-        StreamServer server = Server();
+        StreamServer server = _servers.Create();
         var socket = new FakeViewerSocket();
 
         Assert.NotNull(server.Open(socket));
@@ -38,7 +32,7 @@ public sealed class ViewerConnectionTests : IDisposable
     [InlineData("token=not-the-token", "not this capture client's")]
     public void A_client_without_the_right_token_is_told_why_and_let_go(string query, string why)
     {
-        StreamServer server = Server(token: "the-right-token");
+        StreamServer server = _servers.Create(token: "the-right-token");
         var socket = new FakeViewerSocket(query);
 
         Assert.Null(server.Open(socket));
@@ -56,7 +50,7 @@ public sealed class ViewerConnectionTests : IDisposable
     [Fact]
     public void No_more_than_the_most_clients_are_let_in_at_once()
     {
-        StreamServer server = Server();
+        StreamServer server = _servers.Create();
         ViewerConnection[] connected = [.. Enumerable.Range(0, StreamServer.MaxClients).Select(_ => server.Open(new FakeViewerSocket())!)];
 
         var oneTooMany = new FakeViewerSocket();
@@ -71,7 +65,7 @@ public sealed class ViewerConnectionTests : IDisposable
     [Fact]
     public void A_viewer_can_say_up_front_what_it_wants_and_change_it_later()
     {
-        StreamServer server = Server();
+        StreamServer server = _servers.Create();
         ViewerConnection connection = server.Open(new FakeViewerSocket("select=screen2&audio=0"))!;
 
         Assert.False(connection.Receives("screen1"));
@@ -90,7 +84,7 @@ public sealed class ViewerConnectionTests : IDisposable
     [Fact]
     public void A_slow_viewer_gets_the_newest_picture_of_each_stream_not_every_one()
     {
-        StreamServer server = Server();
+        StreamServer server = _servers.Create();
         var socket = new FakeViewerSocket();
         server.Open(socket);
         socket.NextText(); // the state
@@ -111,7 +105,7 @@ public sealed class ViewerConnectionTests : IDisposable
     [Fact]
     public void A_slow_viewer_keeps_only_the_last_second_of_audio()
     {
-        StreamServer server = Server(hasAudio: true);
+        StreamServer server = _servers.Create(hasAudio: true);
         var socket = new FakeViewerSocket();
         server.Open(socket);
         socket.NextText(); // the state
@@ -120,21 +114,21 @@ public sealed class ViewerConnectionTests : IDisposable
 
         for (int i = 0; i < 60; i++)
         {
-            server.SendAudio(new Capture.Audio.AudioFrame { Samples = new short[Capture.Audio.PcmFormat.SamplesPerFrame], Timestamp = i * 200_000L });
+            server.SendAudio(new AudioFrame { Samples = new short[PcmFormat.SamplesPerFrame], Timestamp = i * PcmFormat.FrameDuration });
         }
 
         socket.Release();
 
         byte[][] audio = [.. socket.Drain().OfType<byte[]>()];
         Assert.Equal(50, audio.Length);
-        Assert.Equal(59 * 200_000L, BitConverter.ToInt64(audio[^1], 2)); // the newest one is kept
-        Assert.All(audio, message => Assert.Equal(ViewerProtocol.MediaHeaderLength + (Capture.Audio.StreamFormat.SamplesPerFrame * 2), message.Length)); // at 8 kHz
+        Assert.Equal(59 * PcmFormat.FrameDuration, BitConverter.ToInt64(audio[^1], 2)); // the newest one is kept
+        Assert.All(audio, message => Assert.Equal(ViewerProtocol.MediaHeaderLength + (StreamFormat.SamplesPerFrame * 2), message.Length)); // at 8 kHz
     }
 
     [Fact]
     public void A_viewer_that_stops_reading_while_replies_pile_up_is_let_go()
     {
-        StreamServer server = Server();
+        StreamServer server = _servers.Create();
         var socket = new FakeViewerSocket();
         ViewerConnection connection = server.Open(socket)!;
         socket.NextText(); // the state
@@ -155,7 +149,7 @@ public sealed class ViewerConnectionTests : IDisposable
     [Fact]
     public void A_viewer_that_stops_taking_what_is_sent_is_let_go_though_its_connection_is_still_there()
     {
-        StreamServer server = Server(stuckSendLimit: TimeSpan.FromMilliseconds(300));
+        StreamServer server = _servers.Create(stuckSendLimit: TimeSpan.FromMilliseconds(300));
         var socket = new FakeViewerSocket();
         server.Open(socket);
         socket.NextText(); // the state
@@ -175,7 +169,7 @@ public sealed class ViewerConnectionTests : IDisposable
     [Fact]
     public void A_send_that_fails_ends_the_connection()
     {
-        StreamServer server = Server();
+        StreamServer server = _servers.Create();
         var socket = new FakeViewerSocket();
         server.Open(socket);
         socket.NextText();
@@ -190,7 +184,7 @@ public sealed class ViewerConnectionTests : IDisposable
     [Fact]
     public void Closing_twice_closes_once()
     {
-        StreamServer server = Server();
+        StreamServer server = _servers.Create();
         var socket = new FakeViewerSocket();
         ViewerConnection connection = server.Open(socket)!;
 
@@ -206,7 +200,7 @@ public sealed class ViewerConnectionTests : IDisposable
     public void With_remote_control_off_a_command_is_refused_and_says_which_request()
     {
         var control = new FakeRemoteControl();
-        StreamServer server = Server(control: control, remoteControl: false);
+        StreamServer server = _servers.Create(control: control, remoteControl: false);
         var socket = new FakeViewerSocket();
         ViewerConnection connection = server.Open(socket)!;
 
@@ -222,7 +216,7 @@ public sealed class ViewerConnectionTests : IDisposable
     public void A_command_reaches_the_capture_and_a_refusal_goes_back_with_its_id()
     {
         var control = new FakeRemoteControl();
-        StreamServer server = Server(control: control);
+        StreamServer server = _servers.Create(control: control);
         var socket = new FakeViewerSocket();
         ViewerConnection connection = server.Open(socket)!;
 
@@ -248,7 +242,7 @@ public sealed class ViewerConnectionTests : IDisposable
     public void A_message_that_cannot_be_used_gets_an_invalid_error_and_changes_nothing(string message, string why)
     {
         var control = new FakeRemoteControl();
-        StreamServer server = Server(control: control);
+        StreamServer server = _servers.Create(control: control);
         var socket = new FakeViewerSocket();
         ViewerConnection connection = server.Open(socket)!;
 
@@ -265,7 +259,7 @@ public sealed class ViewerConnectionTests : IDisposable
     [Fact]
     public void Each_viewer_gets_its_video_in_its_own_mode_whatever_the_others_do()
     {
-        StreamServer server = Server(mode: VideoMode.H264, hasAudio: true);
+        StreamServer server = _servers.Create(mode: VideoMode.H264, hasAudio: true);
         var webrtc = new FakeViewerSocket();
         var pictures = new FakeViewerSocket("video=jpeg");
         ViewerConnection h264Viewer = server.Open(webrtc)!;
@@ -277,7 +271,7 @@ public sealed class ViewerConnectionTests : IDisposable
 
         // The JPEG viewer gets pictures and PCM over the WebSocket, and no WebRTC session.
         server.SendPicture("screen1", Picture(1));
-        server.SendAudio(new Capture.Audio.AudioFrame { Samples = new short[Capture.Audio.PcmFormat.SamplesPerFrame], Timestamp = 0 });
+        server.SendAudio(new AudioFrame { Samples = new short[PcmFormat.SamplesPerFrame], Timestamp = 0 });
         List<object> sent = pictures.Drain();
         Assert.Contains(sent, message => message is byte[] { Length: > 0 } bytes && bytes[0] == ViewerProtocol.PictureMessage);
         Assert.Contains(sent, message => message is byte[] { Length: > 0 } bytes && bytes[0] == ViewerProtocol.AudioMessage);
@@ -292,7 +286,7 @@ public sealed class ViewerConnectionTests : IDisposable
     [Fact]
     public void A_viewer_can_switch_its_own_mode_and_back_and_the_servers_mode_is_the_default()
     {
-        StreamServer server = Server(mode: VideoMode.H264);
+        StreamServer server = _servers.Create(mode: VideoMode.H264);
         var socket = new FakeViewerSocket();
         ViewerConnection connection = server.Open(socket)!;
         JsonElement first = socket.NextOfType("offer");
@@ -309,7 +303,7 @@ public sealed class ViewerConnectionTests : IDisposable
         connection.Close("test");
 
         // A viewer that says nothing follows the capture client's mode when it changes.
-        StreamServer jpegServer = Server(mode: VideoMode.Jpeg);
+        StreamServer jpegServer = _servers.Create(mode: VideoMode.Jpeg);
         ViewerConnection follower = jpegServer.Open(new FakeViewerSocket())!;
         Assert.Equal(VideoMode.Jpeg, follower.Mode);
         jpegServer.SetMode(VideoMode.H264);
@@ -321,7 +315,7 @@ public sealed class ViewerConnectionTests : IDisposable
     [InlineData("""{"type":"select","video":1}""")]
     public void A_video_mode_that_does_not_exist_is_refused(string message)
     {
-        StreamServer server = Server();
+        StreamServer server = _servers.Create();
         var socket = new FakeViewerSocket();
         ViewerConnection connection = server.Open(socket)!;
 
@@ -334,8 +328,8 @@ public sealed class ViewerConnectionTests : IDisposable
     [Fact]
     public void The_webrtc_offer_names_the_stream_of_every_video_section()
     {
-        StreamServer server = Server(mode: VideoMode.H264, hasAudio: true);
-        server.SetSources([Source("screen1", 1), Source("screen2", 2), Source("camera", 100)]);
+        StreamServer server = _servers.Create(mode: VideoMode.H264, hasAudio: true);
+        server.SetSources([TestFrames.Stream("screen1", 1), TestFrames.Stream("screen2", 2), TestFrames.Stream("camera", 100)]);
         var socket = new FakeViewerSocket();
         ViewerConnection connection = server.Open(socket)!;
 
@@ -350,20 +344,6 @@ public sealed class ViewerConnectionTests : IDisposable
         Assert.Equal(sources.Keys.Order(), video.Keys.Order());
         Assert.Equal(1, offer.GetProperty("session").GetInt32());
     }
-
-    private StreamServer Server(string? token = null, bool remoteControl = true, VideoMode mode = VideoMode.Jpeg, bool hasAudio = false, FakeRemoteControl? control = null, TimeSpan? stuckSendLimit = null)
-    {
-        var settings = new StreamSettings(IPAddress.Loopback, 8081, [], null, H264Profile.Baseline, remoteControl, token);
-        var server = new StreamServer(settings, control ?? new FakeRemoteControl(), StreamingState.Streaming, mode, hasAudio)
-        {
-            StuckSendLimit = stuckSendLimit ?? TimeSpan.FromSeconds(10),
-        };
-        server.SetSources([Source("screen1", 1), Source("screen2", 2)]);
-        _servers.Add(server);
-        return server;
-    }
-
-    private static EncodedStream Source(string id, int number) => new(id, number, () => TestFrames.Config, () => { });
 
     private static JpegFrame Picture(byte marker) => new() { Data = [0xFF, 0xD8, marker], Timestamp = marker };
 }

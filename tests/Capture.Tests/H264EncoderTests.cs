@@ -1,42 +1,26 @@
 using Capture.Interop;
 using Capture.Video;
-using TerraFX.Interop.Windows;
-using static TerraFX.Interop.Windows.MF;
-using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Tests;
 
+/// <summary>
+/// The H.264 encoder with the software encoder, with a stand-in for an asynchronous hardware
+/// encoder (<see cref="AsyncTransformSimulator"/>), and with this machine's hardware encoder if it
+/// has one: every frame comes out in order, key frames come when asked for, and failures are noticed.
+/// </summary>
 [Collection(MediaFoundationCollection.Name)]
 public unsafe class H264EncoderTests
 {
-    private const string SimulatedName = "simulated hardware encoder";
-
-    private static H264Encoder CreateSimulated(out AsyncTransformSimulator simulator, bool producesOutput = true, Action<AsyncTransformSimulator>? configure = null)
-    {
-        simulator = new AsyncTransformSimulator { ProducesOutput = producesOutput };
-        configure?.Invoke(simulator);
-        return new H264Encoder(simulator.AsTransform(), activate: null, SimulatedName, isHardware: true, TestFrames.Config);
-    }
-
-    /// <summary>A synthetic frame converted to NV12, as the pipeline hands it to the encoder.</summary>
-    private static IMFSample* Frame(VideoConverter converter, int index)
-    {
-        IMFSample* screen = TestFrames.Create(index);
-        IMFSample* nv12 = converter.Convert(screen, TestFrames.TimeOf(index), TestFrames.Config.FrameDuration);
-        Com.Release(screen);
-        return nv12;
-    }
-
-    private static VideoConverter Converter() =>
-        VideoConverter.ToNv12(TestFrames.Width, TestFrames.Height, TestFrames.Width, TestFrames.Height, bt709: false);
+    private static H264Encoder CreateSimulated(out AsyncTransformSimulator simulator, Action<AsyncTransformSimulator>? configure = null) =>
+        AsyncTransformSimulator.CreateEncoder(TestFrames.Config, out simulator, configure);
 
     /// <summary>Encodes frames until the encoder refuses one, as it does once it has failed; returns what it threw.</summary>
     private static Exception EncodeUntilRefused(H264Encoder encoder, int atMost = 60)
     {
-        using VideoConverter converter = Converter();
+        using VideoConverter converter = TestFrames.Nv12Converter();
         for (int i = 0; i < atMost; i++)
         {
-            if (Record.Exception(() => encoder.Encode(Frame(converter, i))) is { } refused)
+            if (Record.Exception(() => encoder.Encode(TestFrames.CreateNv12(converter, i))) is { } refused)
             {
                 return refused;
             }
@@ -59,16 +43,12 @@ public unsafe class H264EncoderTests
             }
         };
 
-        using (var converter = VideoConverter.ToNv12(TestFrames.Width, TestFrames.Height, TestFrames.Width, TestFrames.Height, bt709: false))
+        using (VideoConverter converter = TestFrames.Nv12Converter())
         {
             for (int i = 0; i < count; i++)
             {
                 beforeFrame?.Invoke(i);
-
-                IMFSample* screen = TestFrames.Create(i);
-                IMFSample* nv12 = converter.Convert(screen, TestFrames.TimeOf(i), TestFrames.Config.FrameDuration);
-                Com.Release(screen);
-                encoder.Encode(nv12);
+                encoder.Encode(TestFrames.CreateNv12(converter, i));
 
                 if (encoder.IsAsync)
                 {
@@ -175,7 +155,7 @@ public unsafe class H264EncoderTests
     [FactNeeding(Needs.MediaFoundation)]
     public void With_several_inputs_asked_for_at_once_every_frame_comes_out_in_order()
     {
-        H264Encoder encoder = CreateSimulated(out AsyncTransformSimulator simulator, configure: s => s.InputRequestsAtStart = 3);
+        H264Encoder encoder = CreateSimulated(out AsyncTransformSimulator simulator, s => s.InputRequestsAtStart = 3);
 
         List<EncodedVideoFrame> frames = Encode(encoder, 20);
 
@@ -187,7 +167,7 @@ public unsafe class H264EncoderTests
     [FactNeeding(Needs.MediaFoundation)]
     public void Frames_an_encoder_has_not_asked_for_wait_and_the_oldest_are_dropped()
     {
-        H264Encoder encoder = CreateSimulated(out AsyncTransformSimulator simulator, configure: s => s.StopRequestingInputAfter = 5);
+        H264Encoder encoder = CreateSimulated(out AsyncTransformSimulator simulator, s => s.StopRequestingInputAfter = 5);
         var delivered = new List<EncodedVideoFrame>();
         encoder.FrameEncoded += frame =>
         {
@@ -197,11 +177,11 @@ public unsafe class H264EncoderTests
             }
         };
 
-        using (VideoConverter converter = Converter())
+        using (VideoConverter converter = TestFrames.Nv12Converter())
         {
             for (int i = 0; i < 5; i++)
             {
-                encoder.Encode(Frame(converter, i));
+                encoder.Encode(TestFrames.CreateNv12(converter, i));
                 int expected = i + 1;
                 Assert.True(SpinWait.SpinUntil(() => CountOf(delivered) >= expected, TimeSpan.FromSeconds(5)), $"frame {i} was never delivered");
             }
@@ -209,7 +189,7 @@ public unsafe class H264EncoderTests
             // The encoder asks for nothing more: two frames wait, and each newer one pushes out the oldest.
             for (int i = 5; i < 10; i++)
             {
-                encoder.Encode(Frame(converter, i));
+                encoder.Encode(TestFrames.CreateNv12(converter, i));
             }
         }
 
@@ -222,7 +202,7 @@ public unsafe class H264EncoderTests
     [FactNeeding(Needs.MediaFoundation)]
     public void An_error_event_fails_the_encoder_for_good()
     {
-        using H264Encoder encoder = CreateSimulated(out _, configure: s => s.ErrorEventAfter = 5);
+        using H264Encoder encoder = CreateSimulated(out _, s => s.ErrorEventAfter = 5);
 
         Exception refused = EncodeUntilRefused(encoder);
 
@@ -230,14 +210,14 @@ public unsafe class H264EncoderTests
         MfException cause = Assert.IsType<MfException>(refused.InnerException);
         Assert.Contains("Encoder error event", cause.Message);
 
-        using VideoConverter converter = Converter();
-        Assert.Throws<InvalidOperationException>(() => encoder.Encode(Frame(converter, 99)));
+        using VideoConverter converter = TestFrames.Nv12Converter();
+        Assert.Throws<InvalidOperationException>(() => encoder.Encode(TestFrames.CreateNv12(converter, 99)));
     }
 
     [FactNeeding(Needs.MediaFoundation)]
     public void An_input_the_encoder_will_not_take_fails_it_for_good()
     {
-        using H264Encoder encoder = CreateSimulated(out AsyncTransformSimulator simulator, configure: s => s.FailProcessInputAfter = 5);
+        using H264Encoder encoder = CreateSimulated(out AsyncTransformSimulator simulator, s => s.FailProcessInputAfter = 5);
 
         Exception refused = EncodeUntilRefused(encoder);
 
@@ -249,7 +229,7 @@ public unsafe class H264EncoderTests
     [FactNeeding(Needs.MediaFoundation)]
     public void A_change_of_output_type_mid_stream_is_followed_and_no_frame_is_lost()
     {
-        H264Encoder encoder = CreateSimulated(out AsyncTransformSimulator simulator, configure: s => s.StreamChangeBeforeOutput = 5);
+        H264Encoder encoder = CreateSimulated(out AsyncTransformSimulator simulator, s => s.StreamChangeBeforeOutput = 5);
 
         List<EncodedVideoFrame> frames = Encode(encoder, 20);
 
@@ -286,7 +266,7 @@ public unsafe class H264EncoderTests
     [FactNeeding(Needs.MediaFoundation)]
     public void Self_test_fails_when_the_encoder_never_produces_output()
     {
-        using H264Encoder encoder = CreateSimulated(out _, producesOutput: false);
+        using H264Encoder encoder = CreateSimulated(out _, s => s.ProducesOutput = false);
 
         // Either the self-test's own deadline or the encoder's stall detection ends it; both mean "no output".
         Exception failure = Assert.ThrowsAny<Exception>(encoder.SelfTest);
@@ -296,16 +276,8 @@ public unsafe class H264EncoderTests
     [FactNeeding(Needs.MediaFoundation)]
     public void An_encoder_that_stops_producing_output_is_reported_as_failed()
     {
-        using H264Encoder encoder = CreateSimulated(out _, producesOutput: false);
-        using var converter = VideoConverter.ToNv12(TestFrames.Width, TestFrames.Height, TestFrames.Width, TestFrames.Height, bt709: false);
-
-        IMFSample* NextFrame(int i)
-        {
-            IMFSample* screen = TestFrames.Create(i);
-            IMFSample* nv12 = converter.Convert(screen, TestFrames.TimeOf(i), TestFrames.Config.FrameDuration);
-            Com.Release(screen);
-            return nv12;
-        }
+        using H264Encoder encoder = CreateSimulated(out _, s => s.ProducesOutput = false);
+        using VideoConverter converter = TestFrames.Nv12Converter();
 
         // Three seconds' worth of frames with nothing coming back is the limit.
         int limit = TestFrames.Fps * 3;
@@ -313,7 +285,7 @@ public unsafe class H264EncoderTests
         int submitted = 0;
         while (failure is null && submitted < limit * 2)
         {
-            failure = Record.Exception(() => encoder.Encode(NextFrame(submitted)));
+            failure = Record.Exception(() => encoder.Encode(TestFrames.CreateNv12(converter, submitted)));
             submitted++;
         }
 
@@ -321,6 +293,6 @@ public unsafe class H264EncoderTests
         Assert.InRange(submitted, limit, limit + 2);
 
         // Once failed it stays failed, which is what lets the pipeline swap in the software encoder.
-        Assert.Throws<InvalidOperationException>(() => encoder.Encode(NextFrame(submitted)));
+        Assert.Throws<InvalidOperationException>(() => encoder.Encode(TestFrames.CreateNv12(converter, submitted)));
     }
 }

@@ -10,13 +10,9 @@ namespace Capture.Tests;
 public sealed class AudioTimingTests : IDisposable
 {
     private readonly FakeAudioEndpoints _endpoints = new();
-    private readonly ManualTime _time = new();
-    private readonly MediaClock _clock;
-    private long _ticks = MediaClock.FromSeconds(10);
+    private readonly ManualClock _clock = new(MediaClock.FromSeconds(10));
     private AudioMixer? _mixer;
     private AudioDeviceSupervisor? _devices;
-
-    public AudioTimingTests() => _clock = new MediaClock(() => Interlocked.Read(ref _ticks));
 
     public void Dispose()
     {
@@ -31,7 +27,7 @@ public sealed class AudioTimingTests : IDisposable
         AudioMixer mixer = SteppedMixer(("mic", 1000));
         Assert.Null(mixer.MixNext()); // the first call starts at the present: nothing is complete yet
 
-        Advance(TimeSpan.FromMilliseconds(100));
+        _clock.Advance(TimeSpan.FromMilliseconds(100));
         AudioFrame[] frames = MixAll(mixer);
 
         Assert.Equal(5, frames.Length); // 100 ms is five 20 ms frames
@@ -47,20 +43,20 @@ public sealed class AudioTimingTests : IDisposable
     {
         AudioMixer mixer = SteppedMixer(("mic", 1000));
         mixer.MixNext();
-        Advance(TimeSpan.FromMilliseconds(40));
+        _clock.Advance(TimeSpan.FromMilliseconds(40));
         long last = MixAll(mixer)[^1].Timestamp;
 
         // A second's stall: every window in it is mixed, none skipped.
-        Advance(TimeSpan.FromSeconds(1));
+        _clock.Advance(TimeSpan.FromSeconds(1));
         AudioFrame[] caughtUp = MixAll(mixer);
         Assert.Equal(50, caughtUp.Length);
         Assert.Equal(last + PcmFormat.FrameDuration, caughtUp[0].Timestamp);
         last = caughtUp[^1].Timestamp;
 
         // Three seconds: too long to catch up with. The mixer skips to the present.
-        Advance(TimeSpan.FromSeconds(3));
+        _clock.Advance(TimeSpan.FromSeconds(3));
         Assert.Empty(MixAll(mixer));
-        Advance(TimeSpan.FromMilliseconds(20));
+        _clock.Advance(TimeSpan.FromMilliseconds(20));
         AudioFrame resumed = Assert.Single(MixAll(mixer));
         Assert.InRange(resumed.Timestamp - last, MediaClock.FromSeconds(2.9), MediaClock.FromSeconds(3.1));
     }
@@ -72,7 +68,7 @@ public sealed class AudioTimingTests : IDisposable
     {
         AudioMixer mixer = SteppedMixer(("mic", level), ("line", level));
         mixer.MixNext();
-        Advance(TimeSpan.FromMilliseconds(20));
+        _clock.Advance(TimeSpan.FromMilliseconds(20));
 
         Assert.All(Assert.Single(MixAll(mixer)).Samples, sample => Assert.Equal(mixed, sample));
     }
@@ -82,12 +78,12 @@ public sealed class AudioTimingTests : IDisposable
     {
         AudioMixer mixer = SteppedMixer(("mic", 1000), ("line", 200));
         mixer.MixNext();
-        Advance(TimeSpan.FromMilliseconds(20));
+        _clock.Advance(TimeSpan.FromMilliseconds(20));
         Assert.All(Assert.Single(MixAll(mixer)).Samples, sample => Assert.Equal(1200, sample));
 
         // Before the next check replaces it, what it recorded is no longer to be trusted.
         _endpoints.Unplug("line");
-        Advance(TimeSpan.FromMilliseconds(20));
+        _clock.Advance(TimeSpan.FromMilliseconds(20));
         Assert.All(Assert.Single(MixAll(mixer)).Samples, sample => Assert.Equal(1000, sample));
     }
 
@@ -97,7 +93,7 @@ public sealed class AudioTimingTests : IDisposable
         _endpoints.Add("busy", AudioDeviceKind.Input).FailsToOpen = true;
         AudioDeviceSupervisor devices = Supervisor(["busy"], maxRetryDelay: TimeSpan.FromSeconds(10));
         devices.SetActive(true);
-        Settle();
+        devices.Settle();
         Assert.Equal(1, _endpoints.TimesTried("busy"));
 
         // Tried again after 2 s, then 4, then 8, then never more than 10 apart.
@@ -118,7 +114,7 @@ public sealed class AudioTimingTests : IDisposable
         _endpoints.Add("mic", AudioDeviceKind.Input);
         AudioDeviceSupervisor devices = Supervisor(["mic"]);
         devices.SetActive(true);
-        Settle();
+        devices.Settle();
 
         // It fails five seconds in: it had not proved itself, so it waits before the next try.
         Check(after: TimeSpan.FromSeconds(5));
@@ -144,7 +140,7 @@ public sealed class AudioTimingTests : IDisposable
         _endpoints.Add("asleep", AudioDeviceKind.Input).HeldBack = true;
         AudioDeviceSupervisor devices = Supervisor(["mic"], openTimeout: TimeSpan.FromMilliseconds(200));
         devices.SetActive(true);
-        Settle();
+        devices.Settle();
 
         RefusedException refusal = Assert.Throws<RefusedException>(() => devices.SetSelection(["mic", "asleep"]));
 
@@ -206,28 +202,23 @@ public sealed class AudioTimingTests : IDisposable
             _endpoints.Add(id, AudioDeviceKind.Input).Level = level;
         }
 
-        _mixer = new AudioMixer(_clock, Supervisor([.. devices.Select(device => device.Id)]));
+        _mixer = new AudioMixer(_clock.Media, Supervisor([.. devices.Select(device => device.Id)]));
         _devices = null; // the mixer owns it
         _mixer.SetActive(true);
-        Assert.True(_mixer.Devices.WaitUntilSettled(TimeSpan.FromSeconds(5)), "the devices are still opening");
+        _mixer.Devices.Settle();
         return _mixer;
     }
 
     private AudioDeviceSupervisor Supervisor(string[] selection, TimeSpan? openTimeout = null, TimeSpan? maxRetryDelay = null) =>
-        _devices = new AudioDeviceSupervisor(_clock, _endpoints, selection, Timeout.InfiniteTimeSpan, _time, openTimeout, maxRetryDelay);
+        _devices = new AudioDeviceSupervisor(_clock.Media, _endpoints, selection, Timeout.InfiniteTimeSpan, _clock, openTimeout, maxRetryDelay);
 
-    private void Advance(TimeSpan by) => Interlocked.Add(ref _ticks, by.Ticks);
-
-    /// <summary>Moves both clocks on, then looks at the devices as the periodic check would.</summary>
+    /// <summary>Moves the clock on, then looks at the devices as the periodic check would.</summary>
     private void Check(TimeSpan after)
     {
-        Advance(after);
-        _time.Advance(after);
+        _clock.Advance(after);
         _devices!.CheckDevices();
-        Settle();
+        _devices!.Settle();
     }
-
-    private void Settle() => Assert.True(_devices!.WaitUntilSettled(TimeSpan.FromSeconds(5)), "devices are still opening or closing");
 
     private static AudioFrame[] MixAll(AudioMixer mixer)
     {
@@ -238,15 +229,5 @@ public sealed class AudioTimingTests : IDisposable
         }
 
         return [.. frames];
-    }
-
-    /// <summary>A time source the test moves on itself.</summary>
-    private sealed class ManualTime : TimeProvider
-    {
-        private DateTimeOffset _now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
-
-        public override DateTimeOffset GetUtcNow() => _now;
-
-        public void Advance(TimeSpan by) => _now += by;
     }
 }

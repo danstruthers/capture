@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Capture.Video;
 using TerraFX.Interop.Windows;
+using static Capture.Tests.TestTimeouts;
 using static TerraFX.Interop.Windows.MF;
 using static TerraFX.Interop.Windows.Windows;
 
@@ -10,8 +11,6 @@ namespace Capture.Tests;
 [Collection(MediaFoundationCollection.Name)]
 public sealed class CameraTests
 {
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
-
     /// <summary>What a typical USB camera offers: fast at the common sizes, slower at its largest, YUY2 only slowly.</summary>
     private static readonly CameraMode[] Modes =
     [

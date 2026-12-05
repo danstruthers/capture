@@ -20,12 +20,15 @@ internal sealed unsafe class Mp4File
     {
     }
 
+    /// <summary>The width of the decoded video, in pixels.</summary>
     public int Width { get; private set; }
 
     public int Height { get; private set; }
 
+    /// <summary>How many video frames decoded.</summary>
     public int VideoFrames { get; private set; }
 
+    /// <summary>Where the video ends, in seconds: the end (start plus duration) of the frame that ends latest, not the number of frames times a frame's length.</summary>
     public double VideoSeconds { get; private set; }
 
     /// <summary>When the first video frame starts, in seconds.</summary>
@@ -34,10 +37,12 @@ internal sealed unsafe class Mp4File
     /// <summary>When the last video frame starts, and how long it lasts, in seconds: what the file says, for messages.</summary>
     public (double Start, double Duration) LastVideoFrame { get; private set; }
 
+    /// <summary>Whether the file has an audio track that decodes to PCM.</summary>
     public bool HasAudio { get; private set; }
 
     public int AudioSampleRate { get; private set; }
 
+    /// <summary>How much audio decoded, in seconds: the samples counted, at the track's rate.</summary>
     public double AudioSeconds { get; private set; }
 
     /// <summary>Root mean square of the decoded audio on a 16-bit scale.</summary>
@@ -50,6 +55,7 @@ internal sealed unsafe class Mp4File
         return (_firstFrame[offset], _firstFrame[offset + 1], _firstFrame[offset + 2]);
     }
 
+    /// <summary>Decodes the whole file: every video frame (keeping the first one's pixels) and all of its audio.</summary>
     public static Mp4File Read(string path)
     {
         var file = new Mp4File();

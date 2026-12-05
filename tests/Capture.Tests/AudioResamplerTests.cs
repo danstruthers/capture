@@ -7,6 +7,7 @@ using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Tests;
 
+/// <summary>Converting a device's audio to the mix format with Media Foundation's resampler.</summary>
 [Collection(MediaFoundationCollection.Name)]
 public unsafe class AudioResamplerTests
 {

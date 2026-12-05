@@ -2,14 +2,17 @@ using Capture.Audio;
 
 namespace Capture.Tests;
 
+/// <summary>One stand-in device, and how it behaves when it is opened.</summary>
 internal sealed class FakeAudioDevice(string id, AudioDeviceKind kind)
 {
     public string Id { get; } = id;
 
     public AudioDeviceKind Kind { get; } = kind;
 
+    /// <summary>Whether it is plugged in; see <see cref="FakeAudioEndpoints.Unplug"/>.</summary>
     public bool Connected { get; set; } = true;
 
+    /// <summary>Opening it throws, as when another program has it to itself.</summary>
     public bool FailsToOpen { get; set; }
 
     /// <summary>Opens, then fails at once, like a device whose driver errors on the first read.</summary>
@@ -44,6 +47,7 @@ internal sealed class FakeAudioEndpoints : IAudioEndpoints
         }
     }
 
+    /// <summary>Adds a device, plugged in, and makes it the default of its kind if asked; returns it, to set how it behaves.</summary>
     public FakeAudioDevice Add(string id, AudioDeviceKind kind, bool isDefault = false)
     {
         lock (_lock)
@@ -59,6 +63,7 @@ internal sealed class FakeAudioEndpoints : IAudioEndpoints
         }
     }
 
+    /// <summary>The device added with this ID.</summary>
     public FakeAudioDevice Device(string id)
     {
         lock (_lock)
@@ -67,6 +72,7 @@ internal sealed class FakeAudioEndpoints : IAudioEndpoints
         }
     }
 
+    /// <summary>Makes a device the Windows default of a kind, as when the person picks another in the sound settings.</summary>
     public void SetDefault(AudioDeviceKind kind, string id)
     {
         lock (_lock)
@@ -88,6 +94,7 @@ internal sealed class FakeAudioEndpoints : IAudioEndpoints
         }
     }
 
+    /// <summary>Connects a device again after <see cref="Unplug"/>; nothing is opened until the supervisor tries.</summary>
     public void Plug(string id)
     {
         lock (_lock)
@@ -99,6 +106,7 @@ internal sealed class FakeAudioEndpoints : IAudioEndpoints
     /// <summary>Lets the devices that are held back finish opening.</summary>
     public void OpenAll() => _release.Set();
 
+    /// <summary>How often the device was opened: unlike <see cref="TimesTried"/>, attempts that threw are left out.</summary>
     public int TimesOpened(string id)
     {
         lock (_lock)
@@ -107,6 +115,7 @@ internal sealed class FakeAudioEndpoints : IAudioEndpoints
         }
     }
 
+    /// <summary>How often opening the device was attempted, whether it worked or not (see <see cref="TimesOpened"/>).</summary>
     public int TimesTried(string id)
     {
         lock (_lock)
@@ -197,7 +206,8 @@ internal sealed class FakeAudioSource : IAudioSource
 
     public string Format => "fake";
 
-    public long Latency => 20 * 10_000;
+    /// <summary>One mixer frame, 20 ms.</summary>
+    public long Latency => PcmFormat.FrameDuration;
 
     public AudioTimeline Timeline
     {

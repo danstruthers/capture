@@ -1,14 +1,11 @@
 using Capture.Video;
+using static Capture.Tests.TestNals;
 
 namespace Capture.Tests;
 
+/// <summary>Finding the NAL units of an Annex B stream behind their start codes, and what an access unit holds.</summary>
 public class AnnexBTests
 {
-    private static readonly byte[] Sps = [0x67, 0x42, 0xC0, 0x1F, 0x8C];
-    private static readonly byte[] Pps = [0x68, 0xCE, 0x3C, 0x80];
-    private static readonly byte[] Idr = [0x65, 0x88, 0x84, 0x00, 0x10];
-    private static readonly byte[] Slice = [0x41, 0x9A, 0x02];
-
     [Fact]
     public void Finds_nal_units_behind_three_and_four_byte_start_codes()
     {
@@ -43,9 +40,9 @@ public class AnnexBTests
     [Fact]
     public void Inspect_reports_key_frames_and_extracts_parameter_sets()
     {
-        byte[] keyFrame = [0, 0, 0, 1, .. Sps, 0, 0, 0, 1, .. Pps, 0, 0, 0, 1, .. Idr];
-        byte[] deltaFrame = [0, 0, 0, 1, .. Slice];
-        byte[] parameterSetsOnly = [0, 0, 0, 1, .. Sps, 0, 0, 0, 1, .. Pps];
+        byte[] keyFrame = AccessUnit(Sps, Pps, Idr);
+        byte[] deltaFrame = AccessUnit(Slice);
+        byte[] parameterSetsOnly = AccessUnit(Sps, Pps);
 
         AnnexB.AccessUnitInfo key = AnnexB.Inspect(keyFrame);
         Assert.True(key.HasIdr);
