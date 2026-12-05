@@ -64,8 +64,8 @@ internal static class ControlPipe
     }
 
     /// <summary>A command to the recording, as the pipe takes it: <c>{"type":"command","target":"recording","action":"pause","reason":"pci"}</c>.</summary>
-    public static string RecordingCommand(CommandAction action, PauseReason? reason = null) =>
-        JsonSerializer.Serialize(new { type = "command", target = "recording", action = Name(action), reason = reason is { } r ? Name(r) : null });
+    public static string RecordingCommand(CommandAction action, PauseReason? reason = null, string? label = null) =>
+        JsonSerializer.Serialize(new { type = "command", target = "recording", action = Name(action), reason = reason is { } r ? Name(r) : null, label });
 
     /// <summary>The answer to one line: <see cref="Done"/>, or why not.</summary>
     internal static string Answer(string? line, IRemoteControl control)

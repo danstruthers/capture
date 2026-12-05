@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using Capture.Audio;
 using Capture.Output;
 using Capture.Video;
@@ -74,14 +76,46 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
             rig.Feed(frames: 30);
         }
 
-        Assert.Equal(["multi-screen1.mp4", "multi-screen2.mp4"], Directory.GetFiles(_directory).Select(Path.GetFileName).Order());
-        foreach (string file in Directory.GetFiles(_directory))
+        Assert.Equal(["multi-screen1.mp4", "multi-screen2.mp4"], Directory.GetFiles(_directory, "*.mp4").Select(Path.GetFileName).Order());
+        foreach (string file in Directory.GetFiles(_directory, "*.mp4"))
         {
             Mp4File recording = Mp4File.Read(file);
             Assert.Equal(30, recording.VideoFrames);
             Assert.InRange(recording.AudioSeconds, 1.7, 2.2);
             Assert.InRange(recording.AudioRms, 4000, 7000);
         }
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void Each_file_has_an_event_log_beside_it_with_its_pauses_markers_and_sha256()
+    {
+        string path = Path.Combine(_directory, "logged.mp4");
+        using (var rig = new Rig(NewRecorder(path, ContainerFormat.Fmp4)))
+        {
+            rig.Recorder.Start();
+            rig.Feed(frames: 15);
+            using (RequestContext.Asking("a test"))
+            {
+                rig.Recorder.Pause(PauseReason.Pci);
+                rig.Recorder.Mark("complaint");
+            }
+
+            rig.Recorder.Resume();
+            rig.Feed(frames: 15);
+        }
+
+        using JsonDocument log = JsonDocument.Parse(File.ReadAllText(Path.Combine(_directory, "logged.events.json")));
+        JsonElement root = log.RootElement;
+        Assert.Equal("logged.mp4", root.GetProperty("file").GetString());
+        Assert.Equal(new FileInfo(path).Length, root.GetProperty("bytes").GetInt64());
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))), root.GetProperty("sha256").GetString());
+
+        JsonElement[] events = [.. root.GetProperty("events").EnumerateArray()];
+        Assert.Equal(["begin", "pause", "marker", "resume"], events.Select(e => e.GetProperty("type").GetString()));
+        Assert.Equal("pci", events[1].GetProperty("reason").GetString());
+        Assert.Equal("a test", events[1].GetProperty("from").GetString());
+        Assert.Equal("complaint", events[2].GetProperty("label").GetString());
+        Assert.False(events[3].TryGetProperty("from", out _)); // nobody asked: no "from"
     }
 
     [TheoryNeeding(Needs.MediaFoundation)]
@@ -100,7 +134,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
             rig.Feed(frames: 30);
         }
 
-        Assert.Equal(["switch-screen1.mp4", "switch-screen2.mp4", "switch.mp4"], Directory.GetFiles(_directory).Select(Path.GetFileName).Order());
+        Assert.Equal(["switch-screen1.mp4", "switch-screen2.mp4", "switch.mp4"], Directory.GetFiles(_directory, "*.mp4").Select(Path.GetFileName).Order());
         Assert.Equal(15, Mp4File.Read(path).VideoFrames);
         Assert.Equal(30, Mp4File.Read(Path.Combine(_directory, "switch-screen1.mp4")).VideoFrames);
         Assert.Equal(30, Mp4File.Read(Path.Combine(_directory, "switch-screen2.mp4")).VideoFrames);
@@ -179,7 +213,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
             rig.Feed(frames: 30);
         }
 
-        Assert.Equal(["take-2.mp4", "take.mp4"], Directory.GetFiles(_directory).Select(Path.GetFileName).Order());
+        Assert.Equal(["take-2.mp4", "take.mp4"], Directory.GetFiles(_directory, "*.mp4").Select(Path.GetFileName).Order());
         Assert.Equal(15, Mp4File.Read(path).VideoFrames);
         Assert.Equal(30, Mp4File.Read(Path.Combine(_directory, "take-2.mp4")).VideoFrames);
     }
@@ -196,7 +230,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
             rig.Feed(frames: 75); // five seconds -> 2 s + 2 s + 1 s
         }
 
-        string[] names = [.. Directory.GetFiles(_directory).Select(file => Path.GetFileName(file)).Order()];
+        string[] names = [.. Directory.GetFiles(_directory, "*.mp4").Select(file => Path.GetFileName(file)).Order()];
         Assert.Equal(["long-001.mp4", "long-002.mp4", "long-003.mp4"], names);
 
         int[] frames = [.. names.Select(name => Mp4File.Read(Path.Combine(_directory, name)).VideoFrames)];
@@ -302,7 +336,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
         }
 
         // The folder did not exist; the recorder made it.
-        string file = Assert.Single(Directory.GetFiles(folder));
+        string file = Assert.Single(Directory.GetFiles(folder, "*.mp4"));
         Assert.Matches(@"^capture-\d{8}-\d{6}\.mp4$", Path.GetFileName(file));
         Assert.Equal(15, Mp4File.Read(file).VideoFrames);
     }

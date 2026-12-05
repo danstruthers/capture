@@ -63,13 +63,13 @@ internal sealed class Mp4Recorder : IDisposable
     private readonly long? _segmentLength;
     private readonly bool _hasAudio;
     private readonly RecordingFileFactory _createFile;
+    private readonly Func<string, string, RecordingJournal> _createJournal;
     private readonly Func<string, bool> _exists;
     private readonly List<Task> _finalizing = [];
     private readonly Func<string, long?> _freeSpace;
     private readonly Action<string> _createFolder;
     private readonly List<Closing> _closing = [];
     private readonly List<RecordedFile> _written = [];
-    private readonly Dictionary<IRecordingFile, int> _writtenIds = new(ReferenceEqualityComparer.Instance);
     private readonly Timer _timer;
     private long _nextFreeSpaceCheck;
     private int _lastFileId;
@@ -93,6 +93,7 @@ internal sealed class Mp4Recorder : IDisposable
     /// <param name="createFolder">Creates the folder the files go to, or throws: <see cref="Directory.CreateDirectory(string)"/>, unless a test says otherwise.</param>
     /// <param name="format">How the MP4 files are laid out; a <paramref name="createFile"/> given in its place decides for itself.</param>
     /// <param name="pauses">Where the pauses are kept for the video pipelines and the audio mixer to follow; a timeline of its own if none.</param>
+    /// <param name="createJournal">Makes a file's event log from its path and stream id: one beside the file, unless a test keeps them.</param>
     public Mp4Recorder(
         string directory,
         string? outputPath,
@@ -104,8 +105,10 @@ internal sealed class Mp4Recorder : IDisposable
         Func<string, long?>? freeSpace = null,
         Action<string>? createFolder = null,
         ContainerFormat format = ContainerFormat.Fmp4,
-        PauseTimeline? pauses = null)
+        PauseTimeline? pauses = null,
+        Func<string, string, RecordingJournal>? createJournal = null)
     {
+        _createJournal = createJournal ?? ((file, stream) => new RecordingJournal(file, stream, DateTimeOffset.Now));
         _pauses = pauses ?? new PauseTimeline(new MediaClock());
         _names = new RecordingNames(directory, outputPath, segmentLength is not null, overwrite);
         _segmentLength = segmentLength?.Ticks;
@@ -351,6 +354,7 @@ internal sealed class Mp4Recorder : IDisposable
 
             _state = RecordingState.Paused;
             _pauses.Begin(reason);
+            NoteLocked(new RecordingEvent(0, default, "pause", $"paused for {reason.Label()}") { Reason = reason });
             Log.Info($"Recording paused ({reason.Label()}).");
         }
 
@@ -546,7 +550,7 @@ internal sealed class Mp4Recorder : IDisposable
         }
         else
         {
-            FinishLaterLocked(segment.File);
+            FinishLaterLocked(segment);
         }
     }
 
@@ -580,6 +584,7 @@ internal sealed class Mp4Recorder : IDisposable
     {
         _state = RecordingState.Recording;
         _pauses.End();
+        NoteLocked(new RecordingEvent(0, default, "resume", "resumed"));
         Log.Info("Recording resumed.");
     }
 
@@ -605,11 +610,77 @@ internal sealed class Mp4Recorder : IDisposable
         EndFileLocked(track, endsAt: keyFrame.Timestamp); // the old file's video ends where the new one's begins
         (string path, track.FileCount) = _names.NextFile(track.StreamPath, track.FileCount, _exists);
         IRecordingFile file = _createFile(path, track.Source.Config, keyFrame.SequenceHeader!, _hasAudio);
-        track.Segment = new Segment(file, keyFrame.Timestamp, keyFrame.SequenceHeader!);
+        RecordingJournal journal = _createJournal(path, track.Source.Id);
+        var segment = new Segment(++_lastFileId, file, journal, keyFrame.Timestamp, keyFrame.SequenceHeader!);
+        track.Segment = segment;
         _written.RemoveAll(written => written.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
-        _written.Add(new RecordedFile(++_lastFileId, path, DateTimeOffset.Now, Finished: false));
-        _writtenIds[file] = _lastFileId;
+        _written.Add(new RecordedFile(segment.Id, path, DateTimeOffset.Now, Finished: false));
         Log.Info($"Recording to {path}");
+
+        // The log says how the file began, and that it began paused if it did.
+        journal.Add(new RecordingEvent(0, DateTimeOffset.Now, "begin", track.FileCount == 1 ? "the recording began" : "the recording went on in this file"));
+        if (_state == RecordingState.Paused && _pauses.Current is { } reason)
+        {
+            journal.Add(new RecordingEvent(0, DateTimeOffset.Now, "pause", $"paused for {reason.Label()}") { Reason = reason });
+        }
+
+        foreach (RecordingEvent inForce in InForce?.Invoke() ?? [])
+        {
+            journal.Add(inForce with { Time = 0, At = DateTimeOffset.Now });
+        }
+    }
+
+    /// <summary>
+    /// What is kept out of the capture when a file begins (redactions, things paused on their
+    /// own), for its event log to start with; set by the capture session.
+    /// </summary>
+    public Func<IEnumerable<RecordingEvent>>? InForce { get; set; }
+
+    /// <summary>
+    /// Writes <paramref name="event"/> in the event log of every file being recorded, at the time
+    /// it is now on each one's timeline (its own <see cref="RecordingEvent.Time"/> and
+    /// <see cref="RecordingEvent.At"/> are replaced), with who asked (<see cref="RequestContext"/>)
+    /// unless it says. Nothing is written while the recording is stopped.
+    /// </summary>
+    public void Note(RecordingEvent @event)
+    {
+        lock (_lock)
+        {
+            NoteLocked(@event);
+        }
+    }
+
+    /// <summary>
+    /// Puts a marker in the recording now, with a <paramref name="label"/> for people ("complaint"),
+    /// in every file's event log. Throws <see cref="RefusedException"/> while it is stopped.
+    /// </summary>
+    public void Mark(string? label)
+    {
+        lock (_lock)
+        {
+            if (_state == RecordingState.Stopped)
+            {
+                throw new RefusedException("Recording is stopped, so there is nothing to mark.");
+            }
+
+            NoteLocked(new RecordingEvent(0, default, "marker", label is null ? "a marker" : $"a marker: {label}") { Label = label });
+            Log.Info(label is null ? "Marker put in the recording." : $"Marker put in the recording: {label}");
+        }
+    }
+
+    private void NoteLocked(RecordingEvent @event)
+    {
+        long now = _pauses.Clock.Now;
+        DateTimeOffset at = DateTimeOffset.Now;
+        string? from = @event.From ?? RequestContext.From;
+        foreach (Track track in _tracks)
+        {
+            if (track.Segment is { } segment)
+            {
+                double time = Math.Max(0, segment.FileTime(now)) / (double)MediaClock.TicksPerSecond;
+                segment.Journal.Add(@event with { Time = Math.Round(time, 3), At = at, From = from });
+            }
+        }
     }
 
     /// <summary>
@@ -653,7 +724,7 @@ internal sealed class Mp4Recorder : IDisposable
             }
 
             _closing.RemoveAt(i--);
-            FinishLaterLocked(closing.Segment.File);
+            FinishLaterLocked(closing.Segment);
         }
     }
 
@@ -672,7 +743,7 @@ internal sealed class Mp4Recorder : IDisposable
         {
             foreach (Closing closing in _closing)
             {
-                FinishLaterLocked(closing.Segment.File);
+                FinishLaterLocked(closing.Segment);
             }
 
             _closing.Clear();
@@ -688,7 +759,7 @@ internal sealed class Mp4Recorder : IDisposable
         }
         else
         {
-            FinishLaterLocked(segment.File);
+            FinishLaterLocked(segment);
         }
     }
 
@@ -771,35 +842,37 @@ internal sealed class Mp4Recorder : IDisposable
                 if (_closing[i].Deadline <= now)
                 {
                     Log.Debug($"No more audio arrived for {_closing[i].Segment.File.Path}; finishing it without.");
-                    FinishLaterLocked(_closing[i].Segment.File);
+                    FinishLaterLocked(_closing[i].Segment);
                     _closing.RemoveAt(i--);
                 }
             }
         }
     }
 
-    private void FinishLaterLocked(IRecordingFile file)
+    /// <summary>Finishes the file in the background, then its event log (its length, size and SHA-256).</summary>
+    private void FinishLaterLocked(Segment segment)
     {
         _finalizing.RemoveAll(task => task.IsCompleted);
         _finalizing.Add(Task.Run(() =>
         {
             try
             {
-                file.Finish();
+                segment.File.Finish();
+                segment.Journal.Finish(segment.File.Duration / (double)MediaClock.TicksPerSecond);
             }
             finally
             {
-                MarkFinished(file);
+                MarkFinished(segment.Id);
             }
         }));
     }
 
     /// <summary>Marks the file as complete in <see cref="GetFiles"/>, finalized or not (if that failed, it is as complete as it gets).</summary>
-    private void MarkFinished(IRecordingFile file)
+    private void MarkFinished(int id)
     {
         lock (_lock)
         {
-            if (_writtenIds.Remove(file, out int id) && _written.FindIndex(written => written.Id == id) is var index and >= 0)
+            if (_written.FindIndex(written => written.Id == id) is var index and >= 0)
             {
                 _written[index] = _written[index] with { Finished = true };
             }
@@ -838,9 +911,15 @@ internal sealed class Mp4Recorder : IDisposable
     }
 
     /// <summary>A file being written for a track, and how its timeline relates to the session clock.</summary>
-    private sealed class Segment(IRecordingFile file, long origin, byte[] sequenceHeader)
+    /// <param name="id">The file's id in <see cref="GetFiles"/>.</param>
+    private sealed class Segment(int id, IRecordingFile file, RecordingJournal journal, long origin, byte[] sequenceHeader)
     {
+        public int Id { get; } = id;
+
         public IRecordingFile File { get; } = file;
+
+        /// <summary>The file's event log.</summary>
+        public RecordingJournal Journal { get; } = journal;
 
         /// <summary>The SPS/PPS the file's video was set up with.</summary>
         public byte[] SequenceHeader { get; } = sequenceHeader;

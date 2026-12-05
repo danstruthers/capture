@@ -49,6 +49,7 @@ internal static class ControlRequests
 
         try
         {
+            using RequestContext.Scope asking = RequestContext.Asking(from); // the recordings' event logs say who asked
             switch (parsed)
             {
                 case CommandRequest command:

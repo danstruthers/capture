@@ -128,7 +128,8 @@ export function restartMessage(session) {
 /**
  * Start, stop, pause or resume "recording" or "streaming"; pause or resume "screen" (with
  * fields.screen, its number), "camera", "microphone" or "speakers". Pausing can give a reason
- * (PAUSE_REASON_LABEL), but pausing streaming does not.
+ * (PAUSE_REASON_LABEL), but pausing streaming does not. "mark" the recording puts a marker in it,
+ * with fields.label if given.
  */
 export function commandMessage(target, action, reason, fields = {}) {
   return reason ? { type: 'command', target, action, reason, ...fields } : { type: 'command', target, action, ...fields };

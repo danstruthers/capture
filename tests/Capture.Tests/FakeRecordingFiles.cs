@@ -53,13 +53,18 @@ internal sealed class FakeRecordingFiles
         set => Interlocked.Exchange(ref _freeSpace, value ?? -1);
     }
 
+    /// <summary>Each file's event log as last written, by the file's path: the recorder writes none to the disk.</summary>
+    public System.Collections.Concurrent.ConcurrentDictionary<string, string> Journals { get; } = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
     /// A recorder that writes to these files. Unless told otherwise it records take.mp4 in
     /// <see cref="Folder"/>, with audio and without segments, and waits up to ten seconds for a file's
-    /// last audio (<paramref name="audioGrace"/>); it looks at the free space every 100 ms.
+    /// last audio (<paramref name="audioGrace"/>); it looks at the free space every 100 ms. Its event
+    /// logs go to <see cref="Journals"/>, each finished file 1000 bytes with a SHA-256 of "0123".
     /// </summary>
     public Mp4Recorder NewRecorder(string? output = "take.mp4", TimeSpan? segmentLength = null, bool hasAudio = true, TimeSpan? audioGrace = null) =>
-        new(Folder, output, segmentLength, overwrite: false, hasAudio, Create, Existing.Contains, _ => FreeSpace, CreateFolder, pauses: Pauses)
+        new(Folder, output, segmentLength, overwrite: false, hasAudio, Create, Existing.Contains, _ => FreeSpace, CreateFolder, pauses: Pauses,
+            createJournal: (file, stream) => new RecordingJournal(file, stream, DateTimeOffset.Now, json => Journals[file] = json, () => (1000, "0123")))
         {
             AudioGrace = audioGrace ?? TimeSpan.FromSeconds(10), // longer than any test takes, unless it is about this
             FreeSpaceCheckInterval = TimeSpan.FromMilliseconds(100),

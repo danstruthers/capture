@@ -112,7 +112,7 @@ const el = {
     connection: byId('connection-stats'),
   },
   control: {
-    recording: { state: byId('recording-state'), detail: byId('recording-detail'), start: byId('recording-start'), pause: byId('recording-pause'), reason: byId('recording-pause-reason'), stop: byId('recording-stop') },
+    recording: { state: byId('recording-state'), detail: byId('recording-detail'), start: byId('recording-start'), pause: byId('recording-pause'), reason: byId('recording-pause-reason'), stop: byId('recording-stop'), markLabel: byId('recording-mark-label'), mark: byId('recording-mark') },
     streaming: { state: byId('streaming-state'), detail: byId('streaming-detail'), start: byId('streaming-start'), pause: byId('streaming-pause'), stop: byId('streaming-stop') },
   },
   recordings: { box: byId('recordings'), count: byId('recordings-count'), list: byId('recordings-list') },
@@ -1329,6 +1329,7 @@ function showControls(state) {
   // The reason can be chosen before pausing; while paused, the reason the capture client has.
   const reason = el.control.recording.reason;
   reason.disabled = !enabled || (state?.recording.state ?? STOPPED) === STOPPED;
+  el.control.recording.mark.disabled = el.control.recording.markLabel.disabled = reason.disabled; // a marker needs a recording to go in
   if (state?.recording.state === PAUSED && state.recording.pauseReason) {
     setValue(reason, state.recording.pauseReason);
   }
@@ -1593,7 +1594,7 @@ function clearControlError() {
 
 function sendCommand(target, action, reason, fields = {}) {
   clearControlError();
-  log(`Request: ${action} ${target}${fields.screen ? ` ${fields.screen}` : ''}${reason ? ` (${reason})` : ''}`);
+  log(`Request: ${action} ${target}${fields.screen ? ` ${fields.screen}` : ''}${reason ? ` (${reason})` : ''}${fields.label ? `: ${fields.label}` : ''}`);
   sendRequest(commandMessage(target, action, reason, fields));
 }
 
@@ -2607,6 +2608,18 @@ for (const target of ['recording', 'streaming']) {
     ? sendCommand(target, 'resume')
     : sendCommand(target, 'pause', row.reason?.value));
 }
+
+// A marker, with what the field says (if anything); the field is cleared for the next one.
+el.control.recording.mark.addEventListener('click', () => {
+  const label = el.control.recording.markLabel.value.trim();
+  sendCommand('recording', 'mark', null, label ? { label } : {});
+  el.control.recording.markLabel.value = '';
+});
+el.control.recording.markLabel.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    el.control.recording.mark.click();
+  }
+});
 
 // Another reason while paused carries on paused, for that reason.
 el.control.recording.reason.addEventListener('change', () => {

@@ -81,6 +81,20 @@ public sealed class ViewerProtocolTests
     }
 
     [Fact]
+    public void A_marker_goes_in_the_recording_with_a_label_or_none()
+    {
+        Assert.Equal(
+            new CommandRequest(CommandTarget.Recording, CommandAction.Mark, Label: "complaint"),
+            CommandRequest.Parse(Json("""{"type":"command","target":"recording","action":"mark","label":"complaint"}""")));
+        Assert.Equal(
+            new CommandRequest(CommandTarget.Recording, CommandAction.Mark),
+            CommandRequest.Parse(Json("""{"type":"command","target":"recording","action":"mark"}""")));
+        Assert.Throws<RefusedException>(() => CommandRequest.Parse(Json("""{"type":"command","target":"screen","screen":1,"action":"mark"}""")));
+        Assert.Throws<RefusedException>(() => CommandRequest.Parse(Json($$"""{"type":"command","target":"recording","action":"mark","label":"{{new string('x', 201)}}"}""")));
+        Assert.Throws<RefusedException>(() => CommandRequest.Parse(Json("""{"type":"command","target":"recording","action":"mark","label":5}""")));
+    }
+
+    [Fact]
     public void Commands_are_read_by_name()
     {
         Assert.Equal(

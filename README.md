@@ -135,6 +135,7 @@ capture --pause pci                       # pause the recording, for a reason; c
   `--container mp4` (see [Recording](#recording)).
 - `capture --stop` (with the same `--port`, 8081 unless set) asks the capture client to stop as
   Ctrl+C would, and returns once its recordings are saved.
+- `capture --mark <label>` puts a marker in the recording, as the viewer's Mark button does.
 - `capture --pause <reason>` (`manual`, `pci`, `privacy` or `break`) and `capture --resume`
   pause and resume the recording of the capture client on the same `--port`, from another console,
   a script or another program, such as a payment page's helper that pauses while card details are
@@ -184,7 +185,8 @@ messages, `zoom.js`, `redaction.js`, `pcm-player.js` and `format.js` the parts t
   screen to the main window. A pop-out window has its own connection to the capture client, asks
   for only its screen and plays no sound, so audio is never heard twice.
 - **Remote control**: Start / Pause / Stop for recording and for streaming (a recording's pause
-  with its reason, chosen beside the button; choosing another while paused changes it), the layout, the video
+  with its reason, chosen beside the button; choosing another while paused changes it; a marker,
+  with a label, for the event logs), the layout, the video
   method, the screens' frame rate, the H.264 bit rate of every stream (empty: worked out for each
   from its size and frame rate) and the JPEG quality. A new bit rate gives each stream a new
   encoder, whose video begins with a key frame; a recording carries on, in a new part only if the
@@ -385,6 +387,19 @@ which every MP4 player plays.
   written; a file open in a player is passed over until the next hour.
 - A name an earlier run left in the folder is passed over (`-part3` after an old `-part2`)
   unless `--overwrite` is given.
+- Beside each file is its event log, `name.events.json`: what happened in the file and when, so
+  that it can be shown what was kept out of it, and why. It lists, each at its time in the file
+  (seconds from the start) and by the PC's clock, with who asked (a viewer's address, a program
+  over HTTP, this PC's command line, a key): the file's beginning, with the redactions and pauses
+  already in force; every pause and resume of the recording, with the reason; every redaction
+  added, changed or removed; a screen, the camera, the microphones or the speakers paused on
+  their own; the sound muted or garbled; and markers. Once the file is finished, its length, size
+  and SHA-256 are added, so that it can be checked against the file later. The log is written
+  again whole at each event, so it is complete JSON even after a crash. Old recordings deleted by
+  `--keep-days` or `--max-folder-gb` take their logs with them.
+- A marker notes a moment ("complaint here") in the event logs of every file being recorded: the
+  Mark button under Recording in the viewer, with an optional label; `capture --mark <label>`;
+  or a `mark` command over the WebSocket or HTTP.
 - A pause has a reason: `manual` (the default, and what the console's **P** key gives), `pci`
   (payment card details on screen or being said), `privacy` or `break`. A pause keeps its length
   in the files: until it is resumed or stopped, every stream shows the PAUSED card (the last
@@ -532,7 +547,7 @@ To the capture client:
 | Message | Meaning |
 |---|---|
 | `{"type":"select","sources":["screen1"],"audio":true,"video":"jpeg"}` | Which streams this client wants, whether it wants sound, and how it gets its video: `"h264"` (WebRTC) or `"jpeg"` (pictures over the WebSocket) for this client alone, or `null` (or no `video`) for the capture client's video mode. Until a client says, it gets everything, in the capture client's mode. Allowed even when remote control is off. |
-| `{"type":"command","target":"recording","action":"start","id":7}` | `target`: `recording` or `streaming`; `action`: `start`, `stop`, `pause`, `resume`. Pausing a recording can say why: `"reason":"pci"` (`manual`, the default, `pci`, `privacy` or `break`); see Recording. The targets `screen` (with `"screen":2`, its number), `camera`, `microphone` and `speakers` pause and resume just that, also with a reason: `{"type":"command","target":"screen","screen":2,"action":"pause","reason":"pci"}`; see Privacy. |
+| `{"type":"command","target":"recording","action":"start","id":7}` | `target`: `recording` or `streaming`; `action`: `start`, `stop`, `pause`, `resume`. Pausing a recording can say why: `"reason":"pci"` (`manual`, the default, `pci`, `privacy` or `break`); see Recording. `"action":"mark"` on the recording puts a marker in its event logs, with an optional `"label"` (at most 200 characters). The targets `screen` (with `"screen":2`, its number), `camera`, `microphone` and `speakers` pause and resume just that, also with a reason: `{"type":"command","target":"screen","screen":2,"action":"pause","reason":"pci"}`; see Privacy. |
 | `{"type":"redact","action":"add","kind":"pci","left":100,"top":80,"width":400,"height":120,"id":9}` | Hides an area: `kind` is `pci`, `sensitive` (both also do something to the sound) or `display`; the area is in desktop pixels, or with `"screen":2` relative to that screen, or with `screen` alone all of it; `"screen":"all"` is every screen. `video` is `blank` (the default; `color` `black`, the default, `white` or `gray`) or `blur`; `audio`, for `pci` and `sensitive` only, is `mute` (the default) or `garble`. The area is cut to the screens being captured, and refused if less than 4 pixels each way of it is on them. `"action":"update"` with `"redaction":<id>` moves or resizes one (a new area or screen) or changes any of `kind`, `video`, `color` and `audio`; `"action":"remove"` with `"redaction":<id>` ends one; `"action":"clear"` ends all but those set with `--redact`, which cannot be changed. The new redaction is in the next state, with the highest `id`. |
 | `{"type":"configure","frameRate":15,"id":8}` | Also `"layout":"separate"\|"desktop"`, `"videoMode":"h264"\|"jpeg"`, `"camera":"<id from camera.devices>"\|"none"` (`false` or `null` mean `none` too), `"cameraFrameRate":15`, `"bitrateKbps":2500` (100-100000, or 0 to work it out for each stream again), `"jpegQuality":40` (1-100), `"audioDevices":["default-input","{0.0.0.00000000}.{…}"]` (exactly the devices to record) and `"audioSource":"microphone"\|"desktop"\|"both"\|"none"` (shorthand for the default devices). Every setting is checked before any is applied, against what there is too (audio on, the camera and audio devices connected, the screens there): a request that cannot be carried out changes nothing, and its error names the setting. They are applied in this order: frame rate, bit rate and JPEG quality, camera, video mode, layout, audio; only a device that fails as it is opened can leave the ones before it applied. |
 | `{"type":"answer","sdp":"…","session":1}` | WebRTC answer. |

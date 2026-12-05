@@ -258,6 +258,35 @@ public sealed class CaptureSessionTests : IDisposable
     }
 
     [FactNeeding(Needs.MediaFoundation)]
+    public void The_event_log_has_the_redactions_in_force_and_those_made_while_recording_with_who_asked()
+    {
+        var machine = new FakeSessionHost(screens: 1);
+        using (CaptureSession session = Session(machine))
+        {
+            session.Redact(new RedactRequest(RedactAction.Add, Area: new DesktopRect(320, 0, 320, 180), Kind: RedactionKind.Display));
+            session.Start();
+            WaitForFrames(machine.Screens);
+            using (RequestContext.Asking("a viewer"))
+            {
+                session.Redact(new RedactRequest(RedactAction.Add, Area: new DesktopRect(0, 0, 100, 100), Kind: RedactionKind.Pci));
+            }
+
+            session.Execute(new CommandRequest(CommandTarget.Screen, CommandAction.Pause, PauseReason.Break, Screen: 1));
+        }
+
+        using JsonDocument log = JsonDocument.Parse(File.ReadAllText(Path.Combine(_directory, "take.events.json")));
+        JsonElement[] events = [.. log.RootElement.GetProperty("events").EnumerateArray()];
+        Assert.Equal(["begin", "redact", "redact", "sound", "pause-screen"], events.Select(e => e.GetProperty("type").GetString()));
+        Assert.Equal(0, events[1].GetProperty("time").GetDouble()); // in force when the file began
+        Assert.False(events[1].TryGetProperty("from", out _));
+        Assert.Equal("a viewer", events[2].GetProperty("from").GetString());
+        Assert.Equal("pci", events[2].GetProperty("redaction").GetProperty("kind").GetString());
+        Assert.Equal("the sound muted", events[3].GetProperty("text").GetString());
+        Assert.Equal(1, events[4].GetProperty("screen").GetInt32());
+        Assert.True(log.RootElement.TryGetProperty("sha256", out _));
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
     public void Redactions_are_placed_on_the_screens_and_those_in_the_options_stay()
     {
         var machine = new FakeSessionHost(screens: 2); // screen 1 at 0,0 and screen 2 at 640,0, each 640x360

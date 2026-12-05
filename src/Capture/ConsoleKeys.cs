@@ -85,6 +85,7 @@ internal static class ConsoleKeys
     {
         var command = new CommandRequest(CommandTarget.Recording, action);
         Log.Info($"{key} pressed: {command}.");
+        using RequestContext.Scope asking = RequestContext.Asking($"the {key} key in the console");
         session.Execute(command);
     }
 }

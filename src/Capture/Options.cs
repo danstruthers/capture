@@ -151,6 +151,8 @@ internal sealed class Options
             Value("--pause", "<reason>", $"Pause the recording of the capture client that listens on --port, for a reason: {EnumNames.List<PauseReason>()}",
                 (o, name, value) => o.PauseRequest = ParseEnum<PauseReason>(name, value), commandLineOnly: true),
             Switch("--resume", "Resume the recording of the capture client that listens on --port", (o, on) => o.ResumeRequest = on, commandLineOnly: true),
+            Value("--mark", "<label>", "Put a marker in the recording of the capture client that listens on --port, with this label (its files' event logs have it)",
+                (o, name, value) => o.MarkRequest = ParseText(name, value), commandLineOnly: true),
             Switch("--list-devices", "List screens, cameras, audio devices and H.264 encoders", (o, on) => o.ListDevices = on, commandLineOnly: true),
             Switch("-v|--verbose", "Detailed logging", (o, on) => o.Verbose = on),
             Switch("-h|--help|-?|/?", "Show this help", (o, on) => o.Help = on, commandLineOnly: true),
@@ -273,6 +275,9 @@ internal sealed class Options
 
     /// <summary>--resume: resume the recording of the capture client running on <see cref="Port"/> instead of starting one.</summary>
     public bool ResumeRequest { get; private set; }
+
+    /// <summary>--mark: put a marker with this label in the recording of the capture client running on <see cref="Port"/> instead of starting one.</summary>
+    public string? MarkRequest { get; private set; }
 
     /// <summary>--pause-key: the key that pauses and resumes the recording from any program; null for none.</summary>
     public PauseKey? PauseKey { get; private set; }

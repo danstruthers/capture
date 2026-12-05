@@ -70,6 +70,11 @@ internal static class Program
             return ControlPipe.Send(options.Port, ControlPipe.RecordingCommand(CommandAction.Resume));
         }
 
+        if (options.MarkRequest is { } label)
+        {
+            return ControlPipe.Send(options.Port, ControlPipe.RecordingCommand(CommandAction.Mark, label: label));
+        }
+
         Log.Verbose = options.Verbose;
         if (options.LogFile is { } logFile && !options.ListDevices)
         {

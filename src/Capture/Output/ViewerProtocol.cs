@@ -391,6 +391,9 @@ internal enum CommandAction
     Stop,
     Pause,
     Resume,
+
+    /// <summary>The recording only: puts a marker in its files' event logs now, with a label for people.</summary>
+    Mark,
 }
 
 /// <summary>
@@ -402,8 +405,12 @@ internal enum CommandAction
 /// </summary>
 /// <param name="Reason">Why to pause; null for <see cref="PauseReason.Manual"/>.</param>
 /// <param name="Screen">For the target "screen": its number, as in the sources' screens.</param>
-internal sealed record CommandRequest(CommandTarget Target, CommandAction Action, PauseReason? Reason = null, int? Screen = null)
+/// <param name="Label">For "mark": what the marker says, for people ("complaint"); null for none.</param>
+internal sealed record CommandRequest(CommandTarget Target, CommandAction Action, PauseReason? Reason = null, int? Screen = null, string? Label = null)
 {
+    /// <summary>The longest label a marker may have.</summary>
+    public const int MaxLabelLength = 200;
+
     /// <summary>Throws <see cref="RefusedException"/> if the message is not a command this capture client knows.</summary>
     public static CommandRequest Parse(JsonElement message)
     {
@@ -412,6 +419,18 @@ internal sealed record CommandRequest(CommandTarget Target, CommandAction Action
         if (EnumNames.Parse<CommandTarget>(target) is not { } t || EnumNames.Parse<CommandAction>(action) is not { } a)
         {
             throw new RefusedException($"'{action} {target}' is not a command this capture client knows.");
+        }
+
+        if (a == CommandAction.Mark)
+        {
+            if (t != CommandTarget.Recording)
+            {
+                throw new RefusedException("Only the recording takes a marker.");
+            }
+
+            string labelRefusal = $"A marker's label has to be text of at most {MaxLabelLength} characters.";
+            string? label = JsonFields.Text(JsonFields.Get(message, "label"), labelRefusal);
+            return label is { Length: > MaxLabelLength } ? throw new RefusedException(labelRefusal) : new CommandRequest(t, a, Label: label);
         }
 
         if (t is not (CommandTarget.Recording or CommandTarget.Streaming) && a is not (CommandAction.Pause or CommandAction.Resume))
@@ -442,7 +461,7 @@ internal sealed record CommandRequest(CommandTarget Target, CommandAction Action
     }
 
     public override string ToString() =>
-        $"{Action.ToString().ToLowerInvariant()} {(Target == CommandTarget.Screen ? $"screen {Screen}" : Target.ToString().ToLowerInvariant())}{(Reason is { } reason ? $" ({reason.Label()})" : string.Empty)}";
+        $"{Action.ToString().ToLowerInvariant()} {(Target == CommandTarget.Screen ? $"screen {Screen}" : Target.ToString().ToLowerInvariant())}{(Reason is { } reason ? $" ({reason.Label()})" : string.Empty)}{(Label is { } label ? $": {label}" : string.Empty)}";
 }
 
 internal enum RedactAction

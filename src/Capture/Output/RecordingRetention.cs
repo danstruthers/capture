@@ -4,7 +4,7 @@ namespace Capture.Output;
 /// Deletes old recordings, so that a PC that records unattended does not fill its disk and stop:
 /// those older than a number of days (--keep-days), and the oldest while the recordings take more
 /// than a size (--max-folder-gb). Only files the recorder names, in its folder
-/// (<see cref="RecordingNames.Makes"/>), and never one still being written. It looks at startup
+/// (<see cref="RecordingNames.Makes"/>), with their event logs, and never one still being written. It looks at startup
 /// and then every hour, and logs each file it deletes.
 /// </summary>
 internal sealed class RecordingRetention : IDisposable
@@ -91,6 +91,7 @@ internal sealed class RecordingRetention : IDisposable
         try
         {
             file.Delete();
+            File.Delete(RecordingJournal.PathFor(file.FullName)); // its event log goes with it (nothing if it has none)
             Log.Info($"Deleted {described}: {why}.");
             return true;
         }

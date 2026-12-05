@@ -735,7 +735,8 @@ body.popout .placeholder {
   font-size: 12px;
 }
 
-.pause-reason select {
+.pause-reason select,
+.pause-reason input {
   flex: 1;
   min-width: 0;
 }
@@ -798,7 +799,8 @@ a.recording-name {
 
 .stage-head select,
 .settings select,
-.settings input {
+.settings input,
+.pause-reason input {
   width: 100%;
   min-width: 0;
   padding: 5px 8px;

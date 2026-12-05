@@ -80,6 +80,11 @@
               <option value="break">Break</option>
             </select>
           </p>
+          <p class="pause-reason">
+            <label for="recording-mark-label">Marker</label>
+            <input id="recording-mark-label" type="text" maxlength="200" placeholder="What happens here (optional)" disabled>
+            <button id="recording-mark" type="button" title="Note this moment, with the label, in the recording's event logs (Enter)" disabled>Mark</button>
+          </p>
           <details id="recordings" class="recordings" hidden>
             <summary>Recorded files <span id="recordings-count"></span></summary>
             <ul id="recordings-list"></ul>

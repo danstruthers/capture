@@ -532,6 +532,9 @@ try {
     Assert-Eventually 'another reason while paused carries on paused, for it' "$state.recording.state === 'paused' && $state.recording.pauseReason === 'break'"
     Invoke-Click '#recording-pause'
     Assert-Eventually 'recording resumes' "$state.recording.state === 'recording' && $state.recording.pauseReason === null"
+    Set-Field 'recording-mark-label' 'end-to-end'
+    Invoke-Click '#recording-mark'
+    Assert-Eventually 'the marker field is cleared once the marker is sent' "document.getElementById('recording-mark-label').value === ''"
     Invoke-Click '#recording-stop'
     Assert-Eventually 'recording stops' "$state.recording.state === 'stopped'"
     $deadline = (Get-Date).AddSeconds(30) # finalizing takes a second or two, far longer on a busy machine
@@ -539,6 +542,21 @@ try {
     while ((Get-Date) -lt $deadline -and @(Select-String -Path $captureLog -CaseSensitive -Pattern 'Saved .*\.mp4').Count -lt $sources.Count) { Start-Sleep -Milliseconds 250 }
     $recordings = @(Get-ChildItem $work -Filter *.mp4)
     Assert-That 'an MP4 file was saved for every stream' ($recordings.Count -eq $sources.Count -and -not ($recordings | Where-Object Length -lt 20KB)) "found: $(($recordings | ForEach-Object { "$($_.Name) $($_.Length) bytes" }) -join ', ')"
+
+    # Each file's event log: written whole at each event, with the file's SHA-256 once it is finished.
+    function Read-EventLog([IO.FileInfo]$file) {
+        $path = Join-Path $file.DirectoryName "$($file.BaseName).events.json"
+        if (Test-Path $path) { Get-Content $path -Raw | ConvertFrom-Json } else { $null }
+    }
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline -and ($recordings | Where-Object { -not (Read-EventLog $_)?.sha256 })) { Start-Sleep -Milliseconds 250 }
+    $logged = @($recordings | ForEach-Object {
+        $log = Read-EventLog $_
+        $marker = @($log.events | Where-Object type -eq 'marker')
+        $pause = @($log.events | Where-Object type -eq 'pause')
+        "$($_.Name): sha256 $($log.sha256 -eq (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()), pause $($pause[0].reason), marker $($marker[0].label)"
+    })
+    Assert-That 'each file has its event log: the pause and its reason, the marker, and the SHA-256 of the file' (-not ($logged | Where-Object { $_ -notlike '*sha256 True, pause pci, marker end-to-end' })) ($logged -join '; ')
     $links = "[...document.querySelectorAll('#recordings-list a.recording-name')]"
     Assert-Eventually 'the page lists the files recorded, each to download' "!document.getElementById('recordings').hidden && $links.length === $($sources.Count)" 20
     $downloaded = Get-Js "Promise.all($links.map(a => fetch(a.href).then(async r => a.textContent + ' ' + r.headers.get('content-disposition').startsWith('attachment') + ' ' + (await r.arrayBuffer()).byteLength))).then(x => x.sort().join(', '))"

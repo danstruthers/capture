@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Capture.Audio;
 using Capture.Output;
 using Capture.Video;
@@ -15,6 +16,37 @@ public sealed class RecorderTests
     private static readonly long FrameDuration = Ms(100);
     private static readonly byte[] FirstSequenceHeader = TestNals.AccessUnit(TestNals.Sps, TestNals.Pps);
     private static readonly byte[] OtherSequenceHeader = TestNals.AccessUnit([0x67, 0x64, 0x00, 0x28], TestNals.Pps); // another SPS: High profile, level 4
+
+    [Fact]
+    public void Pauses_markers_and_what_the_session_notes_go_in_every_files_event_log()
+    {
+        var files = new FakeRecordingFiles();
+        using Mp4Recorder recorder = files.NewRecorder(hasAudio: false);
+        Stream[] streams = Attach(recorder, "screen1", "screen2");
+        recorder.Start();
+        foreach (Stream stream in streams)
+        {
+            stream.Frame(Ms(0), key: true);
+        }
+
+        recorder.Pause(PauseReason.Pci);
+        recorder.Mark("complaint");
+        recorder.Note(new RecordingEvent(0, default, "redact", "redaction 1 added"));
+        recorder.Resume();
+        recorder.Stop();
+        Assert.True(SpinWait.SpinUntil(() => recorder.GetFiles().All(file => file.Finished), TimeSpan.FromSeconds(10)), "the files were not finished");
+
+        Assert.Equal(2, files.Journals.Count);
+        foreach (string json in files.Journals.Values)
+        {
+            using JsonDocument log = JsonDocument.Parse(json);
+            Assert.Equal(["begin", "pause", "marker", "redact", "resume"], log.RootElement.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("type").GetString()));
+            Assert.Equal("0123", log.RootElement.GetProperty("sha256").GetString());
+            Assert.Equal(1000, log.RootElement.GetProperty("bytes").GetInt64());
+        }
+
+        Assert.Throws<RefusedException>(() => recorder.Mark("too late"));
+    }
 
     [Fact]
     public void Nothing_is_written_until_the_first_key_frame()

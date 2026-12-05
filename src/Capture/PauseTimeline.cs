@@ -47,6 +47,9 @@ internal sealed class PauseTimeline(MediaClock clock)
     private readonly object _lock = new();
     private readonly List<Pause> _pauses = [];
 
+    /// <summary>The clock the pauses are timed on.</summary>
+    public MediaClock Clock => clock;
+
     /// <summary>Why it is paused now; null when it is not.</summary>
     public PauseReason? Current
     {

@@ -138,6 +138,7 @@ internal sealed class PauseHotkey : IDisposable
         Log.Info($"{key.Text} pressed: {command}.");
         try
         {
+            using RequestContext.Scope asking = RequestContext.Asking($"the {key.Text} key");
             session.Execute(command);
         }
         catch (RefusedException ex)
