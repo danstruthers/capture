@@ -20,6 +20,8 @@ export class RedactionLayer {
    *   select(key)         a box was clicked
    *   remove(key)         its bin was clicked
    *   apply(), cancel()   the drawn box's buttons
+   *   locate(event)       optional: where the pointer is on the desktop, over whichever tile it is (see pointOnDesktop)
+   *   bounds()            optional: the desktop captured, {left, top, width, height}: a moved box stays in it
    */
   constructor(view, handlers) {
     this.view = view;
@@ -166,12 +168,37 @@ export class RedactionLayer {
     return element;
   }
 
-  /** A point of the pointer in desktop pixels, kept on this tile's picture. */
+  /**
+   * Where the pointer is on the desktop, in desktop pixels. A drag can go on over another screen's
+   * tile (the page says which: handlers.locate); without one, the point is kept on this tile.
+   */
   toDesktop(event) {
-    const bounds = this.picture.getBoundingClientRect();
-    const fx = Math.min(1, Math.max(0, (event.clientX - bounds.left) / bounds.width));
-    const fy = Math.min(1, Math.max(0, (event.clientY - bounds.top) / bounds.height));
-    return { x: this.area.left + fx * this.area.width, y: this.area.top + fy * this.area.height };
+    return this.handlers.locate?.(event) ?? this.desktopPoint(event.clientX, event.clientY, this.visibleBounds());
+  }
+
+  /** The part of the picture that can be seen (when zoomed, the picture is larger than the view), in page pixels; null with no area yet. */
+  visibleBounds() {
+    if (!this.area) {
+      return null;
+    }
+    const picture = this.picture.getBoundingClientRect();
+    const view = this.view.getBoundingClientRect();
+    const left = Math.max(picture.left, view.left);
+    const top = Math.max(picture.top, view.top);
+    const right = Math.min(picture.right, view.right);
+    const bottom = Math.min(picture.bottom, view.bottom);
+    return right > left && bottom > top ? { left, top, right, bottom } : null;
+  }
+
+  /** The desktop point at page point (x, y), kept within `within` (page pixels: what can be seen of the picture; null for anywhere). */
+  desktopPoint(x, y, within) {
+    const picture = this.picture.getBoundingClientRect();
+    const cx = within ? Math.min(within.right, Math.max(within.left, x)) : x;
+    const cy = within ? Math.min(within.bottom, Math.max(within.top, y)) : y;
+    return {
+      x: this.area.left + ((cx - picture.left) / picture.width) * this.area.width,
+      y: this.area.top + ((cy - picture.top) / picture.height) * this.area.height,
+    };
   }
 
   onPointerDown(event) {
@@ -221,7 +248,15 @@ export class RedactionLayer {
     const dx = at.x - gesture.from.x;
     const dy = at.y - gesture.from.y;
     if (gesture.kind === 'move') {
-      this.handlers.change(gesture.key, { ...rect, left: Math.round(rect.left + dx), top: Math.round(rect.top + dy) });
+      // Kept on the desktop whole: moved to its edge, it stops there rather than being cut.
+      const limits = this.handlers.bounds?.() ?? null;
+      let left = Math.round(rect.left + dx);
+      let top = Math.round(rect.top + dy);
+      if (limits) {
+        left = Math.min(Math.max(left, limits.left), limits.left + limits.width - rect.width);
+        top = Math.min(Math.max(top, limits.top), limits.top + limits.height - rect.height);
+      }
+      this.handlers.change(gesture.key, { ...rect, left, top });
       return;
     }
     let left = rect.left;
@@ -277,3 +312,26 @@ function button(text, className, title, onClick) {
 }
 
 const BIN_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M6 1h4l1 1h3v2H2V2h3l1-1zm-3 4h10l-.8 9.2A1 1 0 0 1 11.2 15H4.8a1 1 0 0 1-1-.8L3 5zm3 2v6h1V7H6zm3 0v6h1V7H9z"/></svg>';
+
+/**
+ * Where the pointer is on the desktop, given every tile's layer: over the tile it is over, or, in
+ * between or outside them, at the nearest point of the nearest tile. Screens side by side on the
+ * desktop meet there, so a box dragged from one tile to the next follows the pointer across.
+ * Null if no layer has a picture yet.
+ */
+export function pointOnDesktop(layers, event) {
+  let nearest = null;
+  for (const layer of layers) {
+    const visible = layer.visibleBounds();
+    if (!visible) {
+      continue;
+    }
+    const dx = Math.max(visible.left - event.clientX, 0, event.clientX - visible.right);
+    const dy = Math.max(visible.top - event.clientY, 0, event.clientY - visible.bottom);
+    const distance = Math.hypot(dx, dy);
+    if (!nearest || distance < nearest.distance) {
+      nearest = { layer, visible, distance };
+    }
+  }
+  return nearest ? nearest.layer.desktopPoint(event.clientX, event.clientY, nearest.visible) : null;
+}

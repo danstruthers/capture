@@ -16,7 +16,7 @@ import {
   addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, DEVICE_KIND, DEVICE_STATUS, isDefaultDeviceEntry, LAYOUT, NO_CAMERA, parseMediaMessage, PAUSE_REASON_LABEL, PAUSED, pcmSamples,
   PICTURE_MESSAGE, recordingsAddress, redactMessage, REDACTION_KIND_LABEL, restartMessage, selectMessage, SOURCE_KIND, STOPPED, VIDEO_MODE,
 } from './protocol.js';
-import { MIN_REDACTION_SIZE, RedactionLayer } from './redaction.js';
+import { MIN_REDACTION_SIZE, pointOnDesktop, RedactionLayer } from './redaction.js';
 import { Zoom } from './zoom.js';
 
 /** Where to connect when the page was not served by a capture client (opened as a file). */
@@ -1741,12 +1741,28 @@ const redactionHandlers = {
     const id = Number(key);
     return redacting.moved?.id === id ? redacting.moved.rect : redactionById(session?.state, id);
   },
+  // A drag goes on over whichever screen's tile the pointer is over.
+  locate: (event) => pointOnDesktop([...tiles.values()].map((tile) => tile.layer).filter(Boolean), event),
+  bounds: () => desktopBounds(session?.state),
 };
 
 function sendRedact(action, fields, description) {
   clearControlError();
   log(`Request: ${description}`);
   sendRequest(redactMessage(action, fields));
+}
+
+/** The part of the desktop the screens being captured cover, in desktop pixels; null with none. */
+function desktopBounds(state) {
+  const screens = (state?.sources ?? []).filter((source) => source.kind !== SOURCE_KIND.camera);
+  if (screens.length === 0) {
+    return null;
+  }
+  const left = Math.min(...screens.map((s) => s.left));
+  const top = Math.min(...screens.map((s) => s.top));
+  const right = Math.max(...screens.map((s) => s.left + s.width));
+  const bottom = Math.max(...screens.map((s) => s.top + s.height));
+  return { left, top, width: right - left, height: bottom - top };
 }
 
 /** Sends the box drawn: from the capture client's next picture on, it is blacked out. */

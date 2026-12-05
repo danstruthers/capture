@@ -463,6 +463,43 @@ try {
     Invoke-Click '#redact-draw'
     Assert-That 'Done redacting stops drawing' ((Get-Js "document.getElementById('redact-draw').getAttribute('aria-pressed')") -eq 'false')
 
+    if ($sources.Count -ge 2) {
+        # Screens side by side: a box follows the pointer from one tile onto the other, and back.
+        $order = (Get-Js "$state.sources.filter(s => s.kind !== 'camera').sort((a, b) => a.left - b.left).map(s => s.id).join(' ')") -split ' '
+        $leftId = $order[0]
+        $rightId = $order[1]
+        function Get-TilePoint([string]$id, [double]$fx, [double]$fy) {
+            $point = Get-Js "(() => { const r = document.querySelector('.tile[data-source=`"$id`"] .tile-picture').getBoundingClientRect(); return [r.left + r.width * $fx, r.top + r.height * $fy].join(' '); })()"
+            return [double[]]($point -split ' ')
+        }
+        $leftSource = "$state.sources.find(s => s.id === '$leftId')"
+        $rightSource = "$state.sources.find(s => s.id === '$rightId')"
+        Set-Field 'redact-kind' 'display'
+        Invoke-Click '#redact-draw'
+        Invoke-Drag (Get-TilePoint $leftId 0.6 0.3) (Get-TilePoint $leftId 0.9 0.5)
+        Invoke-Click ".tile[data-source='$leftId'] .redaction-apply"
+        Assert-Eventually "a box drawn on $leftId" "$state.privacy.redactions.length === 1"
+        Invoke-Click '#redact-draw' # done drawing: dragging a box moves it
+        Invoke-Drag (Get-TilePoint $leftId 0.75 0.4) (Get-TilePoint $rightId 0.3 0.4)
+        Assert-Eventually "dragged onto $rightId, it is there whole" "$redaction.left >= $rightSource.left && $redaction.left + $redaction.width <= $rightSource.left + $rightSource.width" 10
+        $grab = Get-Js "(() => { const r = $redaction, s = $rightSource; return [(r.left - s.left + r.width / 2) / s.width, (r.top - s.top + r.height / 2) / s.height].join(' '); })()"
+        $at = [double[]]($grab -split ' ')
+        Invoke-Drag (Get-TilePoint $rightId $at[0] $at[1]) (Get-TilePoint $leftId 0.3 0.4)
+        Assert-Eventually "and dragged back onto $leftId, it is there whole" "$redaction.left >= $leftSource.left && $redaction.left + $redaction.width <= $leftSource.left + $leftSource.width" 10
+        Invoke-Click '#redactions-clear'
+        Assert-Eventually 'Remove all removes it' "$state.privacy.redactions.length === 0"
+        Invoke-Click '#redact-draw'
+        Invoke-Drag (Get-TilePoint $leftId 0.8 0.6) (Get-TilePoint $rightId 0.2 0.7)
+        Invoke-Click ".tile[data-source='$leftId'] .redaction-apply"
+        Assert-Eventually 'a box drawn from one screen onto the other covers both' "$state.privacy.redactions.length === 1 && $redaction.left < $rightSource.left && $redaction.left + $redaction.width > $rightSource.left"
+        Invoke-Click '#redact-draw'
+        Invoke-Click '#redactions-clear'
+        Assert-Eventually 'Remove all removes it' "$state.privacy.redactions.length === 0"
+    }
+    else {
+        Write-Skipped 'dragging a redaction from one screen to another needs two screens'
+    }
+
     $screen = [int](Get-Js "$source.screens[0]")
     $row = "[...document.querySelectorAll('#privacy-sources li')].find(li => li.querySelector('.privacy-name').textContent === 'Screen $screen')"
     Set-Field 'privacy-reason' 'privacy'
