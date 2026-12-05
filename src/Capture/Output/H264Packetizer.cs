@@ -33,7 +33,7 @@ internal static class H264Packetizer
             // and end flags with the NAL's own type. The NAL header byte itself is not repeated.
             byte header = accessUnit[nal.Offset];
             byte indicator = (byte)((header & 0xE0) | FuA);
-            int type = header & 0x1F;
+            int type = nal.Type;
             int offset = nal.Offset + 1;
             int remaining = nal.Length - 1;
             bool first = true;

@@ -59,8 +59,8 @@ $captureExe = Join-Path (Get-OutputFolder 'src\Capture\Capture.csproj') 'capture
 $edgeExe = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") |
     Where-Object { Test-Path $_ } | Select-Object -First 1
 
-foreach ($needed in @($captureExe)) {
-    if (-not (Test-Path $needed)) { throw "$needed is missing. Build the solution first (dotnet build -c $Configuration)." }
+if (-not (Test-Path $captureExe)) {
+    throw "$captureExe is missing. Build the solution first (dotnet build -c $Configuration)."
 }
 if (-not $edgeExe) { throw 'Microsoft Edge was not found.' }
 
@@ -427,9 +427,9 @@ try {
 
     Write-Host 'Privacy: redactions and pausing on their own'
     $tile = ".tile[data-source=`"$first`"]"
-    # Where a part of the first screen's picture is on the page, as fractions of the picture.
-    function Get-PicturePoint([double]$fx, [double]$fy) {
-        $point = Get-Js "(() => { const r = document.querySelector('$tile .tile-picture').getBoundingClientRect(); return [r.left + r.width * $fx, r.top + r.height * $fy].join(' '); })()"
+    # Where a part of a stream's picture is on the page, as fractions of the picture.
+    function Get-TilePoint([string]$id, [double]$fx, [double]$fy) {
+        $point = Get-Js "(() => { const r = document.querySelector('.tile[data-source=`"$id`"] .tile-picture').getBoundingClientRect(); return [r.left + r.width * $fx, r.top + r.height * $fy].join(' '); })()"
         return [double[]]($point -split ' ')
     }
     function Invoke-Drag([double[]]$from, [double[]]$to) {
@@ -446,7 +446,7 @@ try {
 
     Set-Field 'redact-kind' 'pci'
     Invoke-Click '#redact-draw'
-    Invoke-Drag (Get-PicturePoint 0.2 0.2) (Get-PicturePoint 0.5 0.45)
+    Invoke-Drag (Get-TilePoint $first 0.2 0.2) (Get-TilePoint $first 0.5 0.45)
     Assert-That 'dragging over a screen draws a box, not yet sent' ((Get-Js "!!document.querySelector('$tile .redaction[data-draft=`"true`"]') && $state.privacy.redactions.length === 0") -eq $true)
     Invoke-Click ".tile[data-source='$first'] .redaction-apply"
     Assert-Eventually 'Redact sends it: a PCI redaction, which mutes the sound' "$state.privacy.redactions.length === 1 && $redaction.kind === 'pci' && $state.privacy.audio === 'mute'"
@@ -459,7 +459,7 @@ try {
     Assert-Eventually 'the video shows the area hidden' "$inBox < 60" 10
 
     $before = [int](Get-Js "$redaction.left")
-    Invoke-Drag (Get-PicturePoint 0.25 0.25) (Get-PicturePoint 0.3 0.25)
+    Invoke-Drag (Get-TilePoint $first 0.25 0.25) (Get-TilePoint $first 0.3 0.25)
     Assert-Eventually 'dragging it moves it' "$redaction.left > $before + $source.width * 0.03"
     Invoke-Click ".tile[data-source='$first'] .redaction[data-selected='true'] .redaction-remove"
     Assert-Eventually 'its bin removes it, and the sound is back' "$state.privacy.redactions.length === 0 && $state.privacy.audio === 'none'"
@@ -471,10 +471,6 @@ try {
         $order = (Get-Js "$state.sources.filter(s => s.kind !== 'camera').sort((a, b) => a.left - b.left).map(s => s.id).join(' ')") -split ' '
         $leftId = $order[0]
         $rightId = $order[1]
-        function Get-TilePoint([string]$id, [double]$fx, [double]$fy) {
-            $point = Get-Js "(() => { const r = document.querySelector('.tile[data-source=`"$id`"] .tile-picture').getBoundingClientRect(); return [r.left + r.width * $fx, r.top + r.height * $fy].join(' '); })()"
-            return [double[]]($point -split ' ')
-        }
         $leftSource = "$state.sources.find(s => s.id === '$leftId')"
         $rightSource = "$state.sources.find(s => s.id === '$rightId')"
         Set-Field 'redact-kind' 'display'
@@ -553,7 +549,7 @@ try {
         Assert-Eventually "$first plays in the main window again" "$stats.sources['$first']?.framesPerSecond > 5" 15
     }
     else {
-        Write-Result $false 'the pop-out window opens' 'no page with popout= appeared'
+        Assert-That 'the pop-out window opens' $false 'no page with popout= appeared'
     }
 
     Write-Host 'Recording control'
@@ -698,7 +694,7 @@ try {
             $popoutSession = [int](Get-Js "$stats.webrtcSession")
         }
         else {
-            Write-Result $false 'the pop-out window opens' 'no page with popout= appeared'
+            Assert-That 'the pop-out window opens' $false 'no page with popout= appeared'
         }
         Use-Page 'main'
 
@@ -801,7 +797,7 @@ finally {
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
     if ($script:failures -gt 0) {
-        foreach ($log in @($captureLog, "$captureLog.err", (Join-Path $work 'capture-2.log'), (Join-Path $work 'capture-2.log.err'), (Join-Path $work 'viewer.log'))) {
+        foreach ($log in @($captureLog, "$captureLog.err", (Join-Path $work 'capture-2.log'), (Join-Path $work 'capture-2.log.err'))) {
             if ((Test-Path $log) -and (Get-Item $log).Length -gt 0) {
                 Write-Host "--- $(Split-Path -Leaf $log) ---"
                 Get-Content $log | Select-Object -Last 40 | Write-Host

@@ -51,7 +51,7 @@ internal sealed unsafe record DisplayInfo(int Index, string DeviceName, int Left
             RECT area = info.Base.rcMonitor;
             displays.Add(new DisplayInfo(
                 displays.Count,
-                Com.Text(info.szDevice),
+                Win32.Text(info.szDevice),
                 area.left,
                 area.top,
                 area.right - area.left,

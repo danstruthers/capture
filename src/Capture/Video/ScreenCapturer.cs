@@ -245,7 +245,7 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
             .FirstOrDefault(problem => problem is not null);
 
     /// <summary>Why a GDI copy of the screen failed, for people.</summary>
-    public static string DescribeError(int errorCode) => errorCode == ERROR_ACCESS_DENIED
+    private static string DescribeError(int errorCode) => errorCode == ERROR_ACCESS_DENIED
         ? "the PC is locked or showing a secure prompt"
         : new Win32Exception(errorCode).Message;
 

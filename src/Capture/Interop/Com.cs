@@ -51,14 +51,4 @@ internal static unsafe class Com
         owner.Attach(com);
         return owner;
     }
-
-    /// <summary>
-    /// A fixed-size character array from a Windows structure (a device name, say), up to its
-    /// terminating zero.
-    /// </summary>
-    public static string Text(ReadOnlySpan<char> characters)
-    {
-        int end = characters.IndexOf('\0');
-        return new string(end < 0 ? characters : characters[..end]);
-    }
 }

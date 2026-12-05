@@ -13,8 +13,8 @@ namespace Capture;
 /// </para>
 /// <para>
 /// Threads: <see cref="OnFaulted"/> runs on the failed pipeline's thread; everything else that
-/// changes the camera runs under the session's layout lock. <see cref="Pipeline"/>,
-/// <see cref="FrameRate"/> and <see cref="Describe(IReadOnlyList{CameraDevice})"/> can be read from any thread.
+/// changes the camera runs under the session's layout lock. <see cref="Pipeline"/>
+/// and <see cref="Describe(IReadOnlyList{CameraDevice})"/> can be read from any thread.
 /// </para>
 /// </summary>
 /// <param name="frameRate">The camera's frame rate to begin with (--camera-fps).</param>
@@ -39,8 +39,6 @@ internal sealed class CameraStream(
 
     /// <summary>The camera's pipeline, or null when no camera is captured.</summary>
     public VideoPipeline? Pipeline => _pipeline;
-
-    public int FrameRate => _frameRate;
 
     /// <summary>The camera being captured, if any.</summary>
     public CameraDevice? Device => (_pipeline?.Source as ICameraSource)?.Device;

@@ -59,7 +59,7 @@ internal static unsafe class DisplayConfig
             };
 
             if (DisplayConfigGetDeviceInfo(&monitor.header) == ERROR_SUCCESS
-                && Com.Text(monitor.monitorFriendlyDeviceName).Trim() is { Length: > 0 } name)
+                && Win32.Text(monitor.monitorFriendlyDeviceName).Trim() is { Length: > 0 } name)
             {
                 names.TryAdd(gdiName, name);
             }
@@ -110,7 +110,7 @@ internal static unsafe class DisplayConfig
 
                 if (DisplayConfigGetDeviceInfo(&source.header) == ERROR_SUCCESS)
                 {
-                    screens.Add((Com.Text(source.viewGdiDeviceName), path.targetInfo));
+                    screens.Add((Win32.Text(source.viewGdiDeviceName), path.targetInfo));
                 }
             }
 

@@ -32,7 +32,7 @@ namespace Capture.Output;
 internal sealed class FragmentedMp4Writer : IRecordingFile
 {
     /// <summary>A new fragment begins once the one being gathered holds this much video.</summary>
-    public static readonly long FragmentLength = MediaClock.TicksPerSecond / 3;
+    private const long FragmentLength = MediaClock.TicksPerSecond / 3;
 
     private const uint VideoTrack = 1;
     private const uint AudioTrack = 2;
@@ -250,7 +250,7 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
             WriteTfdt(moof, (ulong)_video[0].Time);
             int trun = moof.BeginFull("trun", 0, 0x000701); // data offset; duration, size and flags of each
             moof.U32((uint)_video.Count);
-            videoOffsetAt = moof.Position;
+            videoOffsetAt = moof.Length;
             moof.U32(0);
             for (int i = 0; i < _video.Count; i++)
             {
@@ -275,7 +275,7 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
             WriteTfdt(moof, (ulong)AudioFrameStart(_audioFramesWritten));
             int trun = moof.BeginFull("trun", 0, 0x000301); // data offset; duration and size of each
             moof.U32((uint)audioFrames);
-            audioOffsetAt = moof.Position;
+            audioOffsetAt = moof.Length;
             moof.U32(0);
             for (int i = 0; i < audioFrames; i++)
             {
@@ -430,7 +430,7 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
             box.U64(0); // created
             box.U64(0); // modified
             box.U32(MovieTimescale);
-            int movieDurationAt = box.Position;
+            int movieDurationAt = box.Length;
             box.U64(0);
             box.U32(0x0001_0000); // rate 1.0
             box.U16(0x0100);      // volume 1.0
@@ -445,7 +445,7 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
 
             int mvex = box.Begin("mvex");
             int mehd = box.BeginFull("mehd", 1, 0);
-            int fragmentedDurationAt = box.Position;
+            int fragmentedDurationAt = box.Length;
             box.U64(0);
             box.End(mehd);
             WriteTrex(box, VideoTrack);
@@ -546,7 +546,7 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
             box.U64(0);
             box.U32(track);
             box.U32(0);
-            int durationAt = box.Position;
+            int durationAt = box.Length;
             box.U64(0);
             box.Zeros(8);
             box.U16(0); // layer
@@ -566,7 +566,7 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
             box.U64(0);
             box.U64(0);
             box.U32(timescale);
-            int durationAt = box.Position;
+            int durationAt = box.Length;
             box.U64(0);
             box.U16(0x55C4); // "und"
             box.U16(0);
@@ -634,20 +634,7 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
         /// <summary>The H.264 decoder configuration (ISO/IEC 14496-15, 5.3.3.1): the SPS and PPS of the stream.</summary>
         private static void WriteAvcC(BoxWriter box, byte[] sequenceHeader)
         {
-            byte[]? sps = null;
-            byte[]? pps = null;
-            foreach (AnnexB.Nal nal in AnnexB.FindNals(sequenceHeader))
-            {
-                if (nal.Type == AnnexB.NalSps)
-                {
-                    sps ??= sequenceHeader.AsSpan(nal.Offset, nal.Length).ToArray();
-                }
-                else if (nal.Type == AnnexB.NalPps)
-                {
-                    pps ??= sequenceHeader.AsSpan(nal.Offset, nal.Length).ToArray();
-                }
-            }
-
+            (_, _, byte[]? sps, byte[]? pps, _) = AnnexB.Inspect(sequenceHeader);
             if (sps is not { Length: >= 4 } || pps is null)
             {
                 throw new ArgumentException("The sequence header has no SPS or no PPS.", nameof(sequenceHeader));
@@ -710,8 +697,6 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
         private byte[] _bytes = new byte[4096];
 
         public int Length { get; private set; }
-
-        public int Position => Length;
 
         /// <summary>Starts a box; returns where it starts, for <see cref="End"/>.</summary>
         public int Begin(string type)

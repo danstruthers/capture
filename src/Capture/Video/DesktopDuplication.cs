@@ -488,7 +488,7 @@ internal sealed unsafe class DesktopDuplication : IDisposable
                 {
                     DXGI_OUTPUT_DESC desc = default;
                     if (candidateOutput->GetDesc(&desc).SUCCEEDED
-                        && string.Equals(Com.Text(desc.DeviceName), deviceName, StringComparison.OrdinalIgnoreCase))
+                        && string.Equals(Win32.Text(desc.DeviceName), deviceName, StringComparison.OrdinalIgnoreCase))
                     {
                         adapter = candidateAdapter;
                         output = candidateOutput;

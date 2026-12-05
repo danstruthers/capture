@@ -30,14 +30,9 @@ internal static unsafe class Mf
 {
     private const uint Align64 = 0x3f;
 
-    /// <summary>The audio resampler MFT (wmcodecdsp.h), which TerraFX does not declare.</summary>
-    public static readonly Guid ResamplerClsid = new("f447b69e-1884-4a7e-8055-346f74d6edb3");
-
     public static void Startup() => Check(MFStartup(MF_VERSION, MFSTARTUP_FULL), "MFStartup");
 
     public static void Shutdown() => MFShutdown();
-
-    public static bool Failed(HRESULT hr) => hr.FAILED;
 
     public static void Check(HRESULT hr, string operation)
     {

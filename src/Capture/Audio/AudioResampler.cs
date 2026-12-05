@@ -22,7 +22,7 @@ internal sealed unsafe class AudioResampler : IDisposable
     /// <summary>The media types are read during construction and remain owned by the caller.</summary>
     public AudioResampler(IMFMediaType* inputType, IMFMediaType* outputType)
     {
-        _transform = Mf.CreateTransform(Mf.ResamplerClsid, "audio resampler");
+        _transform = Mf.CreateTransform(CLSID.CLSID_AudioResamplerMediaObject, "audio resampler");
         try
         {
             Mf.Check(_transform->SetInputType(0, inputType, 0), "Resampler SetInputType");

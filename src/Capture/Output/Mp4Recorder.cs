@@ -80,7 +80,6 @@ internal sealed class Mp4Recorder : IDisposable
     private string? _recordingPath; // the name of the recording in progress (RecordingNames.ForRecording)
     private readonly PauseTimeline _pauses;
     private RecordingState _state = RecordingState.Stopped;
-    private PauseReason? _pauseReason;
     private int _recordingCount;
     private long _recordingBytes;
     private string? _problem;
@@ -201,7 +200,7 @@ internal sealed class Mp4Recorder : IDisposable
 
             string[] files = [.. _tracks.Select(track => track.Segment?.File.Path ?? _names.ForFile(track.StreamPath, Math.Max(1, track.FileCount)))];
             long duration = DurationLocked();
-            return new RecordingStatus(_state, files, duration, _recordingBytes, _problem, _pauseReason);
+            return new RecordingStatus(_state, files, duration, _recordingBytes, _problem, _state == RecordingState.Paused ? _pauses.Current : null);
         }
     }
 
@@ -341,14 +340,13 @@ internal sealed class Mp4Recorder : IDisposable
         {
             switch (_state)
             {
-                case RecordingState.Paused when _pauseReason == reason:
+                case RecordingState.Paused when _pauses.Current == reason:
                     return;
                 case RecordingState.Stopped:
                     throw new RefusedException("Recording is stopped, so there is nothing to pause.");
             }
 
             _state = RecordingState.Paused;
-            _pauseReason = reason;
             _pauses.Begin(reason);
             Log.Info($"Recording paused ({reason.Label()}).");
         }
@@ -543,7 +541,6 @@ internal sealed class Mp4Recorder : IDisposable
         }
 
         _state = RecordingState.Stopped;
-        _pauseReason = null;
         FinishFilesLocked(waitForAudio);
         _tracks = [];
         _departed.Clear();
@@ -564,7 +561,6 @@ internal sealed class Mp4Recorder : IDisposable
     private void ResumeLocked()
     {
         _state = RecordingState.Recording;
-        _pauseReason = null;
         _pauses.End();
         Log.Info("Recording resumed.");
     }
