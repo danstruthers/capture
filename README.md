@@ -364,11 +364,15 @@ lowest rate the Microsoft AAC encoder offers).
   recorded or streamed; the screens and cameras are not even read. Pausing again with another
   reason carries on paused, for that reason.
 - The files are fragmented MP4: the video and audio go to disk in fragments of about a third
-  of a second, each with its own index. A recording ends properly on stop, Ctrl+C, closing the
-  console window, signing out or shutting Windows down. If instead the process is killed or
-  crashes, the files still play up to their last fragment: File Explorer shows no length for
-  such a file, but players and browsers play it and can seek in it. A power cut can also lose
-  what Windows had not yet written to the disk. The fragments add well under 1% to the size.
+  of a second, each with its own index and its own start time, and a new one begins at every
+  key frame. (The program writes these files itself: Media Foundation's fragmented writer put
+  key frames part way through fragments and gave them no start time, and Windows' own players
+  then played the frames after such a key frame late, out of step with the sound.) A recording
+  ends properly on stop, Ctrl+C, closing the console window, signing out or shutting Windows
+  down. If instead the process is killed or crashes, the files still play up to their last
+  fragment: File Explorer shows no length for such a file, but players and browsers play it and
+  can seek in it. A power cut can also lose what Windows had not yet written to the disk. The
+  fragments add well under 1% to the size.
 - `--container mp4` (`"container": "mp4"`) writes the usual MP4 layout instead, with one index
   at the end, for a program that cannot read fragmented MP4 (some older video editors). Such a
   file is only playable once finalized: a crash leaves it unplayable, so `--segment <seconds>`
@@ -670,8 +674,9 @@ src/Capture/            the capture client: options, the capture session that wi
   Video/                screens and capture areas, capture (desktop duplication, GDI, HDR conversion),
                         cameras, conversion, H.264 encoders and JPEG, the video pipeline, the PAUSED card, redaction boxes and blur
   Audio/                audio devices and selection, recording-device and loopback sources, timeline, mixer, resampler, garbler
-  Output/               MP4 recorder; stream server, one connection per viewer, WebRTC sessions, RTP
-                        packetization; the viewer protocol and the audio device list viewers see; serving the page
+  Output/               MP4 recorder and its files (fragmented MP4 written box by box); stream server,
+                        one connection per viewer, WebRTC sessions, RTP packetization; the viewer
+                        protocol and the audio device list viewers see; serving the page
   Interop/              Helpers over TerraFX's declarations: COM, Media Foundation, Direct3D, Core Audio, Win32
   wwwroot/              the viewer page, built into capture.exe
 tests/Capture.Tests/    unit and round-trip tests

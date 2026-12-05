@@ -4,9 +4,9 @@ namespace Capture.Output;
 internal enum ContainerFormat
 {
     /// <summary>
-    /// Fragmented MP4: the index is written as the recording goes, a fragment about every third of
-    /// a second, so a file that is never finalized (the process killed, a crash) still plays up to
-    /// its last fragment.
+    /// Fragmented MP4 (<see cref="FragmentedMp4Writer"/>): the index is written as the recording goes,
+    /// a fragment about every third of a second and at every key frame, so a file that is never
+    /// finalized (the process killed, a crash) still plays up to its last fragment.
     /// </summary>
     Fmp4,
 

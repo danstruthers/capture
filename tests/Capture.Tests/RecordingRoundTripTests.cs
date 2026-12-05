@@ -138,6 +138,26 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
     }
 
     [FactNeeding(Needs.MediaFoundation)]
+    public void A_fragmented_recording_keeps_its_timeline_wherever_its_key_frames_fall()
+    {
+        // Windows' own MP4 reader (Media Foundation's, which Windows' players use) puts a fragment
+        // that has a key frame part way through it at that key frame's time, so the frames before
+        // the key frame play late and the video ends late. A key frame every 25 frames falls part
+        // way through the writer's fragments, unless each fragment starts with one.
+        string path = Path.Combine(_directory, "keys.mp4");
+        var recorder = new Mp4Recorder(_directory, path, null, overwrite: false, hasAudio: true, format: ContainerFormat.Fmp4);
+        using (var rig = new Rig(recorder, TestFrames.Config with { GopFrames = 28 }))
+        {
+            rig.Recorder.Start();
+            rig.Feed(frames: 105); // 7 s
+        }
+
+        Mp4File file = Mp4File.Read(path);
+        Assert.Equal(105, file.VideoFrames);
+        Assert.True(Math.Abs(file.VideoSeconds - 7.0) < 0.01, $"the video ends at {file.VideoSeconds:0.000} s; its last frame is at {file.LastVideoFrame.Start:0.000} s");
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
     public void Pausing_or_resuming_a_stopped_recording_is_refused()
     {
         using var rig = new Rig(Path.Combine(_directory, "never.mp4"), ContainerFormat.Fmp4);
@@ -350,12 +370,21 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
         }
 
         public Rig(Mp4Recorder recorder, params string[] sourceIds)
+            : this(recorder, TestFrames.Config, sourceIds)
+        {
+        }
+
+        /// <param name="config">How the streams are encoded: the test frames' size and rate, with a key frame interval of the test's choosing.</param>
+        public Rig(Mp4Recorder recorder, H264EncoderConfig config, params string[] sourceIds)
         {
             Recorder = recorder;
+            Config = config;
             ReplaceSources(sourceIds.Length > 0 ? sourceIds : ["screen1"]);
         }
 
         public Mp4Recorder Recorder { get; }
+
+        public H264EncoderConfig Config { get; }
 
         /// <summary>Like a layout change: the old streams finish their last frames, then the new ones take over.</summary>
         public void ReplaceSources(params string[] sourceIds)
@@ -366,8 +395,8 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
             }
 
             _streams.Clear();
-            _streams.AddRange(sourceIds.Select(id => new Stream(id, Recorder)));
-            Recorder.SetSources([.. _streams.Select(s => new EncodedStream(s.Id, 1, () => TestFrames.Config, s.Encoder.RequestKeyFrame))]);
+            _streams.AddRange(sourceIds.Select(id => new Stream(id, Recorder, Config)));
+            Recorder.SetSources([.. _streams.Select(s => new EncodedStream(s.Id, 1, () => Config, s.Encoder.RequestKeyFrame))]);
         }
 
         /// <summary>Advances the timeline by a number of video frames, delivering the audio that falls before each one first.</summary>
@@ -415,12 +444,14 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
         private sealed class Stream : IDisposable
         {
             private readonly VideoConverter _converter;
+            private readonly H264EncoderConfig _config;
 
-            public Stream(string id, Mp4Recorder recorder)
+            public Stream(string id, Mp4Recorder recorder, H264EncoderConfig config)
             {
                 Id = id;
-                _converter = VideoConverter.ToNv12(TestFrames.Width, TestFrames.Height, TestFrames.Width, TestFrames.Height, TestFrames.Config.Bt709);
-                Encoder = H264Encoders.CreateSoftware(TestFrames.Config);
+                _config = config;
+                _converter = VideoConverter.ToNv12(TestFrames.Width, TestFrames.Height, TestFrames.Width, TestFrames.Height, config.Bt709);
+                Encoder = H264Encoders.CreateSoftware(config);
                 Encoder.FrameEncoded += frame => recorder.WriteVideo(id, frame);
             }
 
@@ -431,7 +462,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
             public void Encode(int index, long time)
             {
                 IMFSample* screen = TestFrames.Create(index);
-                IMFSample* nv12 = _converter.Convert(screen, time, TestFrames.Config.FrameDuration);
+                IMFSample* nv12 = _converter.Convert(screen, time, _config.FrameDuration);
                 Com.Release(screen);
                 Encoder.Encode(nv12);
             }

@@ -88,7 +88,7 @@ internal sealed class Mp4Recorder : IDisposable
 
     /// <param name="directory">The folder recordings go to; it is created when a recording starts.</param>
     /// <param name="outputPath">File to record to (relative to <paramref name="directory"/> unless it is a full path), or null for capture-&lt;date&gt;-&lt;time&gt;.mp4.</param>
-    /// <param name="createFile">Creates each file: <see cref="Mp4FileWriter.Create"/>, unless a test puts a stand-in here.</param>
+    /// <param name="createFile">Creates each file: <see cref="FragmentedMp4Writer.Create"/> or <see cref="Mp4FileWriter.Create"/> as <paramref name="format"/> says, unless a test puts a stand-in here.</param>
     /// <param name="exists">Whether a file of that name exists already: <see cref="File.Exists"/>, unless a test says otherwise.</param>
     /// <param name="freeSpace">The free space where the files go, or null if unknown: <see cref="Win32.FreeSpace"/>, unless a test says otherwise.</param>
     /// <param name="createFolder">Creates the folder the files go to, or throws: <see cref="Directory.CreateDirectory(string)"/>, unless a test says otherwise.</param>
@@ -111,7 +111,9 @@ internal sealed class Mp4Recorder : IDisposable
         _names = new RecordingNames(directory, outputPath, segmentLength is not null, overwrite);
         _segmentLength = segmentLength?.Ticks;
         _hasAudio = hasAudio;
-        _createFile = createFile ?? ((path, video, sequenceHeader, withAudio) => Mp4FileWriter.Create(path, video, sequenceHeader, withAudio, format));
+        _createFile = createFile ?? (format == ContainerFormat.Fmp4
+            ? (path, video, sequenceHeader, withAudio) => FragmentedMp4Writer.Create(path, video, sequenceHeader, withAudio)
+            : (path, video, sequenceHeader, withAudio) => Mp4FileWriter.Create(path, video, sequenceHeader, withAudio));
         _exists = exists ?? File.Exists;
         _freeSpace = freeSpace ?? Win32.FreeSpace;
         _createFolder = createFolder ?? (folder => Directory.CreateDirectory(folder));
@@ -128,7 +130,7 @@ internal sealed class Mp4Recorder : IDisposable
     /// </summary>
     public (string Rate, string? Warning) DescribeCost(IEnumerable<int> videoBitrates)
     {
-        long perSecond = videoBitrates.Sum(bitrate => bitrate / 8L + (_hasAudio ? Mp4FileWriter.AacBytesPerSecond : 0));
+        long perSecond = videoBitrates.Sum(bitrate => bitrate / 8L + (_hasAudio ? AacEncoder.BytesPerSecond : 0));
         long perHour = perSecond * 3600;
         string rate = $"Recording writes up to {Gigabytes(perHour)} an hour ({perSecond * 8 / 1000} kbit/s); a still screen takes far less.";
         // Recording stops when only FreeSpaceReserve is left.

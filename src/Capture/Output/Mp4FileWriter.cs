@@ -8,8 +8,9 @@ using static TerraFX.Interop.Windows.Windows;
 namespace Capture.Output;
 
 /// <summary>
-/// One MP4 file being written with a Media Foundation sink writer: H.264 video passed straight
-/// through (no second encode), and optionally the audio, laid out as <see cref="ContainerFormat"/> says.
+/// One MP4 file in the usual layout (<see cref="ContainerFormat.Mp4"/>) being written with a Media
+/// Foundation sink writer: H.264 video passed straight through (no second encode), and optionally
+/// the audio. Fragmented files are written by <see cref="FragmentedMp4Writer"/>.
 /// <para>
 /// The MPEG-4 sink cannot store linear PCM, so the 48 kHz PCM of the mix is encoded to AAC-LC
 /// (the Microsoft AAC encoder takes 44.1 or 48 kHz, so it needs no converting first).
@@ -23,8 +24,7 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
 {
     // The mix is already at the rate AAC is encoded at, so the samples go to the encoder as they are.
     private const int AacSampleRate = PcmFormat.SampleRate;
-    internal const int AacBytesPerSecond = 12000; // 96 kbit/s, the lowest rate the Microsoft AAC encoder offers
-    private const int AacProfileLevel = 0x29;    // AAC-LC
+    private const int AacProfileLevel = 0x29; // AAC-LC
 
     private readonly IMFByteStream* _file;
     private readonly IMFSinkWriter* _writer;
@@ -52,13 +52,13 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
 
 
     /// <summary>Creates the file; see <see cref="RecordingFileFactory"/>.</summary>
-    public static Mp4FileWriter Create(string path, H264EncoderConfig video, byte[] sequenceHeader, bool withAudio, ContainerFormat format)
+    public static Mp4FileWriter Create(string path, H264EncoderConfig video, byte[] sequenceHeader, bool withAudio)
     {
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
 
         IMFByteStream* file = null;
         IMFSinkWriter* writer = null;
-        IMFAttributes* attributes = Mf.CreateAttributes(2);
+        IMFAttributes* attributes = Mf.CreateAttributes(1);
         try
         {
             fixed (char* url = path)
@@ -71,13 +71,6 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
 
                 // The input is live: never let the writer hold the capture threads back to pace them.
                 Mf.Check(Mf.SetUInt32(attributes, MF_SINK_WRITER_DISABLE_THROTTLING, 1), "Set MF_SINK_WRITER_DISABLE_THROTTLING");
-
-                // Fragmented: the writer adds a fragment, with its own index, every few frames, so
-                // what is on disk plays even if Finish never runs.
-                if (format == ContainerFormat.Fmp4)
-                {
-                    Mf.Check(Mf.SetGuid(attributes, MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType.MFTranscodeContainerType_FMPEG4), "Set MF_TRANSCODE_CONTAINERTYPE");
-                }
 
                 Mf.Check(MFCreateSinkWriterFromURL(url, file, attributes, &writer), $"Create the MP4 writer for {path}");
             }
@@ -154,9 +147,7 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
     }
 
     /// <summary>
-    /// Writes the rest of the file (for <see cref="ContainerFormat.Mp4"/> the index that makes it
-    /// playable; for <see cref="ContainerFormat.Fmp4"/> the last fragment and the index that
-    /// speeds up seeking), and closes it. Logs the outcome rather than throwing: it runs in the
+    /// Writes the index that makes the file playable, and closes it. Logs the outcome rather than throwing: it runs in the
     /// background, and there is nobody to throw to.
     /// </summary>
     public void Finish()
@@ -231,7 +222,7 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
             Mf.Check(Mf.SetUInt32(aacType, MF_MT_AUDIO_BITS_PER_SAMPLE, 16), "Set MF_MT_AUDIO_BITS_PER_SAMPLE");
             Mf.Check(Mf.SetUInt32(aacType, MF_MT_AUDIO_SAMPLES_PER_SECOND, AacSampleRate), "Set MF_MT_AUDIO_SAMPLES_PER_SECOND");
             Mf.Check(Mf.SetUInt32(aacType, MF_MT_AUDIO_NUM_CHANNELS, PcmFormat.Channels), "Set MF_MT_AUDIO_NUM_CHANNELS");
-            Mf.Check(Mf.SetUInt32(aacType, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AacBytesPerSecond), "Set MF_MT_AUDIO_AVG_BYTES_PER_SECOND");
+            Mf.Check(Mf.SetUInt32(aacType, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AacEncoder.BytesPerSecond), "Set MF_MT_AUDIO_AVG_BYTES_PER_SECOND");
             Mf.Check(Mf.SetUInt32(aacType, MF_MT_AAC_PAYLOAD_TYPE, 0), "Set MF_MT_AAC_PAYLOAD_TYPE");
             Mf.Check(Mf.SetUInt32(aacType, MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, AacProfileLevel), "Set MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION");
 
