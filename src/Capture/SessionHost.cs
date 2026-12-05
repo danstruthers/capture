@@ -9,7 +9,7 @@ namespace Capture;
 /// in their place, so that the session's own logic (layouts, the camera, failures, shutdown) can
 /// be tested without screens, cameras or devices.
 /// </summary>
-/// <param name="SelectDisplays">The screens the options name (none: all), in order; throws <see cref="ArgumentException"/> for one that is not there.</param>
+/// <param name="SelectDisplays">The screens the options name (none: all), in order; throws <see cref="ArgumentException"/> for one that is not there, and <see cref="InvalidOperationException"/> when Windows lists none at all (for a moment, while the screens change).</param>
 /// <param name="OpenScreen">A source for a screen or the desktop: the area, whether to draw the mouse pointer, and the method.</param>
 /// <param name="OpenCamera">A source for a camera: the device, the frame rate, the largest video size, and its modes when they are known already (then it opens only once pictures are wanted).</param>
 /// <param name="ListCameras">The cameras connected now.</param>

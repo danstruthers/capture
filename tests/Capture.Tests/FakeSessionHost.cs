@@ -62,8 +62,13 @@ internal sealed class FakeSessionHost
 
     public IEnumerable<FakeCamera> CamerasOpened => Opened.OfType<FakeCamera>();
 
+    /// <summary>When set, looking up the screens fails as when Windows lists none at all for a moment.</summary>
+    public bool NoScreensForAMoment { get; set; }
+
     private IReadOnlyList<DisplayInfo> SelectDisplays(IReadOnlyCollection<int>? numbers) =>
-        ScreensMissing is { } missing ? throw new ArgumentException(missing) : Displays;
+        ScreensMissing is { } missing ? throw new ArgumentException(missing)
+        : NoScreensForAMoment ? throw new InvalidOperationException("No screen is attached to the desktop.")
+        : Displays;
 
     private T Keep<T>(T source)
         where T : FakeFrameSource

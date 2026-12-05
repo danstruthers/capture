@@ -209,7 +209,7 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
         }
 
         long size = new FileInfo(Path).Length;
-        Log.Info($"Saved {Path} ({TimeSpan.FromTicks(Duration):hh\\:mm\\:ss\\.f}, {size / 1_048_576.0:0.0} MB)");
+        Log.Info($"Saved {Path} ({MediaClock.Describe(Duration, tenths: true)},{size / 1_048_576.0:0.0} MB)");
     }
 
     /// <summary>

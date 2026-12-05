@@ -322,9 +322,9 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                     break;
             }
         }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        catch (Exception ex) when (ex is (InvalidOperationException or ArgumentException) and not RefusedException)
         {
-            throw new RefusedException(ex.Message, ex); // one set in the options, or a sound its kind does not allow
+            throw new RefusedException(ex.Message, ex); // one set in the options, or a sound its kind does not allow (Privacy throws these)
         }
 
         RedactionAudio audio = _privacy.Audio;
@@ -576,20 +576,30 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
         if (settings.Layout is not null)
         {
-            try
-            {
-                _host.SelectDisplays(_options.Screens);
-            }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
-            {
-                throw new RefusedException($"layout: {ex.Message}", ex);
-            }
+            LookUpDisplays("layout: ");
         }
 
         if (settings.AudioDevices is { } entries)
         {
             AudioDeviceSupervisor devices = _audio?.Devices ?? throw new RefusedException("audioDevices: audio is turned off on the capture client (--no-audio).");
             devices.Check(entries);
+        }
+    }
+
+    /// <summary>
+    /// The screens the options name, looked up now. Throws <see cref="RefusedException"/>, its
+    /// message after <paramref name="prefix"/>, when they cannot be: one named is not attached, or
+    /// Windows lists none at all for a moment.
+    /// </summary>
+    private IReadOnlyList<DisplayInfo> LookUpDisplays(string prefix = "")
+    {
+        try
+        {
+            return _host.SelectDisplays(_options.Screens);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            throw new RefusedException(prefix + ex.Message, ex);
         }
     }
 
@@ -606,16 +616,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             // Checked under the lock that Dispose takes to dispose the streams: streams built after that would never be disposed.
             RefuseIfShuttingDown();
 
-            IReadOnlyList<DisplayInfo> displays;
-            try
-            {
-                displays = _host.SelectDisplays(_options.Screens);
-            }
-            catch (ArgumentException ex)
-            {
-                throw new RefusedException(ex.Message, ex);
-            }
-
+            IReadOnlyList<DisplayInfo> displays = LookUpDisplays();
             if (layout == _layout && displays.SequenceEqual(_displays))
             {
                 return;

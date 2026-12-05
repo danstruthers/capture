@@ -8,6 +8,7 @@ namespace Capture;
 /// </summary>
 internal sealed class MediaClock
 {
+    /// <summary>Ticks (100 ns) in a second.</summary>
     public const long TicksPerSecond = 10_000_000;
 
     private readonly Func<long> _now;
@@ -21,9 +22,23 @@ internal sealed class MediaClock
     /// <summary>For tests: a clock that says what <paramref name="now"/> says, so that a test can move time on itself.</summary>
     internal MediaClock(Func<long> now) => _now = now;
 
+    /// <summary>The time now, in ticks since the clock was made.</summary>
     public long Now => _now();
 
+    /// <summary>Seconds as ticks.</summary>
     public static long FromSeconds(double seconds) => (long)(seconds * TicksPerSecond);
 
-    public static double ToMilliseconds(long ticks) => ticks / 10_000.0;
+    /// <summary>Ticks as milliseconds.</summary>
+    public static double ToMilliseconds(long ticks) => ticks * 1000.0 / TicksPerSecond;
+
+    /// <summary>
+    /// A length for people: hours, minutes and seconds ("01:02:03"; a day and more is "25:02:03"),
+    /// with tenths of a second when asked ("01:02:03.4").
+    /// </summary>
+    public static string Describe(long ticks, bool tenths = false)
+    {
+        TimeSpan length = TimeSpan.FromTicks(ticks);
+        string text = $"{(long)length.TotalHours:00}:{length.Minutes:00}:{length.Seconds:00}";
+        return tenths ? $"{text}.{length.Milliseconds / 100}" : text;
+    }
 }

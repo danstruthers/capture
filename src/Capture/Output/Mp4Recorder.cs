@@ -263,44 +263,55 @@ internal sealed class Mp4Recorder : IDisposable
     /// </summary>
     public void Start()
     {
-        // Asked outside the lock: either can be slow on a network share.
+        bool folderChecked = false;
         string? lowOnSpace = null;
-        if (State == RecordingState.Stopped)
+        while (true)
         {
-            CreateFolder();
-            lowOnSpace = LowOnSpace();
-        }
-
-        IReadOnlyList<EncodedStream> sources = [];
-        lock (_lock)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            switch (_state)
+            // Asked outside the lock: either can be slow on a network share.
+            if (!folderChecked && State == RecordingState.Stopped)
             {
-                case RecordingState.Recording:
-                    return;
-                case RecordingState.Paused:
-                    ResumeLocked();
-                    break;
-                default:
-                    sources = _sources;
-                    if (lowOnSpace is not null)
-                    {
-                        throw new RefusedException($"{lowOnSpace} Recording needs at least {FreeSpaceReserve / 1_048_576} MB. Free some space or choose another --output-dir.");
-                    }
-
-                    _recordingPath = NextRecordingPathLocked();
-                    _tracks = [.. _sources.Select(source => new Track(source, RecordingNames.ForStream(_recordingPath, source.Id, several: _sources.Count > 1)))];
-                    _recordingBytes = 0;
-                    _problem = null;
-                    _state = RecordingState.Recording;
-                    _nextFreeSpaceCheck = Stopwatch.GetTimestamp() + SecondsToTimestamp(FreeSpaceCheckInterval);
-                    break;
+                CreateFolder();
+                lowOnSpace = LowOnSpace();
+                folderChecked = true;
             }
-        }
 
-        RequestKeyFrames(sources); // the new files' first frames
-        StateChanged?.Invoke();
+            IReadOnlyList<EncodedStream> sources = [];
+            lock (_lock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_state == RecordingState.Stopped && !folderChecked)
+                {
+                    continue; // stopped since it was asked (a write error, too little space): check the folder first
+                }
+
+                switch (_state)
+                {
+                    case RecordingState.Recording:
+                        return;
+                    case RecordingState.Paused:
+                        ResumeLocked();
+                        break;
+                    default:
+                        sources = _sources;
+                        if (lowOnSpace is not null)
+                        {
+                            throw new RefusedException($"{lowOnSpace} Recording needs at least {FreeSpaceReserve / 1_048_576} MB. Free some space or choose another --output-dir.");
+                        }
+
+                        _recordingPath = NextRecordingPathLocked();
+                        _tracks = [.. _sources.Select(source => new Track(source, RecordingNames.ForStream(_recordingPath, source.Id, several: _sources.Count > 1)))];
+                        _recordingBytes = 0;
+                        _problem = null;
+                        _state = RecordingState.Recording;
+                        _nextFreeSpaceCheck = Stopwatch.GetTimestamp() + SecondsToTimestamp(FreeSpaceCheckInterval);
+                        break;
+                }
+            }
+
+            RequestKeyFrames(sources); // the new files' first frames
+            StateChanged?.Invoke();
+            return;
+        }
     }
 
     /// <summary>Ends the recording and finalizes its files.</summary>

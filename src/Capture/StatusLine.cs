@@ -127,8 +127,8 @@ internal sealed class StatusLine : IDisposable
                 parts.Add(recording.State switch
                 {
                     RecordingState.Stopped => "not recording",
-                    RecordingState.Paused => $"recording paused ({recording.PauseReason?.Label()}), {TimeSpan.FromTicks(recording.Duration):hh\\:mm\\:ss}, {recording.Bytes / 1_048_576.0:0.0} MB",
-                    _ => $"recorded {TimeSpan.FromTicks(recording.Duration):hh\\:mm\\:ss}, {recording.Bytes / 1_048_576.0:0.0} MB",
+                    RecordingState.Paused => $"recording paused ({recording.PauseReason?.Label()}), {MediaClock.Describe(recording.Duration)}, {recording.Bytes / 1_048_576.0:0.0} MB",
+                    _ => $"recorded {MediaClock.Describe(recording.Duration)}, {recording.Bytes / 1_048_576.0:0.0} MB",
                 });
 
                 Log.Info(string.Join(" | ", parts));

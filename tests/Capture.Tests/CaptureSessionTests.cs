@@ -56,6 +56,18 @@ public sealed class CaptureSessionTests : IDisposable
     }
 
     [FactNeeding(Needs.MediaFoundation)]
+    public void A_layout_change_while_Windows_lists_no_screens_is_refused_rather_than_failing()
+    {
+        var machine = new FakeSessionHost(screens: 2);
+        using CaptureSession session = Session(machine);
+        session.Start();
+        machine.NoScreensForAMoment = true; // as while the screens change, after the request was checked
+
+        Assert.Throws<RefusedException>(() => session.SetLayout(ScreenLayout.Desktop));
+        Assert.Equal(["screen1", "screen2"], SourceIds(session));
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
     public void A_camera_that_fails_is_dropped_and_the_screens_carry_on()
     {
         var machine = new FakeSessionHost(1, "Test Camera");
