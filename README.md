@@ -120,11 +120,14 @@ the capture client runs.
 For a recording that runs on its own (a scheduled task, a long session nobody watches):
 
 ```powershell
-capture --no-server --segment 600 --output-dir D:\Recordings --log-file D:\Recordings\capture.log
+capture --no-server --segment 600 --keep-days 30 --output-dir D:\Recordings --log-file D:\Recordings\capture.log
 capture --stop                            # from another console or a script: stop it cleanly
 capture --pause pci                       # pause the recording, for a reason; capture --resume goes on
 ```
 
+- `--keep-days 30` deletes recordings older than 30 days, and `--max-folder-gb 200` the oldest
+  while the recordings take more than 200 GB, at startup and every hour, so that the disk does not
+  fill and stop the recording (see [Recording](#recording)).
 - `--segment 600` starts a new file every 10 minutes, which keeps files a manageable size. Every
   file is finalized on stop, Ctrl+C, `capture --stop`, closing the console window, signing out
   and shutting Windows down; one that is not (a crash, the process killed) still plays up to its
@@ -368,6 +371,11 @@ which every MP4 player plays.
   - a layout change, or a change of the screens, finishes the old streams' files. A stream with
     the same id as one before (`screen1`, set up again) carries on in its next file; a new one
     (`desktop`, say) gets its own (`name-desktop.mp4`).
+- Old recordings are deleted with `--keep-days <days>` (older than that) and `--max-folder-gb <GB>`
+  (the oldest, while the recordings take more than that), at startup and every hour, each one
+  logged. Only files the capture client names, in its output folder (`capture-<date>-<time>...mp4`,
+  or the `-o` name's own files: `take.mp4`, `take-2-screen1.mp4`, ...), and never one being
+  written; a file open in a player is passed over until the next hour.
 - A name an earlier run left in the folder is passed over (`-part3` after an old `-part2`)
   unless `--overwrite` is given.
 - A pause has a reason: `manual` (the default, and what the console's **P** key gives), `pci`

@@ -43,6 +43,11 @@
   // fragmented MP4.
   // "container": "fmp4",
 
+  // Delete recordings older than this many days, and the oldest while they take more than this
+  // many GB (only files this program named, in the output folder). Kept for ever unless set.
+  // "keepDays": 30,
+  // "maxFolderGb": 200,
+
   // Whether recording and streaming start at launch. Either can be started later from a viewer.
   // "record": true,
   // "stream": true,

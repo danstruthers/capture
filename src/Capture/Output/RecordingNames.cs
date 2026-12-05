@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace Capture.Output;
 
 /// <summary>
@@ -94,6 +96,27 @@ internal sealed class RecordingNames(string directory, string? output, bool segm
                 return path;
             }
         }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="path"/> is a file of this naming in <see cref="Folder"/>: the
+    /// recording's name (capture-&lt;date&gt;-&lt;time&gt; without --output), then optionally a
+    /// recording's number, a stream's id and a part or segment number, as the names above have them.
+    /// What retention may delete, so that nothing else in the folder ever is.
+    /// </summary>
+    public bool Makes(string path)
+    {
+        if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(path)), Folder, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        string stem = _output is null ? @"capture-\d{8}-\d{6}" : Regex.Escape(Path.GetFileNameWithoutExtension(_output));
+        string extension = Regex.Escape(_output is null ? ".mp4" : Path.GetExtension(_output));
+        return Regex.IsMatch(
+            Path.GetFileName(path),
+            $@"^{stem}(-\d+)?(-(screen\d+|desktop|camera))?(-part\d+|-\d{{3}})?{extension}$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 
     private static string Stem(string path) => Path.Combine(Path.GetDirectoryName(path) ?? string.Empty, Path.GetFileNameWithoutExtension(path));

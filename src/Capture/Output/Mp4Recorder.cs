@@ -122,6 +122,9 @@ internal sealed class Mp4Recorder : IDisposable
     /// <summary>The folder the recording files are written to.</summary>
     public string Folder => _names.Folder;
 
+    /// <summary>Whether a file in the folder is named as this recorder names its files (<see cref="RecordingNames.Makes"/>).</summary>
+    public bool IsRecordingFile(string path) => _names.Makes(path);
+
     /// <summary>
     /// What recording streams encoded at these bit rates costs, for the log: the most it writes an
     /// hour (each file's video, and its audio track), and a warning when the folder has less than

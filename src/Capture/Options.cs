@@ -111,6 +111,10 @@ internal sealed class Options
                 (o, name, value) => o.Container = ParseEnum<ContainerFormat>(name, value)),
             Value("--segment", "<seconds>", "Start a new file every N seconds (name-001.mp4, ...)",
                 (o, name, value) => o.SegmentSeconds = ParseDouble(name, value, 1, 86_400)),
+            Value("--keep-days", "<days>", "Delete recordings older than this, at startup and every hour. Only files this program named, in the output folder; none being written.",
+                (o, name, value) => o.KeepDays = ParseDouble(name, value, 0.01, 36_500)),
+            Value("--max-folder-gb", "<GB>", "Delete the oldest recordings while they take more than this, at startup and every hour (the same files as --keep-days).",
+                (o, name, value) => o.MaxFolderGigabytes = ParseDouble(name, value, 0.01, 1_000_000)),
             Switch("--overwrite", "Replace the output file if it exists", (o, on) => o.Overwrite = on),
             Switch("--record", "Do not start recording at launch (a viewer can start it)", (o, on) => o.Record = on, shownOff: true),
             Value("--pause-key", "<keys>", $"A key that pauses and resumes the recording from any program, e.g. Ctrl+Alt+P: Ctrl, Alt, Shift or Win with a letter, digit, F1-F24, Pause or ScrollLock; then optionally /reason ({EnumNames.List<PauseReason>()}; default manual), e.g. Ctrl+Alt+P/pci",
@@ -223,6 +227,12 @@ internal sealed class Options
     public double? SegmentSeconds { get; private set; }
 
     public bool Overwrite { get; private set; }
+
+    /// <summary>--keep-days: recordings older than this many days are deleted; null to keep them.</summary>
+    public double? KeepDays { get; private set; }
+
+    /// <summary>--max-folder-gb: the oldest recordings are deleted while they take more than this many GB; null for no limit.</summary>
+    public double? MaxFolderGigabytes { get; private set; }
 
     public bool Record { get; private set; } = true;
 

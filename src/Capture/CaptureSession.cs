@@ -45,6 +45,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private volatile VideoSettings _videoSettings; // replaced as a whole under _layoutLock (SetEncoding)
     private readonly AudioMixer? _audio;
     private readonly Mp4Recorder _recorder;
+    private readonly RecordingRetention? _retention; // --keep-days and --max-folder-gb
     private readonly StreamServer? _server;
     private readonly string? _viewerToken; // what viewers have to give: --token, or one made up
     private readonly object _layoutLock = new();
@@ -114,6 +115,15 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             _recorder = new Mp4Recorder(options.OutputDirectory, options.Output, segment, options.Overwrite, _audio is not null, format: options.Container, pauses: _pauses);
             _recorder.StateChanged += OnStateChanged;
             Log.Info($"Recordings are saved in {_recorder.Folder}");
+            if (options.KeepDays is not null || options.MaxFolderGigabytes is not null)
+            {
+                _retention = new RecordingRetention(
+                    _recorder.Folder,
+                    _recorder.IsRecordingFile,
+                    () => _recorder.GetFiles().Where(file => !file.Finished).Select(file => file.Path),
+                    options.KeepDays,
+                    options.MaxFolderGigabytes);
+            }
 
             if (options.Server)
             {
@@ -683,6 +693,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         // while, and the files must not wait for that.
         Step("audio", () => _audio?.Dispose());
         Step("recorder", _recorder.Dispose);
+        Step("retention", () => _retention?.Dispose());
         Step("server", () => _server?.Dispose());
         Log.Debug($"Shut down: {string.Join(", ", steps)}.");
     }
