@@ -85,8 +85,7 @@ internal sealed class FakeRecordingFiles
 /// <summary>One file the recorder wrote. Its audio follows the same rule as an MP4 file's: one continuous run of samples.</summary>
 internal sealed class FakeRecordingFile(string path, byte[] sequenceHeader, bool withAudio) : IRecordingFile
 {
-    private long? _audioOrigin;
-    private long _audioSamples;
+    private readonly PcmTrack _track = new();
     private int _finished;
 
     public string Path { get; } = path;
@@ -97,7 +96,7 @@ internal sealed class FakeRecordingFile(string path, byte[] sequenceHeader, bool
 
     public long Duration { get; private set; }
 
-    public long AudioEnd => (_audioOrigin ?? 0) + _audioSamples * MediaClock.TicksPerSecond / PcmFormat.SampleRate;
+    public long AudioEnd => _track.End;
 
     /// <summary>The video frames: their place on the file's timeline, and whether each is a key frame.</summary>
     public List<(long Time, long Duration, bool IsKeyFrame)> Video { get; } = [];
@@ -126,23 +125,15 @@ internal sealed class FakeRecordingFile(string path, byte[] sequenceHeader, bool
 
     public void WriteAudio(long time, ReadOnlySpan<byte> pcm)
     {
-        _audioOrigin ??= time;
-        Audio.Add((time, pcm.Length / 2));
-        _audioSamples += pcm.Length / 2;
+        _track.StartAt(time);
+        _track.Add(pcm);
+        Audio.Add((time, pcm.Length / PcmFormat.BytesPerSample));
     }
 
-    public bool PadAudioTo(long time)
+    public void PadAudioTo(long time)
     {
         Padding.Add(time);
-        _audioOrigin ??= 0;
-        long gap = time - AudioEnd;
-        if (gap < 0)
-        {
-            return false;
-        }
-
-        _audioSamples += gap * PcmFormat.SampleRate / MediaClock.TicksPerSecond;
-        return true;
+        _track.PadTo(time, _track.Add);
     }
 
     public void Finish() => Interlocked.Increment(ref _finished);

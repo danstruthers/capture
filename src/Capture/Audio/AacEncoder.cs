@@ -37,15 +37,7 @@ internal sealed unsafe class AacEncoder : IDisposable
         try
         {
             // The Microsoft AAC encoder wants its output type before its input type.
-            aac = Mf.CreateMediaType();
-            Mf.Check(Mf.SetGuid(aac, MF_MT_MAJOR_TYPE, MFMediaType_Audio), "Set MF_MT_MAJOR_TYPE");
-            Mf.Check(Mf.SetGuid(aac, MF_MT_SUBTYPE, MFAudioFormat.MFAudioFormat_AAC), "Set MF_MT_SUBTYPE");
-            Mf.Check(Mf.SetUInt32(aac, MF_MT_AUDIO_BITS_PER_SAMPLE, 16), "Set MF_MT_AUDIO_BITS_PER_SAMPLE");
-            Mf.Check(Mf.SetUInt32(aac, MF_MT_AUDIO_SAMPLES_PER_SECOND, PcmFormat.SampleRate), "Set MF_MT_AUDIO_SAMPLES_PER_SECOND");
-            Mf.Check(Mf.SetUInt32(aac, MF_MT_AUDIO_NUM_CHANNELS, PcmFormat.Channels), "Set MF_MT_AUDIO_NUM_CHANNELS");
-            Mf.Check(Mf.SetUInt32(aac, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, BytesPerSecond), "Set MF_MT_AUDIO_AVG_BYTES_PER_SECOND");
-            Mf.Check(Mf.SetUInt32(aac, MF_MT_AAC_PAYLOAD_TYPE, 0), "Set MF_MT_AAC_PAYLOAD_TYPE"); // raw frames
-            Mf.Check(Mf.SetUInt32(aac, MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, ProfileLevel), "Set MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION");
+            aac = CreateOutputType();
             Mf.Check(_transform->SetOutputType(0, aac, 0), "AAC encoder SetOutputType");
 
             pcm = Mf.CreatePcmType(PcmFormat.SampleRate, PcmFormat.Channels);
@@ -76,12 +68,39 @@ internal sealed unsafe class AacEncoder : IDisposable
     /// </summary>
     public static byte[] AudioSpecificConfig { get; } = BuildAudioSpecificConfig();
 
+    /// <summary>
+    /// The AAC this encoder makes, as a media type: AAC-LC at <see cref="BytesPerSecond"/>, raw
+    /// frames, the rate and channels of <see cref="PcmFormat"/>. Media Foundation's MP4 writer
+    /// (<see cref="Output.Mp4FileWriter"/>) is given the same type for its audio stream.
+    /// </summary>
+    public static IMFMediaType* CreateOutputType()
+    {
+        IMFMediaType* aac = Mf.CreateMediaType();
+        try
+        {
+            Mf.Check(Mf.SetGuid(aac, MF_MT_MAJOR_TYPE, MFMediaType_Audio), "Set MF_MT_MAJOR_TYPE");
+            Mf.Check(Mf.SetGuid(aac, MF_MT_SUBTYPE, MFAudioFormat.MFAudioFormat_AAC), "Set MF_MT_SUBTYPE");
+            Mf.Check(Mf.SetUInt32(aac, MF_MT_AUDIO_BITS_PER_SAMPLE, 16), "Set MF_MT_AUDIO_BITS_PER_SAMPLE");
+            Mf.Check(Mf.SetUInt32(aac, MF_MT_AUDIO_SAMPLES_PER_SECOND, PcmFormat.SampleRate), "Set MF_MT_AUDIO_SAMPLES_PER_SECOND");
+            Mf.Check(Mf.SetUInt32(aac, MF_MT_AUDIO_NUM_CHANNELS, PcmFormat.Channels), "Set MF_MT_AUDIO_NUM_CHANNELS");
+            Mf.Check(Mf.SetUInt32(aac, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, BytesPerSecond), "Set MF_MT_AUDIO_AVG_BYTES_PER_SECOND");
+            Mf.Check(Mf.SetUInt32(aac, MF_MT_AAC_PAYLOAD_TYPE, 0), "Set MF_MT_AAC_PAYLOAD_TYPE"); // raw frames
+            Mf.Check(Mf.SetUInt32(aac, MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, ProfileLevel), "Set MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION");
+            return aac;
+        }
+        catch
+        {
+            Com.Release(aac);
+            throw;
+        }
+    }
+
     /// <summary>Encodes a block of PCM; each AAC frame that is ready is passed to <paramref name="frame"/>.</summary>
     public void Encode(ReadOnlySpan<byte> pcm, Action<byte[]> frame)
     {
-        int samples = pcm.Length / 2;
-        long time = _inputSamples * MediaClock.TicksPerSecond / PcmFormat.SampleRate;
-        long duration = (long)samples * MediaClock.TicksPerSecond / PcmFormat.SampleRate;
+        int samples = pcm.Length / PcmFormat.BytesPerSample;
+        long time = PcmFormat.SampleToTime(_inputSamples);
+        long duration = PcmFormat.SampleToTime(samples);
         _inputSamples += samples;
 
         IMFSample* input = Mf.CreateSample(pcm, time, duration);
@@ -121,8 +140,15 @@ internal sealed unsafe class AacEncoder : IDisposable
     private static byte[] BuildAudioSpecificConfig()
     {
         const int objectType = 2;
-        const int frequencyIndex = 3;
         const int channels = PcmFormat.Channels;
+
+        // The MPEG-4 sampling frequency index of the mix's rate, of the two the AAC encoder takes.
+        int frequencyIndex = PcmFormat.SampleRate switch
+        {
+            48000 => 3,
+            44100 => 4,
+            _ => throw new NotSupportedException($"AAC at {PcmFormat.SampleRate} Hz"),
+        };
         int bits = (objectType << 11) | (frequencyIndex << 7) | (channels << 3);
         return [(byte)(bits >> 8), (byte)bits];
     }

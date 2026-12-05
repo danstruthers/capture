@@ -22,16 +22,13 @@ namespace Capture.Output;
 /// </summary>
 internal sealed unsafe class Mp4FileWriter : IRecordingFile
 {
-    // The mix is already at the rate AAC is encoded at, so the samples go to the encoder as they are.
-    private const int AacSampleRate = PcmFormat.SampleRate;
-    private const int AacProfileLevel = 0x29; // AAC-LC
+    private const uint NoAudio = uint.MaxValue;
 
     private readonly IMFByteStream* _file;
     private readonly IMFSinkWriter* _writer;
     private readonly uint _videoStream;
-    private readonly uint _audioStream;
-    private long? _audioOrigin;
-    private long _audioSamples;
+    private readonly uint _audioStream; // NoAudio for a file without an audio track
+    private readonly PcmTrack _track = new();
 
     private Mp4FileWriter(string path, IMFByteStream* file, IMFSinkWriter* writer, uint videoStream, uint audioStream)
     {
@@ -48,8 +45,7 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
     public long Duration { get; private set; }
 
     /// <inheritdoc/>
-    public long AudioEnd => (_audioOrigin ?? 0) + _audioSamples * MediaClock.TicksPerSecond / AacSampleRate;
-
+    public long AudioEnd => _track.End;
 
     /// <summary>Creates the file; see <see cref="RecordingFileFactory"/>.</summary>
     public static Mp4FileWriter Create(string path, H264EncoderConfig video, byte[] sequenceHeader, bool withAudio)
@@ -76,7 +72,7 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
             }
 
             uint videoStream = AddVideoStream(writer, video, sequenceHeader);
-            uint audioStream = withAudio ? AddAudioStream(writer) : uint.MaxValue;
+            uint audioStream = withAudio ? AddAudioStream(writer) : NoAudio;
             Mf.Check(writer->BeginWriting(), "Begin writing MP4");
             return new Mp4FileWriter(path, file, writer, videoStream, audioStream);
         }
@@ -120,30 +116,20 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
     /// <inheritdoc/>
     public void WriteAudio(long time, ReadOnlySpan<byte> pcm)
     {
-        _audioOrigin ??= time;
-        WriteAudioBlock(pcm);
+        if (_audioStream != NoAudio)
+        {
+            _track.StartAt(time);
+            WriteAudioBlock(pcm);
+        }
     }
 
     /// <inheritdoc/>
-    public bool PadAudioTo(long time)
+    public void PadAudioTo(long time)
     {
-        _audioOrigin ??= 0;
-        long gap = time - AudioEnd;
-        if (gap < 0)
+        if (_audioStream != NoAudio)
         {
-            return false;
+            _track.PadTo(time, WriteAudioBlock);
         }
-
-        long samples = gap * PcmFormat.SampleRate / MediaClock.TicksPerSecond;
-        byte[] silence = new byte[Math.Min(samples, PcmFormat.SampleRate) * 2];
-        while (samples > 0)
-        {
-            int count = (int)Math.Min(samples, silence.Length / 2);
-            WriteAudioBlock(silence.AsSpan(0, count * 2));
-            samples -= count;
-        }
-
-        return true;
     }
 
     /// <summary>
@@ -188,11 +174,9 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
 
     private static uint AddVideoStream(IMFSinkWriter* writer, H264EncoderConfig video, byte[] sequenceHeader)
     {
-        IMFMediaType* type = Mf.CreateVideoType(MFVideoFormat.MFVideoFormat_H264, video.Width, video.Height, video.Fps);
+        IMFMediaType* type = video.CreateMediaType();
         try
         {
-            Mf.Check(Mf.SetUInt32(type, MF_MT_AVG_BITRATE, (uint)video.BitrateBps), "Set MF_MT_AVG_BITRATE");
-            Mf.Check(Mf.SetUInt32(type, MF_MT_MPEG2_PROFILE, (uint)video.Profile), "Set MF_MT_MPEG2_PROFILE");
             Mf.Check(Mf.SetBlob(type, MF_MT_MPEG_SEQUENCE_HEADER, sequenceHeader), "Set MF_MT_MPEG_SEQUENCE_HEADER");
             Mf.SetYuvColorInfo(type, video.Bt709);
 
@@ -211,21 +195,11 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
 
     private static uint AddAudioStream(IMFSinkWriter* writer)
     {
-        IMFMediaType* aacType = Mf.CreateMediaType();
+        IMFMediaType* aacType = AacEncoder.CreateOutputType();
         IMFMediaType* pcmType = null;
         try
         {
-            pcmType = Mf.CreatePcmType(AacSampleRate, PcmFormat.Channels);
-
-            Mf.Check(Mf.SetGuid(aacType, MF_MT_MAJOR_TYPE, MFMediaType_Audio), "Set MF_MT_MAJOR_TYPE");
-            Mf.Check(Mf.SetGuid(aacType, MF_MT_SUBTYPE, MFAudioFormat.MFAudioFormat_AAC), "Set MF_MT_SUBTYPE");
-            Mf.Check(Mf.SetUInt32(aacType, MF_MT_AUDIO_BITS_PER_SAMPLE, 16), "Set MF_MT_AUDIO_BITS_PER_SAMPLE");
-            Mf.Check(Mf.SetUInt32(aacType, MF_MT_AUDIO_SAMPLES_PER_SECOND, AacSampleRate), "Set MF_MT_AUDIO_SAMPLES_PER_SECOND");
-            Mf.Check(Mf.SetUInt32(aacType, MF_MT_AUDIO_NUM_CHANNELS, PcmFormat.Channels), "Set MF_MT_AUDIO_NUM_CHANNELS");
-            Mf.Check(Mf.SetUInt32(aacType, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AacEncoder.BytesPerSecond), "Set MF_MT_AUDIO_AVG_BYTES_PER_SECOND");
-            Mf.Check(Mf.SetUInt32(aacType, MF_MT_AAC_PAYLOAD_TYPE, 0), "Set MF_MT_AAC_PAYLOAD_TYPE");
-            Mf.Check(Mf.SetUInt32(aacType, MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, AacProfileLevel), "Set MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION");
-
+            pcmType = Mf.CreatePcmType(PcmFormat.SampleRate, PcmFormat.Channels);
             uint stream = 0;
             Mf.Check(writer->AddStream(aacType, &stream), "Add MP4 audio stream");
             Mf.Check(writer->SetInputMediaType(stream, pcmType, null), "Set MP4 audio input type");
@@ -241,9 +215,7 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
 
     private void WriteAudioBlock(ReadOnlySpan<byte> pcm)
     {
-        int samples = pcm.Length / 2;
-        long duration = (long)samples * MediaClock.TicksPerSecond / AacSampleRate;
-
+        long duration = PcmFormat.SampleToTime(pcm.Length / PcmFormat.BytesPerSample);
         IMFSample* sample = Mf.CreateSample(pcm, AudioEnd, duration);
         try
         {
@@ -254,6 +226,6 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
             Com.Release(sample);
         }
 
-        _audioSamples += samples;
+        _track.Add(pcm);
     }
 }

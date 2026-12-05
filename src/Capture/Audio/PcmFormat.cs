@@ -7,16 +7,29 @@ namespace Capture.Audio;
 /// </summary>
 internal static class PcmFormat
 {
+    /// <summary>Samples a second.</summary>
     public const int SampleRate = 48000;
+
+    /// <summary>One channel: every device is mixed down to mono.</summary>
     public const int Channels = 1;
 
+    /// <summary>Bytes in one sample (16-bit, one channel).</summary>
+    public const int BytesPerSample = 2;
+
+    /// <summary>The mix is made, recorded and sent in frames of 20 ms: this many a second.</summary>
+    public const int FramesPerSecond = 50;
+
     /// <summary>Samples in one 20 ms frame.</summary>
-    public const int SamplesPerFrame = SampleRate / 50;
+    public const int SamplesPerFrame = SampleRate / FramesPerSecond;
 
     /// <summary>Length of one frame in 100 ns units.</summary>
-    public const long FrameDuration = MediaClock.TicksPerSecond / 50;
+    public const long FrameDuration = MediaClock.TicksPerSecond / FramesPerSecond;
 
+    /// <summary>A time (100 ns ticks) as a number of samples, rounded down.</summary>
     public static long TimeToSample(long time) => time * SampleRate / MediaClock.TicksPerSecond;
+
+    /// <summary>A number of samples as a time (100 ns ticks), rounded down.</summary>
+    public static long SampleToTime(long samples) => samples * MediaClock.TicksPerSecond / SampleRate;
 
     /// <summary>A device's own format, for display: "48000 Hz, 2 ch, 32-bit float".</summary>
     /// <param name="sampleType">"float", "PCM", or what else the device delivers.</param>
@@ -31,10 +44,11 @@ internal static class PcmFormat
 /// </summary>
 internal static class StreamFormat
 {
+    /// <summary>Samples a second.</summary>
     public const int SampleRate = 8000;
 
     /// <summary>Samples in one 20 ms frame.</summary>
-    public const int SamplesPerFrame = SampleRate / 50;
+    public const int SamplesPerFrame = SampleRate / PcmFormat.FramesPerSecond;
 
     /// <summary>How many samples of the mix make one of the stream.</summary>
     public const int Factor = PcmFormat.SampleRate / SampleRate;
@@ -43,10 +57,12 @@ internal static class StreamFormat
 /// <summary>20 ms of audio in <see cref="PcmFormat"/>.</summary>
 internal sealed class AudioFrame
 {
+    /// <summary>The frame's <see cref="PcmFormat.SamplesPerFrame"/> samples.</summary>
     public required short[] Samples { get; init; }
 
     /// <summary>Capture time of the first sample on the session clock (100 ns units).</summary>
     public required long Timestamp { get; init; }
 
+    /// <summary>The frame's length: always <see cref="PcmFormat.FrameDuration"/>.</summary>
     public long Duration => PcmFormat.FrameDuration;
 }

@@ -53,10 +53,8 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
     private readonly List<byte[]> _audio = [];     // encoded, not yet in a fragment
     private readonly Header _header;
     private volatile Exception? _writeError;
-    private long _audioOrigin = -1;                // where the audio starts, in samples
-    private long _audioSamples;                    // PCM samples given to the encoder
+    private readonly PcmTrack _track = new();      // the PCM given to the encoder, on the file's timeline
     private long _audioFramesWritten;              // AAC frames in fragments already
-    private long _audioFramesEncoded;
     private uint _sequence;
 
     private FragmentedMp4Writer(string path, FileStream file, Header header, bool withAudio)
@@ -76,7 +74,7 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
     public long Duration { get; private set; }
 
     /// <inheritdoc/>
-    public long AudioEnd => (_audioOrigin < 0 ? 0 : _audioOrigin + _audioSamples) * MediaClock.TicksPerSecond / PcmFormat.SampleRate;
+    public long AudioEnd => _track.End;
 
     /// <summary>Creates the file and writes its header; see <see cref="RecordingFileFactory"/>.</summary>
     /// <param name="sequenceHeader">The stream's SPS and PPS, in Annex B form (<see cref="AnnexB.BuildSequenceHeader"/>).</param>
@@ -121,43 +119,18 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
             return;
         }
 
-        if (_audioOrigin < 0)
-        {
-            _audioOrigin = time * PcmFormat.SampleRate / MediaClock.TicksPerSecond;
-        }
-
+        _track.StartAt(time);
         Encode(pcm);
     }
 
     /// <inheritdoc/>
-    public bool PadAudioTo(long time)
+    public void PadAudioTo(long time)
     {
-        if (_aac is null)
+        ThrowIfWriteFailed();
+        if (_aac is not null)
         {
-            return false;
+            _track.PadTo(time, Encode);
         }
-
-        if (_audioOrigin < 0)
-        {
-            _audioOrigin = 0;
-        }
-
-        long gap = time - AudioEnd;
-        if (gap < 0)
-        {
-            return false;
-        }
-
-        long samples = gap * PcmFormat.SampleRate / MediaClock.TicksPerSecond;
-        byte[] silence = new byte[Math.Min(samples, PcmFormat.SampleRate) * 2];
-        while (samples > 0)
-        {
-            int count = (int)Math.Min(samples, silence.Length / 2);
-            Encode(silence.AsSpan(0, count * 2));
-            samples -= count;
-        }
-
-        return true;
     }
 
     /// <summary>
@@ -170,7 +143,7 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
         string? error = null;
         try
         {
-            _aac?.Drain(frame => AddAudioFrame(frame));
+            _aac?.Drain(_audio.Add);
             WriteFragment(long.MaxValue);
         }
         catch (Exception ex)
@@ -235,18 +208,12 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
 
     private void Encode(ReadOnlySpan<byte> pcm)
     {
-        _audioSamples += pcm.Length / 2;
-        _aac!.Encode(pcm, frame => AddAudioFrame(frame));
-    }
-
-    private void AddAudioFrame(byte[] frame)
-    {
-        _audio.Add(frame);
-        _audioFramesEncoded++;
+        _track.Add(pcm);
+        _aac!.Encode(pcm, _audio.Add);
     }
 
     /// <summary>The time an AAC frame starts at, in the audio track's units (samples).</summary>
-    private long AudioFrameStart(long frame) => Math.Max(0, _audioOrigin) + frame * AacEncoder.SamplesPerFrame;
+    private long AudioFrameStart(long frame) => _track.Origin + frame * AacEncoder.SamplesPerFrame;
 
     /// <summary>
     /// Writes a fragment of the video gathered so far, and the audio that starts before

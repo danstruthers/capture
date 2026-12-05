@@ -235,6 +235,15 @@ internal static unsafe class Mf
         SetUInt32(type, MF_MT_VIDEO_NOMINAL_RANGE, (uint)MFNominalRange.MFNominalRange_16_235);
     }
 
+    /// <summary>Takes away what <see cref="SetYuvColorInfo"/> set.</summary>
+    public static void ClearYuvColorInfo(IMFMediaType* type)
+    {
+        DeleteItem(type, MF_MT_YUV_MATRIX);
+        DeleteItem(type, MF_MT_VIDEO_PRIMARIES);
+        DeleteItem(type, MF_MT_TRANSFER_FUNCTION);
+        DeleteItem(type, MF_MT_VIDEO_NOMINAL_RANGE);
+    }
+
     /// <summary>Uncompressed 16-bit integer PCM.</summary>
     public static IMFMediaType* CreatePcmType(int sampleRate, int channels)
     {

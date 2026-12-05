@@ -7,14 +7,20 @@ using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Video;
 
+/// <summary>Which H.264 encoder a stream uses (--encoder).</summary>
 internal enum EncoderPreference
 {
     /// <summary>Hardware when a working hardware encoder exists, otherwise software.</summary>
     Auto,
+
+    /// <summary>Only a hardware encoder: without a working one, the stream fails rather than use the software encoder.</summary>
     Hardware,
+
+    /// <summary>The Microsoft software encoder.</summary>
     Software,
 }
 
+/// <summary>An H.264 profile; each value is its profile_idc, as MF_MT_MPEG2_PROFILE and the SPS carry it.</summary>
 internal enum H264Profile
 {
     Baseline = 66,
@@ -22,11 +28,36 @@ internal enum H264Profile
     High = 100,
 }
 
+/// <summary>How an H.264 encoder is set up; a change of any of it takes a new encoder.</summary>
+/// <param name="BitrateBps">The average bit rate, in bits per second.</param>
+/// <param name="GopFrames">Frames from one key frame to the next.</param>
 internal sealed record H264EncoderConfig(int Width, int Height, int Fps, int BitrateBps, int GopFrames, H264Profile Profile)
 {
+    /// <summary>
+    /// Whether the video is BT.709 (HD) rather than BT.601 (SD), by its height, as decoders assume
+    /// when the stream does not say. <see cref="VideoConverter.ToNv12"/> converts to match.
+    /// </summary>
     public bool Bt709 => Height >= 720;
 
+    /// <summary>One frame's length, in ticks (100 ns).</summary>
     public long FrameDuration => MediaClock.TicksPerSecond / Fps;
+
+    /// <summary>The H.264 media type of this video: size, frame rate, bit rate and profile, without its colour description.</summary>
+    public unsafe IMFMediaType* CreateMediaType()
+    {
+        IMFMediaType* type = Mf.CreateVideoType(MFVideoFormat.MFVideoFormat_H264, Width, Height, Fps);
+        try
+        {
+            Mf.Check(Mf.SetUInt32(type, MF_MT_AVG_BITRATE, (uint)BitrateBps), "Set MF_MT_AVG_BITRATE");
+            Mf.Check(Mf.SetUInt32(type, MF_MT_MPEG2_PROFILE, (uint)Profile), "Set MF_MT_MPEG2_PROFILE");
+            return type;
+        }
+        catch
+        {
+            Com.Release(type);
+            throw;
+        }
+    }
 }
 
 /// <summary>One encoded H.264 access unit in Annex B format.</summary>
@@ -379,11 +410,9 @@ internal sealed unsafe class H264Encoder : IDisposable
         string size = $"{_config.Width}x{_config.Height}@{_config.Fps}";
 
         // An encoder's output type has to be set first; its input types depend on it.
-        IMFMediaType* outputType = Mf.CreateVideoType(MFVideoFormat.MFVideoFormat_H264, _config.Width, _config.Height, _config.Fps);
+        IMFMediaType* outputType = _config.CreateMediaType();
         try
         {
-            Mf.Check(Mf.SetUInt32(outputType, MF_MT_AVG_BITRATE, (uint)_config.BitrateBps), "Set MF_MT_AVG_BITRATE");
-            Mf.Check(Mf.SetUInt32(outputType, MF_MT_MPEG2_PROFILE, (uint)_config.Profile), "Set MF_MT_MPEG2_PROFILE");
             SetType(outputType, isOutput: true, $"Encoder SetOutputType(H264 {size} {_config.Profile})");
         }
         finally
@@ -409,10 +438,7 @@ internal sealed unsafe class H264Encoder : IDisposable
         if (hr.FAILED)
         {
             // The colour description is optional; some encoders refuse types that carry it.
-            Mf.DeleteItem(type, MF_MT_YUV_MATRIX);
-            Mf.DeleteItem(type, MF_MT_VIDEO_PRIMARIES);
-            Mf.DeleteItem(type, MF_MT_TRANSFER_FUNCTION);
-            Mf.DeleteItem(type, MF_MT_VIDEO_NOMINAL_RANGE);
+            Mf.ClearYuvColorInfo(type);
             hr = ApplyType(type, isOutput);
         }
 
