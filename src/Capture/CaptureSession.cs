@@ -588,8 +588,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         IFrameSource source = pipeline.Source;
         H264EncoderConfig config = pipeline.Config;
         string where = source is IScreenSource screen ? $" at ({screen.Area.Left},{screen.Area.Top})" : string.Empty;
-        Log.Info($"  {pipeline.Name}: {source.Width}x{source.Height}{where} -> {config.Width}x{config.Height} @ {config.Fps} fps, " +
-                 $"H.264 {config.Profile} {config.BitrateBps / 1000} kbit/s; {pipeline.CaptureMethod}; " +
+        Log.Info($"  {source.Name}: {source.Width}x{source.Height}{where} -> {config.Width}x{config.Height} @ {config.Fps} fps, " +
+                 $"H.264 {config.Profile} {config.BitrateBps / 1000} kbit/s; {source.Method}; " +
                  $"{pipeline.EncoderName} ({(pipeline.EncoderIsHardware ? "hardware" : "software")})");
     }
 

@@ -80,14 +80,11 @@ internal readonly record struct VideoStats(
 /// <item>The capture thread reads the frame source and queues frames. It alone opens and closes
 /// the source (<see cref="IFrameSource.SetActive"/>), from the demand and whether it is paused.</item>
 /// <item>The H.264 thread converts and encodes. It alone replaces the encoder (on a frame rate
-/// change or a hardware failure), so it alone writes <c>_encoder</c>, <c>_config</c> and
-/// <c>_encoderPreference</c>; other threads only read the current values.</item>
+/// or bit rate change, or a hardware failure), following the rules of <see cref="H264EncoderSlot"/>.</item>
 /// <item>The JPEG thread encodes pictures.</item>
 /// <item>Callers (the capture session) set the demand, the frame rate and the bit rate from any
-/// thread. The capture thread follows a new frame rate at once; the H.264 thread notices that the
-/// settings differ from its encoder's and replaces the encoder before the next frame. When only a
-/// hardware encoder is allowed and it refuses them, the H.264 thread takes the request back, unless
-/// another came in meanwhile.</item>
+/// thread. The capture thread follows a new frame rate at once; the H.264 thread replaces the
+/// encoder before the next frame.</item>
 /// </list>
 /// <see cref="FrameEncoded"/> is raised on whichever thread the encoder delivers on: the H.264
 /// thread, a hardware encoder's event thread, or the thread disposing an encoder that is drained.
@@ -108,10 +105,11 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
     private readonly VideoSettings _settings;
     private readonly MediaClock _clock;
-    private readonly Func<H264EncoderConfig, EncoderPreference, H264Encoder> _createEncoder;
     private readonly IFrameSource _capturer;
     private readonly StreamPrivacy _privacy; // the capture thread's: what the stream may show, the picture or the PAUSED card
     private readonly VideoConverter _converter;
+    private readonly H264EncoderSlot _h264;
+    private readonly Counters _counts = new();
     private readonly BlockingCollection<(ComPtr<IMFSample> Sample, long Timestamp)> _h264Queue = new(boundedCapacity: 2);
     private readonly ManualResetEventSlim _demand = new(false);
     private readonly AutoResetEvent _jpegSignal = new(false);
@@ -124,48 +122,15 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private readonly int _width;
     private readonly int _height;
 
-    private volatile H264Encoder _encoder;
-    private volatile H264EncoderConfig _config;
-
-    // The bit rate asked for (_bitrateBps) that _config was made from: AutomaticBitrate, or a rate.
-    // The H.264 thread's.
-    private int _configBitrate;
-
-    // Which kind of encoder to create when the frame rate changes. Starts as configured; becomes
-    // Software once this stream has had to use the software encoder (no usable hardware encoder, or
-    // one that failed while running), so that a change does not search for hardware encoders again.
-    private EncoderPreference _encoderPreference;
     private PendingFrame? _jpegPending;
     private volatile string? _captureProblem;
-    private volatile int _frameRate;
-    private volatile int _bitrateBps;  // AutomaticBitrate: worked out from the size and frame rate
     private volatile int _jpegQuality;
-
-    private const int AutomaticBitrate = -1;
     private volatile bool _wantH264;
     private volatile bool _wantJpeg;
     private bool _sourceActive; // the capture thread's: what the source was last told by SetActive
     private volatile bool _stopping;
     private volatile bool _disposed;
     private bool _started;
-
-    private long _framesCaptured;
-    private long _framesEncoded;
-    private long _framesDropped;
-    private long _keyFrames;
-    private long _bytesEncoded;
-    private long _jpegFrames;
-    private long _jpegBytes;
-    private long _captureTicks;
-    private long _convertTicks;
-    private long _encodeTicks;
-    private long _jpegTicks;
-    private long _copyTicks;          // copying captured pictures for the encoders, apart from capturing them
-    private long _deliverTicks;       // handing encoded frames to the recorder and the viewers
-    private long _inlineDeliverTicks; // the part of that on the H.264 thread, which encodeTicks includes
-    private long _latencyTicks;       // from capture to encoded frame, summed over the frames (session clock)
-    private long _jpegReplaced;       // JPEG pictures replaced by a newer one before the encoder took them
-    private long _framesUnchanged;    // captures the source said were the same picture as the one before
 
     // The last picture converted for H.264, kept so that an unchanged picture can be encoded again
     // without being copied and converted again. Only the H.264 thread uses it.
@@ -194,39 +159,26 @@ internal sealed unsafe class VideoPipeline : IDisposable
     {
         _settings = settings;
         _clock = clock;
-        _createEncoder = createEncoder ?? H264Encoders.Create;
         _capturer = source;
-        _frameRate = fps;
-        _bitrateBps = settings.BitrateBps ?? AutomaticBitrate;
         _jpegQuality = settings.JpegQuality;
 
         try
         {
             (_width, _height) = ChooseOutputSize(source.Width, source.Height, source.Name, settings);
-            _configBitrate = _bitrateBps;
-            _config = CreateConfig(fps, _configBitrate);
             _privacy = new StreamPrivacy(source, pauses, privacy);
-            _converter = VideoConverter.ToNv12(_capturer.Width, _capturer.Height, _width, _height, _config.Bt709);
-            try
-            {
-                _encoder = _createEncoder(_config, settings.Encoder);
-                _encoder.FrameEncoded += OnFrameEncoded;
-                _encoderPreference = _encoder.IsHardware ? settings.Encoder : EncoderPreference.Software;
-            }
-            catch
-            {
-                _converter.Dispose();
-                throw;
-            }
+            var request = new EncodingRequest(fps, settings.BitrateBps);
+            _converter = VideoConverter.ToNv12(_capturer.Width, _capturer.Height, _width, _height, ConfigFor(request).Bt709);
+            _h264 = new H264EncoderSlot(request, ConfigFor, settings.Encoder, source.Name, OnFrameEncoded, createEncoder);
         }
         catch
         {
+            _converter?.Dispose();
             _privacy?.Dispose();
             _capturer.Dispose();
             throw;
         }
 
-        Stream = new EncodedStream(source.Id, source.Number, () => _config, RequestKeyFrame);
+        Stream = new EncodedStream(source.Id, source.Number, () => _h264.Config, RequestKeyFrame);
         _captureThread = NewThread(CaptureLoop, $"{source.Id}-capture");
         _h264Thread = NewThread(H264Loop, $"{source.Id}-h264");
         _jpegThread = NewThread(JpegLoop, $"{source.Id}-jpeg");
@@ -247,25 +199,21 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// <summary>The stream as the recorder and the viewers see it: the same object for as long as this pipeline lasts.</summary>
     public EncodedStream Stream { get; }
 
-    public string Name => _capturer.Name;
-
-    /// <summary>What the pictures come from.</summary>
+    /// <summary>What the pictures come from: its name, kind and size, and how it is captured.</summary>
     public IFrameSource Source => _capturer;
 
     /// <summary>Whether anything is using this stream, so that it is being captured.</summary>
     public bool IsCapturing => _wantH264 || _wantJpeg;
 
     /// <summary>The configuration of the H.264 stream being produced.</summary>
-    public H264EncoderConfig Config => _config;
+    public H264EncoderConfig Config => _h264.Config;
 
     /// <summary>The capture frame rate, including a change that has been asked for but not yet reached the encoder.</summary>
-    public int FrameRate => _frameRate;
+    public int FrameRate => _h264.Requested.Fps;
 
-    public string CaptureMethod => _capturer.Method;
+    public string EncoderName => _h264.EncoderName;
 
-    public string EncoderName => _encoder.Name;
-
-    public bool EncoderIsHardware => _encoder.IsHardware;
+    public bool EncoderIsHardware => _h264.IsHardware;
 
     /// <summary>
     /// Why the stream's pictures are not what they should be: the last capture failed (the lock
@@ -293,7 +241,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
         if (h264 && !_wantH264)
         {
             // Whoever just started consuming needs a picture it can decode from.
-            _encoder.RequestKeyFrame();
+            _h264.RequestKeyFrame();
         }
 
         _wantH264 = h264;
@@ -321,40 +269,20 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// Changes the frame rate while running. Capture follows immediately; the H.264 encoder is
     /// replaced by one configured for the new rate before the next frame it encodes.
     /// </summary>
-    public void SetFrameRate(int fps) => _frameRate = fps;
+    public void SetFrameRate(int fps) => _h264.SetFrameRate(fps);
 
     /// <summary>
     /// Changes the H.264 bit rate while running (null: worked out from the size and frame rate). As
     /// with the frame rate, the encoder is replaced before the next frame it encodes.
     /// </summary>
-    public void SetBitrate(int? bitrateBps) => _bitrateBps = bitrateBps ?? AutomaticBitrate;
+    public void SetBitrate(int? bitrateBps) => _h264.SetBitrate(bitrateBps);
 
     /// <summary>Changes the JPEG pictures' quality, 1-100, from the next picture on.</summary>
     public void SetJpegQuality(int quality) => _jpegQuality = quality;
 
-    public void RequestKeyFrame() => _encoder.RequestKeyFrame();
+    public void RequestKeyFrame() => _h264.RequestKeyFrame();
 
-    public VideoStats GetStats()
-    {
-        double toMs = 1000.0 / Stopwatch.Frequency;
-        return new VideoStats(
-            Interlocked.Read(ref _framesCaptured),
-            Interlocked.Read(ref _framesEncoded),
-            Interlocked.Read(ref _framesDropped) + (_disposed ? 0 : _encoder.DroppedInputs), // a retired encoder's count is already in
-            Interlocked.Read(ref _keyFrames),
-            Interlocked.Read(ref _bytesEncoded),
-            Interlocked.Read(ref _jpegFrames),
-            Interlocked.Read(ref _jpegBytes),
-            Interlocked.Read(ref _captureTicks) * toMs,
-            Interlocked.Read(ref _convertTicks) * toMs,
-            (Interlocked.Read(ref _encodeTicks) - Interlocked.Read(ref _inlineDeliverTicks)) * toMs,
-            Interlocked.Read(ref _jpegTicks) * toMs,
-            Interlocked.Read(ref _copyTicks) * toMs,
-            Interlocked.Read(ref _deliverTicks) * toMs,
-            MediaClock.ToMilliseconds(Interlocked.Read(ref _latencyTicks)),
-            Interlocked.Read(ref _jpegReplaced),
-            Interlocked.Read(ref _framesUnchanged));
-    }
+    public VideoStats GetStats() => _counts.Snapshot(_h264.DroppedInputs);
 
     public void Dispose()
     {
@@ -371,7 +299,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
         if (_started)
         {
             // What a stuck thread may still be using is left alone (see Threads.Stop).
-            string leaving = $"leaving {Name}'s capture and encoders behind";
+            string leaving = $"leaving {_capturer.Name}'s capture and encoders behind";
             bool stopped = Threads.Stop(_captureThread, StopTimeout, leaving);
             _h264Queue.CompleteAdding();
             stopped &= Threads.Stop(_h264Thread, StopTimeout, leaving);
@@ -389,7 +317,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
         Interlocked.Exchange(ref _jpegPending, null)?.Release();
 
-        RetireEncoder(drain: true);
+        _h264.Dispose();
         Com.Release(_lastConverted);
         _lastConverted = null;
         _converter.Dispose();
@@ -429,12 +357,13 @@ internal sealed unsafe class VideoPipeline : IDisposable
     internal static (int Width, int Height) MaxOutputSize(VideoSettings settings) =>
         (Math.Min(settings.MaxWidth ?? int.MaxValue, VideoSize.MaxEncodeWidth), Math.Min(settings.MaxHeight ?? int.MaxValue, VideoSize.MaxEncodeHeight));
 
-    /// <summary>The encoder settings for <paramref name="fps"/> and a requested bit rate (<see cref="AutomaticBitrate"/>, or bits per second).</summary>
-    private H264EncoderConfig CreateConfig(int fps, int chosen)
+    /// <summary>The encoder settings for a frame rate and bit rate asked for.</summary>
+    private H264EncoderConfig ConfigFor(EncodingRequest request)
     {
         // Without an explicit bit rate: about 0.07 bits per pixel per frame, which keeps text sharp at
         // screen-content motion levels and scales the bit rate down with the frame rate.
-        int bitrate = chosen != AutomaticBitrate ? chosen : (int)Math.Clamp((double)_width * _height * fps * 0.07, 500_000, 20_000_000);
+        int fps = request.Fps;
+        int bitrate = request.BitrateBps ?? (int)Math.Clamp((double)_width * _height * fps * 0.07, 500_000, 20_000_000);
         int gopFrames = Math.Max(1, (int)Math.Round(_settings.GopSeconds * fps));
         return new H264EncoderConfig(_width, _height, fps, bitrate, gopFrames, _settings.Profile);
     }
@@ -483,7 +412,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
                 long now = _clock.Now;
                 long wait = next - now;
-                long currentInterval = MediaClock.TicksPerSecond / _frameRate;
+                long currentInterval = MediaClock.TicksPerSecond / FrameRate;
                 if (wait > currentInterval)
                 {
                     // The frame rate just went up: the next frame is due sooner than the old schedule says.
@@ -530,28 +459,28 @@ internal sealed unsafe class VideoPipeline : IDisposable
                         unavailable = !captured;
                         if (unavailable)
                         {
-                            Log.Warn($"{Name} cannot be captured right now ({problem}); {(hasPicture ? "repeating the last frame" : "waiting")} until it can.");
+                            Log.Warn($"{_capturer.Name} cannot be captured right now ({problem}); {(hasPicture ? "repeating the last frame" : "waiting")} until it can.");
                         }
                         else
                         {
-                            Log.Info($"{Name} is being captured again.");
+                            Log.Info($"{_capturer.Name} is being captured again.");
                         }
                     }
                 }
 
                 long capturedAt = Stopwatch.GetTimestamp();
-                long interval = MediaClock.TicksPerSecond / _frameRate;
+                long interval = MediaClock.TicksPerSecond / FrameRate;
                 if (!hasPicture)
                 {
                     // A camera that is still starting: nothing to send yet, not even black.
-                    Interlocked.Add(ref _captureTicks, capturedAt - started);
+                    Interlocked.Add(ref _counts.CaptureTicks, capturedAt - started);
                     next = now + interval;
                     continue;
                 }
 
                 if (!changed)
                 {
-                    Interlocked.Increment(ref _framesUnchanged);
+                    Interlocked.Increment(ref _counts.FramesUnchanged);
                 }
 
                 if (!wantH264)
@@ -563,7 +492,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
                     // No sample: the H.264 thread encodes the last picture again, at this time.
                     if (!_h264Queue.TryAdd((default, now)))
                     {
-                        Interlocked.Increment(ref _framesDropped);
+                        Interlocked.Increment(ref _counts.FramesDropped);
                     }
                 }
                 else
@@ -574,7 +503,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
                     {
                         // Dropped: the next picture has to be sent in full, even if it is the same.
                         sample.Dispose();
-                        Interlocked.Increment(ref _framesDropped);
+                        Interlocked.Increment(ref _counts.FramesDropped);
                     }
                 }
 
@@ -592,15 +521,15 @@ internal sealed unsafe class VideoPipeline : IDisposable
                     if (Interlocked.Exchange(ref _jpegPending, pending) is { } replaced)
                     {
                         replaced.Release();
-                        Interlocked.Increment(ref _jpegReplaced);
+                        Interlocked.Increment(ref _counts.JpegReplaced);
                     }
 
                     _jpegSignal.Set();
                 }
 
-                Interlocked.Add(ref _captureTicks, capturedAt - started);
-                Interlocked.Add(ref _copyTicks, Stopwatch.GetTimestamp() - capturedAt);
-                Interlocked.Increment(ref _framesCaptured);
+                Interlocked.Add(ref _counts.CaptureTicks, capturedAt - started);
+                Interlocked.Add(ref _counts.CopyTicks, Stopwatch.GetTimestamp() - capturedAt);
+                Interlocked.Increment(ref _counts.FramesCaptured);
 
                 next += interval;
                 if (now - next > interval)
@@ -658,7 +587,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 long started;
                 try
                 {
-                    FollowSettings(); // not timed: setting up an encoder is not converting
+                    _h264.Follow(); // not timed: setting up an encoder is not converting
                     started = Stopwatch.GetTimestamp();
                     if (sample.Get() is null)
                     {
@@ -668,11 +597,11 @@ internal sealed unsafe class VideoPipeline : IDisposable
                             continue;
                         }
 
-                        converted = Repeat(_lastConverted, timestamp, _config.FrameDuration);
+                        converted = Repeat(_lastConverted, timestamp, _h264.Config.FrameDuration);
                     }
                     else
                     {
-                        converted = _converter.Convert(sample.Get(), timestamp, _config.FrameDuration);
+                        converted = _converter.Convert(sample.Get(), timestamp, _h264.Config.FrameDuration);
                         Com.Release(_lastConverted);
                         ((IUnknown*)converted)->AddRef(); // one reference kept here, one handed to the encoder
                         _lastConverted = converted;
@@ -684,110 +613,15 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 }
 
                 long convertedAt = Stopwatch.GetTimestamp();
-                EncodeWithFallback(converted);
+                _h264.Encode(converted);
 
-                Interlocked.Add(ref _convertTicks, convertedAt - started);
-                Interlocked.Add(ref _encodeTicks, Stopwatch.GetTimestamp() - convertedAt);
+                Interlocked.Add(ref _counts.ConvertTicks, convertedAt - started);
+                Interlocked.Add(ref _counts.EncodeTicks, Stopwatch.GetTimestamp() - convertedAt);
             }
         }
         catch (Exception ex)
         {
             Fail(ex);
-        }
-    }
-
-    /// <summary>
-    /// Switches to an encoder for a newly requested frame rate or bit rate. An encoder's frame rate,
-    /// rate control and GOP length are fixed when it is set up, so a change means a new encoder;
-    /// its first frame is a key frame, and consumers carry on from there.
-    /// </summary>
-    private void FollowSettings()
-    {
-        int fps = _frameRate;
-        int chosen = _bitrateBps;
-        H264EncoderConfig pending = CreateConfig(fps, chosen);
-        if (pending == _config)
-        {
-            _configBitrate = chosen; // the same rate, now asked for as a number, or as automatic
-            return;
-        }
-
-        RetireEncoder(drain: true);
-        H264Encoder replacement;
-        try
-        {
-            replacement = _createEncoder(pending, _encoderPreference);
-        }
-        catch (Exception ex) when (_settings.Encoder == EncoderPreference.Auto && _encoderPreference != EncoderPreference.Software)
-        {
-            Log.Warn($"{Name}: no hardware encoder for {fps} fps at {pending.BitrateBps / 1000} kbit/s ({ex.Message}); switching to the software encoder.");
-            replacement = H264Encoders.CreateSoftware(pending);
-        }
-        catch (Exception ex) when (_settings.Encoder == EncoderPreference.Hardware)
-        {
-            // Only a hardware encoder is allowed: carry on as it was working, and take back the
-            // request, so that it is not tried again at every frame and the state says what runs.
-            // Only if nobody has asked for something else meanwhile: that is tried next.
-            Log.Warn($"{Name}: the hardware encoder cannot run at {fps} fps and {pending.BitrateBps / 1000} kbit/s ({ex.Message}); staying at {_config.Fps} fps and {_config.BitrateBps / 1000} kbit/s.");
-            Interlocked.CompareExchange(ref _frameRate, _config.Fps, fps);
-            Interlocked.CompareExchange(ref _bitrateBps, _configBitrate, chosen);
-            pending = _config;
-            chosen = _configBitrate;
-            replacement = _createEncoder(pending, _encoderPreference);
-        }
-
-        if (!replacement.IsHardware)
-        {
-            _encoderPreference = EncoderPreference.Software;
-        }
-
-        _config = pending;
-        _configBitrate = chosen;
-        UseEncoder(replacement);
-        Log.Debug($"{Name}: {pending.Fps} fps, {pending.BitrateBps / 1000} kbit/s, {replacement.Name}.");
-    }
-
-    /// <summary>
-    /// Shuts the current encoder down. With <paramref name="drain"/>, the frames it is still holding
-    /// come out first and reach the recorder and the viewers like any other: that is why it is
-    /// disposed while still subscribed, and unsubscribed only afterwards. (Unsubscribing first would
-    /// silently cut the end off every recording at each frame rate change and at shutdown.)
-    /// </summary>
-    private void RetireEncoder(bool drain)
-    {
-        H264Encoder old = _encoder;
-        old.Close(drain);
-        old.FrameEncoded -= OnFrameEncoded;
-
-        // Its count of dropped frames would otherwise disappear with it.
-        Interlocked.Add(ref _framesDropped, old.DroppedInputs);
-    }
-
-    /// <summary>Makes <paramref name="encoder"/> the current encoder; called after <see cref="RetireEncoder"/>.</summary>
-    private void UseEncoder(H264Encoder encoder)
-    {
-        encoder.FrameEncoded += OnFrameEncoded;
-        _encoder = encoder;
-    }
-
-    /// <summary>
-    /// Encodes a frame. If a hardware encoder fails while streaming (driver reset, device lost),
-    /// the software encoder takes over; the stream continues from its first key frame.
-    /// </summary>
-    private void EncodeWithFallback(IMFSample* sample)
-    {
-        try
-        {
-            _encoder.Encode(sample);
-        }
-        catch (Exception ex) when (_encoder.IsHardware && _settings.Encoder == EncoderPreference.Auto)
-        {
-            Log.Warn($"{Name}: hardware encoder '{_encoder.Name}' failed ({ex.Message}); switching to the software encoder.");
-
-            // A failed encoder has nothing worth draining.
-            RetireEncoder(drain: false);
-            _encoderPreference = EncoderPreference.Software;
-            UseEncoder(H264Encoders.CreateSoftware(_config));
         }
     }
 
@@ -827,13 +661,13 @@ internal sealed unsafe class VideoPipeline : IDisposable
                     encoderQuality = quality;
                     frame = encoder.Encode(pending.Sample, pending.Timestamp);
 
-                    Interlocked.Add(ref _jpegTicks, Stopwatch.GetTimestamp() - started);
-                    Interlocked.Increment(ref _jpegFrames);
-                    Interlocked.Add(ref _jpegBytes, frame.Data.Length);
+                    Interlocked.Add(ref _counts.JpegTicks, Stopwatch.GetTimestamp() - started);
+                    Interlocked.Increment(ref _counts.JpegFrames);
+                    Interlocked.Add(ref _counts.JpegBytes, frame.Data.Length);
 
                     if (failures > 0)
                     {
-                        Log.Info($"{Name}: JPEG pictures are being made again (after {failures} failed).");
+                        Log.Info($"{_capturer.Name}: JPEG pictures are being made again (after {failures} failed).");
                         failures = 0;
                     }
                 }
@@ -841,7 +675,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 {
                     if (failures++ == 0)
                     {
-                        Log.Warn($"{Name}: a JPEG picture failed ({ex.Message}); skipping it and starting the JPEG encoder afresh.", ex);
+                        Log.Warn($"{_capturer.Name}: a JPEG picture failed ({ex.Message}); skipping it and starting the JPEG encoder afresh.", ex);
                     }
 
                     encoder?.Dispose();
@@ -872,14 +706,14 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
     private void OnFrameEncoded(EncodedVideoFrame frame)
     {
-        Interlocked.Increment(ref _framesEncoded);
-        Interlocked.Add(ref _bytesEncoded, frame.Data.Length);
+        Interlocked.Increment(ref _counts.FramesEncoded);
+        Interlocked.Add(ref _counts.BytesEncoded, frame.Data.Length);
         if (frame.IsKeyFrame)
         {
-            Interlocked.Increment(ref _keyFrames);
+            Interlocked.Increment(ref _counts.KeyFrames);
         }
 
-        Interlocked.Add(ref _latencyTicks, _clock.Now - frame.Timestamp);
+        Interlocked.Add(ref _counts.LatencyTicks, _clock.Now - frame.Timestamp);
 
         // Handing the frame on (the recorder, the viewers) is timed apart from encoding. A software
         // encoder delivers on the H.264 thread, inside the encode call: that part is taken out of
@@ -887,10 +721,10 @@ internal sealed unsafe class VideoPipeline : IDisposable
         long started = Stopwatch.GetTimestamp();
         FrameEncoded?.Invoke(frame);
         long spent = Stopwatch.GetTimestamp() - started;
-        Interlocked.Add(ref _deliverTicks, spent);
+        Interlocked.Add(ref _counts.DeliverTicks, spent);
         if (Thread.CurrentThread == _h264Thread)
         {
-            Interlocked.Add(ref _inlineDeliverTicks, spent);
+            Interlocked.Add(ref _counts.InlineDeliverTicks, spent);
         }
     }
 
@@ -905,6 +739,55 @@ internal sealed unsafe class VideoPipeline : IDisposable
         _demand.Set();
         _jpegSignal.Set();
         Faulted?.Invoke(exception);
+    }
+
+    /// <summary>
+    /// The running totals behind <see cref="GetStats"/>. Each is added to, with <see cref="Interlocked"/>,
+    /// by the thread that counts it, and read the same way. Times are <see cref="Stopwatch"/> ticks,
+    /// except the latency, which is in session clock ticks.
+    /// </summary>
+    private sealed class Counters
+    {
+        public long FramesCaptured;
+        public long FramesEncoded;
+        public long FramesDropped;      // by the capture thread; an encoder's own count is added in the snapshot
+        public long KeyFrames;
+        public long BytesEncoded;
+        public long JpegFrames;
+        public long JpegBytes;
+        public long CaptureTicks;
+        public long ConvertTicks;
+        public long EncodeTicks;
+        public long JpegTicks;
+        public long CopyTicks;          // copying captured pictures for the encoders, apart from capturing them
+        public long DeliverTicks;       // handing encoded frames to the recorder and the viewers
+        public long InlineDeliverTicks; // the part of that on the H.264 thread, which EncodeTicks includes
+        public long LatencyTicks;       // from capture to encoded frame, summed over the frames
+        public long JpegReplaced;       // JPEG pictures replaced by a newer one before the encoder took them
+        public long FramesUnchanged;    // captures the source said were the same picture as the one before
+
+        /// <param name="encoderDrops">Frames the H.264 encoders were not ready for (<see cref="H264EncoderSlot.DroppedInputs"/>).</param>
+        public VideoStats Snapshot(long encoderDrops)
+        {
+            double toMs = 1000.0 / Stopwatch.Frequency;
+            return new VideoStats(
+                Interlocked.Read(ref FramesCaptured),
+                Interlocked.Read(ref FramesEncoded),
+                Interlocked.Read(ref FramesDropped) + encoderDrops,
+                Interlocked.Read(ref KeyFrames),
+                Interlocked.Read(ref BytesEncoded),
+                Interlocked.Read(ref JpegFrames),
+                Interlocked.Read(ref JpegBytes),
+                Interlocked.Read(ref CaptureTicks) * toMs,
+                Interlocked.Read(ref ConvertTicks) * toMs,
+                (Interlocked.Read(ref EncodeTicks) - Interlocked.Read(ref InlineDeliverTicks)) * toMs,
+                Interlocked.Read(ref JpegTicks) * toMs,
+                Interlocked.Read(ref CopyTicks) * toMs,
+                Interlocked.Read(ref DeliverTicks) * toMs,
+                MediaClock.ToMilliseconds(Interlocked.Read(ref LatencyTicks)),
+                Interlocked.Read(ref JpegReplaced),
+                Interlocked.Read(ref FramesUnchanged));
+        }
     }
 
     /// <summary>A copied frame waiting for the JPEG encoder, which owns the sample until <see cref="Release"/>.</summary>

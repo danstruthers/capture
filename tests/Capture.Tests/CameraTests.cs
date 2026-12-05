@@ -176,7 +176,7 @@ public sealed class CameraTests
         pipeline.SetDemand(h264: true, jpeg: false);
 
         Assert.Equal(CameraDevices.StreamId, pipeline.Id);
-        Assert.StartsWith("camera, ", pipeline.CaptureMethod);
+        Assert.StartsWith("camera, ", pipeline.Source.Method);
         Assert.True(frames.TryTake(out EncodedVideoFrame? first, Patience), "no video from the camera");
         Assert.True(first!.IsKeyFrame, "the camera's video has to begin with a key frame");
         Assert.Equal(MediaClock.TicksPerSecond / 15, first.Duration);

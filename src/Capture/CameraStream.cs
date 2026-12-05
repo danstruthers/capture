@@ -71,7 +71,7 @@ internal sealed class CameraStream(
             _problem = null;
             if (_pipeline is { } pipeline)
             {
-                Log.Info($"No longer capturing {pipeline.Name}.");
+                Log.Info($"No longer capturing {pipeline.Source.Name}.");
                 pipeline.Dispose();
                 _pipeline = null;
                 publish();
@@ -147,7 +147,7 @@ internal sealed class CameraStream(
             return;
         }
 
-        _problem = $"{failure.Pipeline.Name} stopped: {failure.Error.Message}";
+        _problem = $"{failure.Pipeline.Source.Name} stopped: {failure.Error.Message}";
         Log.Warn($"{_problem} Carrying on without the camera.");
         failure.Pipeline.Dispose();
         _pipeline = null;
