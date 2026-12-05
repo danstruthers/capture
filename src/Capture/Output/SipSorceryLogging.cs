@@ -3,8 +3,8 @@ using Microsoft.Extensions.Logging;
 namespace Capture.Output;
 
 /// <summary>
-/// Routes the WebRTC library's log output to the console: errors always, everything down to
-/// debug level when the application runs with --verbose.
+/// Routes the WebRTC library's log output into the capture client's log: errors always,
+/// everything down to debug level when the application runs with --verbose.
 /// </summary>
 internal sealed class SipSorceryLogging : ILoggerFactory
 {

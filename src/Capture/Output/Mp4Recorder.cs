@@ -24,7 +24,7 @@ internal sealed record RecordedFile(int Id, string Path, DateTimeOffset Started,
 
 /// <summary>
 /// Records the encoded streams to MP4 files: one file per video stream, each with the audio
-/// (see <see cref="Mp4FileWriter"/> for what goes into a file, <see cref="RecordingNames"/> for
+/// (see <see cref="FragmentedMp4Writer"/> and <see cref="Mp4FileWriter"/> for what goes into a file, <see cref="RecordingNames"/> for
 /// what the files are called).
 /// <para>
 /// Recording can be started, paused, resumed and stopped at any time; the commands apply to all

@@ -14,7 +14,7 @@ namespace Capture;
 /// <para>
 /// Threads: <see cref="OnFaulted"/> runs on the failed pipeline's thread; everything else that
 /// changes the camera runs under the session's layout lock. <see cref="Pipeline"/>,
-/// <see cref="FrameRate"/> and <see cref="Describe"/> can be read from any thread.
+/// <see cref="FrameRate"/> and <see cref="Describe(IReadOnlyList{CameraDevice})"/> can be read from any thread.
 /// </para>
 /// </summary>
 /// <param name="frameRate">The camera's frame rate to begin with (--camera-fps).</param>

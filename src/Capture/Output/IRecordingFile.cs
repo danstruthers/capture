@@ -3,10 +3,11 @@ using Capture.Video;
 namespace Capture.Output;
 
 /// <summary>
-/// One file of a recording, as <see cref="Mp4Recorder"/> sees it: an MP4 file
-/// (<see cref="Mp4FileWriter"/>), or a stand-in that a test can inspect. Times are on the file's
-/// own timeline, which starts at zero. The recorder serializes every call, and calls
-/// <see cref="Finish"/> once, after the last write.
+/// One file of a recording, as <see cref="Mp4Recorder"/> sees it: a fragmented MP4 file
+/// (<see cref="FragmentedMp4Writer"/>, the default), one in the usual layout
+/// (<see cref="Mp4FileWriter"/>; see <see cref="ContainerFormat"/>), or a stand-in that a test
+/// can inspect. Times are on the file's own timeline, which starts at zero. The recorder
+/// serializes every call, and calls <see cref="Finish"/> once, after the last write.
 /// </summary>
 internal interface IRecordingFile
 {

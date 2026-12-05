@@ -90,8 +90,8 @@ internal static unsafe partial class CameraDevices
     /// at most <paramref name="maxWidth"/> by <paramref name="maxHeight"/>: among the modes that
     /// deliver at least that rate (or, when none does, the fastest rate there is), the one giving the
     /// largest video once scaled to fit, and of those the smallest picture, as a larger one would only
-    /// be scaled down at a cost. Ties go to the preferred format, then to the rate nearest the one
-    /// asked for.
+    /// be scaled down at a cost. Ties go to the preferred format, then to the lowest rate that will do
+    /// (29.97 before 30).
     /// </summary>
     internal static CameraMode? ChooseMode(IReadOnlyList<CameraMode> modes, int fps, int maxWidth = int.MaxValue, int maxHeight = int.MaxValue)
     {

@@ -5,8 +5,9 @@ namespace Capture.Tests;
 
 /// <summary>
 /// Screen capture on this machine's own screens: desktop duplication against GDI, composing the
-/// desktop, and handing screens over between capturers. Each test is skipped, saying why, where
-/// the machine lacks what it needs (an interactive desktop, desktop duplication, several screens).
+/// desktop, handing screens over between capturers, and the like. Each test is skipped, saying
+/// why, where the machine lacks what it needs (an interactive desktop, desktop duplication,
+/// several screens).
 /// </summary>
 public class ScreenCaptureTests
 {

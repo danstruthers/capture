@@ -6,12 +6,18 @@ using TerraFX.Interop.Windows;
 namespace Capture.Video;
 
 /// <summary>
-/// How a pipeline encodes, the same for every stream (made by <see cref="Options.ToVideoSettings"/>,
-/// and changed while running only as a whole). The frame rate is not part of it: each pipeline is
-/// given its own, the screens' or the camera's, and follows changes of it.
+/// How a pipeline encodes, the same for every stream (made by <see cref="Options.ToVideoSettings"/>).
+/// A pipeline takes it when it is made; while it runs, the bit rate and the JPEG quality change
+/// through <see cref="VideoPipeline.SetBitrate"/> and <see cref="VideoPipeline.SetJpegQuality"/>,
+/// not through this. The frame rate is not part of it: each pipeline is given its own, the screens'
+/// or the camera's, and follows changes of it (the limits are <see cref="MinFps"/> and <see cref="MaxFps"/>).
 /// </summary>
-/// <param name="BitrateBps">The H.264 bit rate; null to work one out from the video's size and frame rate.</param>
+/// <param name="BitrateBps">The H.264 bit rate to begin with, in bits per second; null to work one out from the video's size and frame rate.</param>
+/// <param name="GopSeconds">How often a key frame comes, in seconds.</param>
+/// <param name="Encoder">Which H.264 encoder to use: a hardware one, the software one, or the hardware one if it works.</param>
 /// <param name="MaxWidth">The largest video width; null for no limit beyond the encoders'.</param>
+/// <param name="MaxHeight">The largest video height; null for no limit beyond the encoders'.</param>
+/// <param name="JpegQuality">The JPEG quality to begin with, 1-100.</param>
 internal sealed record VideoSettings(
     int? BitrateBps,
     double GopSeconds,
@@ -405,8 +411,9 @@ internal sealed unsafe class VideoPipeline : IDisposable
     }
 
     /// <summary>
-    /// The video size: the picture's own size, scaled down (never up, keeping the shape) to fit
-    /// within the configured maximums and within what H.264 encoders accept.
+    /// The video size: the picture's own size, scaled down (never up, keeping the shape, though
+    /// never below 64 pixels a side) to fit within the configured maximums and within what H.264
+    /// encoders accept.
     /// </summary>
     internal static (int Width, int Height) ChooseOutputSize(int width, int height, string name, VideoSettings settings)
     {
@@ -435,7 +442,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
     internal static (int Width, int Height) MaxOutputSize(VideoSettings settings) =>
         (Math.Min(settings.MaxWidth ?? int.MaxValue, MaxEncodeWidth), Math.Min(settings.MaxHeight ?? int.MaxValue, MaxEncodeHeight));
 
-    /// <summary>4:2:0 video needs even dimensions.</summary>
+    /// <summary>A dimension rounded to even, as 4:2:0 video needs, and at least 64 pixels: the smallest the encoders take.</summary>
     private static int ToEven(double value) => Math.Max(64, (int)Math.Round(value) & ~1);
 
     /// <summary>The encoder settings for <paramref name="fps"/> and a requested bit rate (<see cref="AutomaticBitrate"/>, or bits per second).</summary>

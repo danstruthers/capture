@@ -4,14 +4,17 @@
 
 .DESCRIPTION
     Starts capture.exe, opens the viewer page it serves in headless Microsoft Edge and
-    drives it through its controls over the DevTools protocol: watching every screen over H.264,
-    choosing which screens to watch, zooming, popping a screen out into its own window, starting,
-    pausing, resuming and stopping a recording, changing the frame rate, switching to JPEG pictures
-    and back, choosing which audio devices are recorded, pausing, stopping and starting the stream,
-    and switching between separate screens and the whole desktop.
+    drives it through its controls over the DevTools protocol: tokens and origins, watching every
+    screen over H.264, choosing which screens to watch, zooming, popping a screen out into its own
+    window, starting, pausing, resuming and stopping a recording and downloading it, changing the
+    frame rate and the bit rate, switching to JPEG pictures and back, the camera, choosing which
+    audio devices are recorded, redactions drawn with the mouse and paused screens and devices,
+    pausing, stopping and starting the stream, switching between separate screens and the whole
+    desktop, reconnecting, and capture --stop.
 
-    Every check is made on numbers and states the pages report (frames shown, codec, recording
-    state, ...). The test never looks at the picture itself.
+    Almost every check is made on numbers and states the pages report (frames shown, codec,
+    recording state, ...). Only the privacy checks look at the picture: that a redacted area
+    shows no more than its box.
 
     Needs a built solution (dotnet build), an interactive desktop session, Microsoft Edge and
     PowerShell 7.
@@ -453,7 +456,7 @@ try {
     $inBox = "(() => { const v = document.querySelector('$tile video'); const s = $source, r = $redaction; const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; " +
              "const g = c.getContext('2d'); g.drawImage(v, 0, 0); const x = (r.left + r.width * 0.1 - s.left) / s.width * c.width, y = (r.top + r.height * 0.1 - s.top) / s.height * c.height; " +
              "const d = g.getImageData(Math.round(x), Math.round(y), 1, 1).data; return d[0] + d[1] + d[2]; })()"
-    Assert-Eventually 'the video shows the area blacked out' "$inBox < 60" 10
+    Assert-Eventually 'the video shows the area hidden' "$inBox < 60" 10
 
     $before = [int](Get-Js "$redaction.left")
     Invoke-Drag (Get-PicturePoint 0.25 0.25) (Get-PicturePoint 0.3 0.25)

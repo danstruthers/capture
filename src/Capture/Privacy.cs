@@ -150,7 +150,7 @@ internal sealed record Redaction(
 internal sealed record PausedScreen(int Screen, PauseReason Reason);
 
 /// <summary>What the screens show at one moment; <see cref="Version"/> changes whenever it does.</summary>
-/// <param name="Redactions">Oldest first.</param>
+/// <param name="Redactions">Those set in the options (--redact) first, then the others oldest first: the order they are painted in.</param>
 /// <param name="PausedScreens">By screen number.</param>
 internal sealed record ScreenPrivacy(int Version, IReadOnlyList<Redaction> Redactions, IReadOnlyList<PausedScreen> PausedScreens)
 {
@@ -164,8 +164,9 @@ internal sealed record ScreenPrivacy(int Version, IReadOnlyList<Redaction> Redac
 /// What is kept out of the capture apart from pausing the recording: areas of the screens hidden
 /// (redactions), whole screens and the camera paused on their own, and the microphones and the
 /// speakers paused on their own. Everything captured while one of these is on is affected,
-/// recordings and viewers alike: each screen's stream paints the redactions, and shows the PAUSED
-/// card in place of a paused screen; the audio mixer mutes or garbles what it may not keep.
+/// recordings and viewers alike: each screen's stream paints the redactions, and shows PAUSED (the
+/// card, or a box over it in the whole-desktop stream) in place of a paused screen; the audio mixer
+/// mutes or garbles what it may not keep.
 /// <para>
 /// As with <see cref="PauseTimeline"/>, the mixer asks about the time its audio was captured, which
 /// is a little in the past; the times the sound was muted or garbled are kept for the last minute.

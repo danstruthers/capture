@@ -41,7 +41,7 @@ internal static unsafe class Direct3D
             if (hr.FAILED)
             {
                 string messages = errors is null ? string.Empty : Encoding.ASCII.GetString(Contents(errors)).Trim('\0', ' ', '\r', '\n');
-                throw new InvalidOperationException($"Shader compilation failed (0x{hr.Value:X8}): {messages}");
+                throw new InvalidOperationException($"Shader compilation failed ({HResults.Describe(hr)}): {messages}");
             }
 
             return Contents(code).ToArray();

@@ -171,7 +171,15 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal(Path.GetFullPath("capture.log"), Options.Load(["--config", Config("""{ "logFile": "capture.log" }""")]).LogFile);
         Assert.Contains("is a folder", Assert.Throws<ArgumentException>(() => Load("--log-file", temp)).Message);
         Assert.Null(Load().LogFile);
-        Assert.True(Load("--stop", "--port", "9000").Stop);
+    }
+
+    [Fact]
+    public void Stop_asks_a_running_capture_client_on_the_given_port_to_stop()
+    {
+        Options options = Load("--stop", "--port", "9000");
+        Assert.True(options.Stop);
+        Assert.Equal(9000, options.Port);
+        Assert.False(Load().Stop);
     }
 
     [Fact]

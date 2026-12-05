@@ -241,7 +241,7 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
 
     /// <summary>A screen in HDR mode whose picture cannot be converted to SDR, while desktop duplication is what captures it.</summary>
     public string? Problem =>
-        _outputs.Select(output => output.HdrProblem is { } problem ? $"screen {output.Display.Number} is in HDR mode, but its picture cannot be converted to SDR ({problem}), so it looks paler than on screen" : null)
+        _outputs.Select(output => output.HdrProblem is { } problem ? $"screen {output.Display.Number} is in HDR mode, but its picture cannot be converted to SDR ({problem}), so it looks too bright and pale" : null)
             .FirstOrDefault(problem => problem is not null);
 
     /// <summary>Why a GDI copy of the screen failed, for people.</summary>
@@ -405,7 +405,7 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
         }
         else if (duplication.HdrProblem is not null)
         {
-            Log.Warn($"Screen {number} is in HDR mode, but its picture cannot be converted to SDR ({duplication.HdrProblem}); it will look brighter and paler than on screen. --capture gdi avoids that, at a higher CPU cost.");
+            Log.Warn($"Screen {number} is in HDR mode, but its picture cannot be converted to SDR ({duplication.HdrProblem}); it will look too bright and pale. --capture gdi avoids that, at a higher CPU cost.");
         }
         else
         {

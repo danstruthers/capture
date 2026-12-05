@@ -75,10 +75,11 @@ was built from.
 Settings can come from `capture.json`, looked for in the current directory and then next to
 `capture.exe`. Its keys are the command-line option names without the dashes (`videoMode` or
 `video-mode`), and the command line overrides the file; a list given on the command line
-(`--audio-device`, `--allow-origin`, `--screens`) replaces the file's. On/off options can be
+(`--audio-device`, `--allow-origin`, `--screens`, `--redact`) replaces the file's. On/off options can be
 written `"record": false` in the file and `--record`, `--no-record` or `--record=false` on the
-command line. The `capture.json` that comes with the program has every setting commented out, so
-the program's own defaults apply until you change one.
+command line. The `capture.json` that comes with the program has the settings most often changed,
+all commented out, so the program's own defaults apply until you change one; `capture --help`
+lists the rest.
 
 ```jsonc
 {
@@ -126,7 +127,8 @@ capture --stop                            # from another console or a script: st
 - `--segment 600` starts a new file every 10 minutes, which keeps files a manageable size. Every
   file is finalized on stop, Ctrl+C, `capture --stop`, closing the console window, signing out
   and shutting Windows down; one that is not (a crash, the process killed) still plays up to its
-  last second (see [Recording](#recording)).
+  last fragment, a third of a second or so before the end, unless it was written with
+  `--container mp4` (see [Recording](#recording)).
 - `capture --stop` (with the same `--port`, 8081 unless set) asks the capture client to stop as
   Ctrl+C would, and returns once its recordings are saved.
 - `--log-file` adds the log to the end of a file, each line with its date, and errors with their
@@ -197,7 +199,8 @@ messages, `zoom.js`, `redaction.js`, `pcm-player.js` and `format.js` the parts t
   recorded. The list is refreshed every couple of seconds, so plugging in a headset shows up.
 - **Staying connected**: when the connection drops (the capture client restarted, the network
   went away) the page says so and connects again by itself after 1, 2, 5, then every 10 seconds,
-  until you press Disconnect. A connection that has sent nothing for 10 seconds counts as lost.
+  until you press Disconnect. A connection that has sent no state for 10 seconds (the capture
+  client sends one at least once a second) counts as lost.
   Pop-out windows stay open and reconnect on their own. If the video stream itself fails, the
   page says so on the status line and over the screens, and asks for a new one the same way.
 - `?url=ws://host:8081/` connects to another capture client instead, which has to allow this
@@ -325,9 +328,9 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
 
 ### Recording
 
-MP4 with H.264 video (the encoder's output, written without re-encoding) and AAC audio. The MPEG-4
-sink cannot hold linear PCM, so the 48 kHz PCM of the mix is encoded as AAC-LC (96 kbit/s, the
-lowest rate the Microsoft AAC encoder offers).
+MP4 with H.264 video (the encoder's output, written without re-encoding) and AAC audio: the 48 kHz
+PCM of the mix is encoded as AAC-LC (96 kbit/s, the lowest rate the Microsoft AAC encoder offers),
+which every MP4 player plays.
 
 - Files are saved in `Capture` in your Videos folder unless `--output-dir` (`"outputDir"` in
   `capture.json`) says otherwise; an account without a Videos folder (a service) uses TEMP,
@@ -338,7 +341,8 @@ lowest rate the Microsoft AAC encoder offers).
   over them shows the folder and every file.
 - At startup the capture client logs the most an hour of recording takes at its settings (the
   encoders' bit rates and the audio; a still screen takes far less), and warns when the folder
-  has less room than that.
+  has less room than that beyond a 500 MB reserve. Recording stops when only the reserve is left,
+  so that the files can still be finalized, and does not start with less than that.
 - One file per stream, each with the audio: `capture-<date>-<time>-screen1.mp4`,
   `...-screen2.mp4`; with a single stream (one screen, or the desktop layout, and no camera)
   just `capture-<date>-<time>.mp4`. With `-o name.mp4` the files are named after `name` (`.mp4`
@@ -408,8 +412,10 @@ what was captured before it is not changed.
     is written over a darker band. Unlike a Gaussian blur, which can be undone well enough to read
     text again (for a card number, by blurring every guess the same way and comparing), this
     keeps one rounded colour per block and nothing else. The blocks belong to the picture, so
-    moving the box shows nothing new. A letter typed under it can still change its block's colour
-    by a step now and then: keep card details under a blank one.
+    moving the box does not show the picture through a shifted grid; but its edge blocks average
+    only what is inside it, so moving it a pixel at a time changes them a little, mostly lost in
+    the rounding. A letter typed under it can also change its block's colour by a step now and
+    then: keep card details under a blank one.
 
   What it does to the sound (`pci` and `sensitive` only):
   - **mute**: silence.
@@ -426,9 +432,10 @@ what was captured before it is not changed.
   (the default), `/white`, `/gray` or `/blur`. `--redact 1:0,1040,1920,40/gray` hides the bottom
   40 pixels of a 1080-pixel screen 1 in grey. An area on a screen that is not captured waits until
   it is.
-- **A screen paused on its own** shows the PAUSED card, with the reason, and is not read at all,
-  while the others go on. In the whole-desktop layout, its part of the desktop is covered with a
-  PAUSED box instead (and if every screen in it is paused, the stream shows the card).
+- **A screen paused on its own** shows the PAUSED card, with the reason, while the others go on.
+  With a stream per screen, its stream is not read at all. In the whole-desktop layout it is still
+  read with the others, and a PAUSED box covers it in every recording and stream; if every screen
+  in it is paused, the stream shows the card, with a screen read during its own pause still covered.
 - **The camera paused on its own** shows the PAUSED card, and is closed: it is not read, and its
   light goes off until it is resumed. (So does a camera while the recording is paused.)
 - **The microphones or the speakers paused on their own**: what the recording devices (or the
@@ -483,7 +490,7 @@ The parts of the state:
 | each of `sources` | `id` (`screen1`, `screen2`, …, `desktop` or `camera`), `number` (the screen number, 0 for the desktop, 100 for the camera), `kind` (`screen`, `desktop` or `camera`), `name`, `monitor` (for a screen, the name of the monitor showing it, when Windows has one), `screens`, `primary`, position and size on the desktop (`left`, `top`, `width`, `height`; for the camera 0, 0 and its picture size), the encoded size (`videoWidth`, `videoHeight`), `frameRate`, `bitrateKbps`, `capturing` (whether anything uses it), `viewers` (clients receiving it), `capture` (the capture method, for the camera its mode: `camera, NV12 1920x1080 at 30 fps`), `encoder`, `hardware`, and `problem` (why its pictures are missing, frozen or wrong: the PC is locked, a screen in HDR mode whose picture cannot be converted, a camera that stopped; null when they are fine) |
 | `camera` | `selected` (the id of the camera being captured, or null), `frameRate`, `mode` (how it runs, for display), `problem` (why it is not delivering pictures, or why the last one asked for could not be used), `devices` (each camera's `id`, `name` and whether it is `selected`) |
 | `audio` | `enabled`, `selected` (the ids being recorded), `source` (`microphone`, `desktop`, `both` or `none` when the selection is just default devices, otherwise `devices`), `sampleRate` (of the audio viewers get: 8000; recordings have 48000), `devices` |
-| `privacy` | `redactions` (each one's `id`, `kind` (`pci`, `sensitive` or `display`), `left`, `top`, `width`, `height` in desktop pixels, `video` (`blank` or `blur`), `color` (for a blank one: `black`, `white` or `gray`), `audio` (`none`, `mute` or `garble`), and `fixed` for those set with `--redact`; oldest first, so the one added last has the highest `id`), `screens` (the screens paused on their own: `screen`, its number, and `reason`), `camera`, `microphone` and `speakers` (why each is paused on its own, or null), `audio` (what the redactions do to the sound now: `none`, `mute` or `garble`; muting wins). See Privacy. |
+| `privacy` | `redactions` (each one's `id`, `kind` (`pci`, `sensitive` or `display`), `left`, `top`, `width`, `height` in desktop pixels, `video` (`blank` or `blur`), `color` (for a blank one: `black`, `white` or `gray`), `audio` (`none`, `mute` or `garble`), and `fixed` for those set with `--redact`; those first, then the others oldest first: the order they are painted in), `screens` (the screens paused on their own: `screen`, its number, and `reason`), `camera`, `microphone` and `speakers` (why each is paused on its own, or null), `audio` (what the redactions do to the sound now: `none`, `mute` or `garble`; muting wins). See Privacy. |
 
 Each entry of `audio.devices`:
 
@@ -502,10 +509,14 @@ To the capture client:
 | `{"type":"select","sources":["screen1"],"audio":true,"video":"jpeg"}` | Which streams this client wants, whether it wants sound, and how it gets its video: `"h264"` (WebRTC) or `"jpeg"` (pictures over the WebSocket) for this client alone, or `null` (or no `video`) for the capture client's video mode. Until a client says, it gets everything, in the capture client's mode. Allowed even when remote control is off. |
 | `{"type":"command","target":"recording","action":"start","id":7}` | `target`: `recording` or `streaming`; `action`: `start`, `stop`, `pause`, `resume`. Pausing a recording can say why: `"reason":"pci"` (`manual`, the default, `pci`, `privacy` or `break`); see Recording. The targets `screen` (with `"screen":2`, its number), `camera`, `microphone` and `speakers` pause and resume just that, also with a reason: `{"type":"command","target":"screen","screen":2,"action":"pause","reason":"pci"}`; see Privacy. |
 | `{"type":"redact","action":"add","kind":"pci","left":100,"top":80,"width":400,"height":120,"id":9}` | Hides an area: `kind` is `pci`, `sensitive` (both also do something to the sound) or `display`; the area is in desktop pixels, or with `"screen":2` relative to that screen, or with `screen` alone all of it; `"screen":"all"` is every screen. `video` is `blank` (the default; `color` `black`, the default, `white` or `gray`) or `blur`; `audio`, for `pci` and `sensitive` only, is `mute` (the default) or `garble`. The area is cut to the screens being captured, and refused if less than 4 pixels each way of it is on them. `"action":"update"` with `"redaction":<id>` moves or resizes one (a new area or screen) or changes any of `kind`, `video`, `color` and `audio`; `"action":"remove"` with `"redaction":<id>` ends one; `"action":"clear"` ends all but those set with `--redact`, which cannot be changed. The new redaction is in the next state, with the highest `id`. |
-| `{"type":"configure","frameRate":15,"id":8}` | Also `"layout":"separate"\|"desktop"`, `"videoMode":"h264"\|"jpeg"`, `"camera":"<id from camera.devices>"\|"none"`, `"cameraFrameRate":15`, `"bitrateKbps":2500` (100-100000, or 0 to work it out for each stream again), `"jpegQuality":40` (1-100), `"audioDevices":["default-input","{0.0.0.00000000}.{…}"]` (exactly the devices to record) and `"audioSource":"microphone"\|"desktop"\|"both"\|"none"` (shorthand for the default devices). Every setting is checked before any is applied, against what there is too (audio on, the camera and audio devices connected, the screens there): a request that cannot be carried out changes nothing, and its error names the setting. They are applied in this order: frame rate, camera, video mode, layout, audio; only a device that fails as it is opened can leave the ones before it applied. |
+| `{"type":"configure","frameRate":15,"id":8}` | Also `"layout":"separate"\|"desktop"`, `"videoMode":"h264"\|"jpeg"`, `"camera":"<id from camera.devices>"\|"none"` (`false` or `null` mean `none` too), `"cameraFrameRate":15`, `"bitrateKbps":2500` (100-100000, or 0 to work it out for each stream again), `"jpegQuality":40` (1-100), `"audioDevices":["default-input","{0.0.0.00000000}.{…}"]` (exactly the devices to record) and `"audioSource":"microphone"\|"desktop"\|"both"\|"none"` (shorthand for the default devices). Every setting is checked before any is applied, against what there is too (audio on, the camera and audio devices connected, the screens there): a request that cannot be carried out changes nothing, and its error names the setting. They are applied in this order: frame rate, bit rate and JPEG quality, camera, video mode, layout, audio; only a device that fails as it is opened can leave the ones before it applied. |
 | `{"type":"answer","sdp":"…","session":1}` | WebRTC answer. |
 | `{"candidate":"…","sdpMid":"…","sdpMLineIndex":0,"session":1}` | ICE candidate. |
 | `{"type":"restart","session":1}` | The session failed on this side (or the capture client closed it as `failed`): set up a new one. Ignored if that session has been replaced already. Allowed even when remote control is off. |
+
+`command`, `redact` and `configure` need remote control: with `--no-remote-control` each is
+refused with an error saying so. `select`, `restart`, the answer and ICE candidates are always
+allowed.
 
 `id` is optional; an `error` refusing the request carries it back, so a client can tell which of
 its requests failed. A client can also choose up front, in the address:
@@ -518,8 +529,10 @@ and `close` start and end a session; the state does not (a state can be older th
 that follows it). A change of streams sends a new offer only to the clients that watch a stream
 that is new or was replaced; a client that later selects such a stream gets a new offer then.
 
-A `select` whose `sources` is not a list of stream ids, or whose `audio` is not `true` or
-`false`, is refused with an error. Both sides ignore fields they do not know.
+A `select` whose `sources` is not a list of stream ids, whose `audio` is not `true` or `false`,
+or whose `video` is not `h264`, `jpeg` or `null`, is refused with an `invalid` error. Both sides
+ignore fields they do not know, except that `configure` refuses a setting it does not know, so
+that a mistyped one changes nothing.
 
 In JPEG mode, media arrives as binary messages: a type byte, the stream number, a 64-bit
 little-endian timestamp in 100 ns units, then the payload.
@@ -687,13 +700,16 @@ tests/EndToEnd.ps1      end-to-end smoke test
 
 ## Changing the code
 
-Some changes touch several files, and nothing checks that they agree.
+Some changes touch several files. Tests check that some of them agree: every option in the help
+is one the parser knows, every example in the shipped `capture.json` is a valid setting, the state
+has the names and values the viewer reads, and every file of the page is built in. Nothing checks
+the README's tables, or that `protocol.js` and `viewer.js` send what the capture client reads.
 
 Adding an option:
 
 1. `Options.cs`: an entry in the option table (name, help text, parser) and its property; a check
    in `Validate` if it depends on other options.
-2. `capture.json`: a commented-out line showing the default.
+2. `capture.json`, for a setting people will often change: a commented-out line showing the default.
 3. README: the Configuration example, and Useful variations if it is a common need.
 4. `OptionsTests`: the command line, the `capture.json` key, and what is refused.
 5. If viewers can change it while running: the protocol list below as well.
@@ -720,7 +736,7 @@ on changes.
   slower at high resolutions.
 - HDR screens are captured as SDR: the recording and the stream are 8-bit SDR video, and HDR
   highlights are clipped. A graphics adapter older than Direct3D 11 cannot run the conversion;
-  the capture client then warns that the screen will look too bright (`--capture gdi` avoids it).
+  the capture client then warns that the screen will look too bright and pale (`--capture gdi` avoids it).
 - Measured on a 2560×1440 and a 1920×1080 screen, the cost per frame is mostly not capturing but
   what follows: copying the picture for the encoders, converting it to NV12 (the most), and
   encoding it. A picture that has not changed (a still screen, with the mouse pointer where it

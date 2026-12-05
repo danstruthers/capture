@@ -5,7 +5,7 @@ using TerraFX.Interop.Windows;
 
 namespace Capture.Video;
 
-/// <summary>One screen picture as a JPEG file.</summary>
+/// <summary>One picture of a stream (a screen, the desktop or the camera) as a JPEG file.</summary>
 internal sealed class JpegFrame
 {
     public required byte[] Data { get; init; }

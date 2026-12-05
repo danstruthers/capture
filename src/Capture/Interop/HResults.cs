@@ -6,8 +6,8 @@ namespace Capture.Interop;
 
 /// <summary>
 /// What a failed Windows call means, for people. Every message about an HRESULT goes through
-/// <see cref="Describe"/>: <see cref="MfException"/>, <see cref="Check"/>, and the few places that
-/// say it in words of their own first (desktop duplication's access denied).
+/// <see cref="Describe"/>: <see cref="MfException"/>, <see cref="Check"/>, the few places that say
+/// it in words of their own first (desktop duplication's access denied), and the rest.
 /// </summary>
 internal static unsafe class HResults
 {

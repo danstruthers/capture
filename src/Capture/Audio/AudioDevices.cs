@@ -31,7 +31,7 @@ internal sealed record AudioDeviceInfo(string Id, string Name, AudioDeviceKind K
     public int Number { get; init; }
 }
 
-/// <summary>What the mixer needs from the audio devices. Tests put their own devices in its place.</summary>
+/// <summary>What <see cref="AudioDeviceSupervisor"/> needs from the audio devices. Tests put their own devices in its place.</summary>
 internal interface IAudioEndpoints
 {
     /// <summary>The ID of Windows' default device of a kind, or null when there is none.</summary>

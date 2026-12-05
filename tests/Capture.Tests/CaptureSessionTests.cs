@@ -6,8 +6,9 @@ namespace Capture.Tests;
 
 /// <summary>
 /// The capture session on a stand-in machine (<see cref="FakeSessionHost"/>): stand-in screens and
-/// cameras, but the real encoder and recorder. What a layout change, a refused request, a camera or
-/// screen that fails, and shutdown do to the streams and the recording.
+/// cameras, but the real encoder and recorder. What the session's requests (layout, frame rate,
+/// bit rate and JPEG quality, the camera, redactions and pauses), refusals, a camera or screen that
+/// fails, and shutdown do to the streams and the recording.
 /// </summary>
 [Collection(MediaFoundationCollection.Name)]
 public sealed class CaptureSessionTests : IDisposable

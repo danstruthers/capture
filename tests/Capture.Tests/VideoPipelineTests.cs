@@ -377,7 +377,7 @@ public sealed unsafe class VideoPipelineTests
         }
 
         Assert.True(pictures.TryTake(out JpegFrame? rough, Patience), "no JPEG picture after the change");
-        Assert.True(rough!.Data.Length < sharp!.Data.Length * 0.8, $"{rough.Data.Length} bytes at quality 5 against {sharp.Data.Length} at 60");
+        Assert.True(rough!.Data.Length < sharp!.Data.Length * 0.8, $"{rough.Data.Length} bytes at quality 5 against {sharp.Data.Length} at 70");
     }
 
     [FactNeeding(Needs.MediaFoundation)]

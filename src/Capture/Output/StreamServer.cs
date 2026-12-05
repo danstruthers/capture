@@ -52,7 +52,7 @@ internal sealed record StreamSettings(IPAddress BindAddress, int Port, IReadOnly
 /// </para>
 /// <para>
 /// <see cref="Changed"/> is raised, on whichever thread made the change, when the streaming state,
-/// the video mode, the set of viewers or what they watch changes.
+/// the video mode, the streams on offer, the set of viewers or what they watch changes.
 /// </para>
 /// </summary>
 internal sealed class StreamServer : IDisposable
@@ -82,7 +82,7 @@ internal sealed class StreamServer : IDisposable
         _mode = initialMode;
     }
 
-    /// <summary>Raised when the streaming state, the video mode, the set of viewers or what they watch changes.</summary>
+    /// <summary>Raised when the streaming state, the video mode, the streams on offer, the set of viewers or what they watch changes.</summary>
     public event Action? Changed;
 
     public StreamingState State

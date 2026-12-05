@@ -389,7 +389,7 @@ main {
 }
 
 
-/* Redactions over a screen: drawn, selected, moved and resized here; blacked out by the capture client. */
+/* Redactions over a screen: drawn, selected, moved and resized here; hidden by the capture client. */
 
 .tile-overlay {
   position: absolute;

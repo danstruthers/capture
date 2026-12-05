@@ -12,6 +12,15 @@
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
 
     <!--
+      The compiler reads the doc comments: a <see cref> to nothing, or a <param> that names no
+      parameter, fails the build. A member without a doc comment (CS1591), or a parameter without
+      one beside others that have one (CS1573: only those that need saying are described), is not.
+    -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591;CS1573</NoWarn>
+    <PublishDocumentationFile>false</PublishDocumentationFile>
+
+    <!--
       Check every package, including those that come only through another package, against the
       published advisories. A package source that cannot be reached (NU1900) is not a reason to fail
       a build; a vulnerable package is.

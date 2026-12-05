@@ -3,8 +3,8 @@
 //
 // Text messages are JSON:
 //   capture -> viewer   {"type":"state", version, remoteControl, layout, recording, streaming, video, sources, audio, camera, privacy}
-//                       {"type":"error","message":...,"request":<id of the refused request, if it had one>,
-//                        "code":<for an error that answers no request: "webrtc" or "invalid">}
+//                       {"type":"error","message":...,"request":<id of the request it answers, if it had one>,
+//                        "code":<what kind of error: "invalid", "webrtc" or "refused"; null for a refused request>}
 //                       {"type":"offer","session":n,"sdp":...,"sources":{"<mid>":"<stream id>",...}}
 //                       ICE candidates, each with the "session" of its offer
 //                       {"type":"close","session":n,"reason":...,"failed":true|false}
@@ -42,8 +42,9 @@ export const PICTURE_MESSAGE = 1;
 export const AUDIO_MESSAGE = 2;
 const MEDIA_HEADER_LENGTH = 10;
 
-// Values in the state that the page compares against: the C# enums' names in lower case
-// (ViewerProtocol.cs), kept here once rather than spelled out wherever they are compared.
+// Values in the state that the page compares against: the names of the C# enums given with each, in
+// lower case, kept here once rather than spelled out wherever they are compared. (The enums are
+// found by name: some are in ViewerProtocol.cs, others beside the code that uses them.)
 
 /** recording.state and streaming.state (RecordingState, StreamingState) share these two. */
 export const STOPPED = 'stopped';
@@ -58,9 +59,9 @@ export const LAYOUT = Object.freeze({ separate: 'separate', desktop: 'desktop' }
 /** sources[].kind (SourceKind). */
 export const SOURCE_KIND = Object.freeze({ screen: 'screen', desktop: 'desktop', camera: 'camera' });
 
-/** audio.devices[].kind (AudioDeviceKind) and .status (AudioEntryState). */
+/** audio.devices[].kind (AudioDeviceKind) and .status (AudioDeviceStatus). */
 export const DEVICE_KIND = Object.freeze({ input: 'input', output: 'output' });
-export const DEVICE_STATUS = Object.freeze({ idle: 'idle', starting: 'starting', capturing: 'capturing', unavailable: 'unavailable' });
+export const DEVICE_STATUS = Object.freeze({ off: 'off', idle: 'idle', starting: 'starting', capturing: 'capturing', unavailable: 'unavailable' });
 
 /** recording.pauseReason, and the reason a pause command gives (PauseReason), with what the PAUSED card calls each. */
 export const PAUSE_REASON_LABEL = Object.freeze({ manual: 'Manual', pci: 'PCI', privacy: 'Privacy', break: 'Break' });

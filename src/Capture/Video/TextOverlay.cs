@@ -7,7 +7,7 @@ namespace Capture.Video;
 /// <param name="Height">The letters' height in pixels.</param>
 internal readonly record struct TextLine(string Text, int Height, bool Bold);
 
-/// <summary>Text written over a picture, white or black: the PAUSED card's and the redactions'.</summary>
+/// <summary>Text written over a picture, in any grey from black to white: the PAUSED card's and the redactions'.</summary>
 internal static unsafe class TextOverlay
 {
     /// <summary>

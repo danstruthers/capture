@@ -5,8 +5,9 @@ using static TerraFX.Interop.Windows.Windows;
 namespace Capture.Interop;
 
 /// <summary>
-/// ICodecAPI (strmif.h): the only way to set an encoder MFT's rate control, GOP and low-latency
-/// mode, or to force a key frame. The property GUIDs are TerraFX's types from codecapi.h.
+/// ICodecAPI (strmif.h): how an encoder MFT's rate control, GOP and low-latency mode are set (the
+/// attribute MF_LOW_LATENCY asks for low latency as well), and a key frame forced. The property
+/// GUIDs are TerraFX's types from codecapi.h.
 /// </summary>
 internal static unsafe class CodecApi
 {

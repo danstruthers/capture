@@ -1768,7 +1768,7 @@ function desktopBounds(state) {
   return { left, top, width: right - left, height: bottom - top };
 }
 
-/** Sends the box drawn: from the capture client's next picture on, it is blacked out. */
+/** Sends the box drawn: from the capture client's next picture on, it is hidden as chosen. */
 function applyDraft() {
   const draft = redacting.draft;
   if (!draft) {
@@ -2309,7 +2309,6 @@ function showTileInfo(perSource) {
  * @property {number} level              the audio level, 0 to 1
  * @property {ConnectionStats} connection
  * @property {string} [state]            the WebRTC connection's state, when there is one
-} [state]            the WebRTC connection's state, when there is one
  *
  * @typedef {object} StreamStats
  * @property {number} [width]
@@ -2319,14 +2318,23 @@ function showTileInfo(perSource) {
  * @property {string} codec              'JPEG', or the WebRTC codec ('H.264 Constrained Baseline')
  * @property {number} [framesDecoded]    pictures shown
  * @property {number} [framesDropped]
+ * @property {number} [framesReceived]   JPEG only: pictures that arrived (some replaced before they were shown)
+ * @property {number} [keyFramesDecoded] WebRTC only
+ * @property {number} [packetsReceived]  WebRTC only
+ * @property {number} [packetsLost]      WebRTC only
+ * @property {number} [jitterMs]         WebRTC only
  *
  * @typedef {object} AudioStats
  * @property {string} codec
  * @property {number} [bitsPerSecond]
- * @property {number} [packetsReceived]
+ * @property {number} [packetsReceived]  PCM blocks in JPEG mode, RTP packets in WebRTC
  * @property {number} [packetsLost]      WebRTC only
  * @property {number} [bufferedSeconds]  how long sound waits before it is played, now: in JPEG mode the
  *                                       PCM queued, in WebRTC the jitter buffer's delay since the last poll
+ * @property {number} [totalSamplesReceived]
+ * @property {string|null} [contextState] JPEG only: the Web Audio context's state ('running', 'suspended')
+ * @property {number} [jitterMs]         WebRTC only
+ * @property {number} [audioLevel]       WebRTC only: 0 to 1
  *
  * @typedef {object} ConnectionStats
  * @property {string} transport
@@ -2641,7 +2649,7 @@ el.videoMode.addEventListener('change', () => {
   }
   configure('videoMode', el.videoMode.value);
 });
-/** Asks for a setting if the field holds a whole number in range; otherwise says what it has to be. */
+
 /**
  * Sends a number typed into a field as a setting. The capture client checks it, so that its
  * limits are kept in one place, and a refusal says what the number has to be (see handleMessage).

@@ -12,9 +12,10 @@ namespace Capture.Video;
 /// </para>
 /// <para>
 /// The blocks are fixed to the picture, not to the area, so that moving the area does not show the
-/// same picture through a shifted grid. A letter typed into an area still changes its block's
-/// average, by little more than the rounding: a blank redaction keeps nothing at all, and is the
-/// one for card details.
+/// same picture through a shifted grid. Blocks at the edge of the area average only what is inside
+/// it, so moving the area a pixel at a time changes them a little, by about one column's share,
+/// which the rounding mostly hides; a letter typed into an area changes its block's average
+/// likewise. A blank redaction keeps nothing at all, and is the one for card details.
 /// </para>
 /// </summary>
 internal static unsafe class RedactionBlur
@@ -25,8 +26,11 @@ internal static unsafe class RedactionBlur
     /// <summary>The smallest block, in pixels.</summary>
     public const int MinBlock = 32;
 
-    /// <summary>The block size for a picture this tall: larger than a word's letters at any usual scaling.</summary>
-    public static int BlockFor(int pictureHeight) => Math.Max(MinBlock, pictureHeight / 24);
+    /// <summary>
+    /// The block size for screens this tall (the smallest one's height, for a stream of several):
+    /// larger than a word's letters at any usual scaling.
+    /// </summary>
+    public static int BlockFor(int screenHeight) => Math.Max(MinBlock, screenHeight / 24);
 
     /// <summary>Blurs <paramref name="area"/> of a top-down BGRX picture whose rows are <paramref name="stride"/> bytes apart.</summary>
     public static void Apply(byte* pixels, int stride, DesktopRect area, int block)

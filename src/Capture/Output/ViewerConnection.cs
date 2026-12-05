@@ -680,10 +680,10 @@ internal interface IViewerSocket
     /// <summary>A value from the query string of the address the viewer connected to (?select=, ?token=).</summary>
     string? QueryValue(string name);
 
-    /// <summary>Sends now, on the calling thread; false if it failed. Only the connection's sender thread calls this.</summary>
+    /// <summary>Sends now, on the calling thread; false if it failed. Only the connection's sender thread calls this, and the server before a connection exists (to refuse one).</summary>
     bool SendText(string text);
 
-    /// <summary>Sends now, on the calling thread; false if it failed. Only the connection's sender thread calls this.</summary>
+    /// <summary>Sends now, on the calling thread; false if it failed. Only the connection's sender thread calls this, and the server before a connection exists (to refuse one).</summary>
     bool SendBytes(byte[] data);
 
     /// <summary>Closes the WebSocket; never throws. <paramref name="withoutWaiting"/>: for one stuck in a send, which the close would otherwise wait for.</summary>

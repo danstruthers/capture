@@ -69,7 +69,7 @@ internal sealed unsafe class DesktopDuplication : IDisposable
     /// <summary>For a screen in HDR mode: the brightness of SDR white in nits, which the conversion maps to full white.</summary>
     public double SdrWhiteLevel { get; private set; }
 
-    /// <summary>Set when the screen is in HDR mode but its picture cannot be converted, saying why; it then looks too bright.</summary>
+    /// <summary>Set when the screen is in HDR mode but its picture cannot be converted, saying why; it then looks too bright and pale.</summary>
     public string? HdrProblem { get; private set; }
 
     /// <summary>Whether this process is already duplicating <paramref name="display"/>, so that another duplication of it cannot be made until that one is disposed.</summary>
@@ -210,8 +210,9 @@ internal sealed unsafe class DesktopDuplication : IDisposable
 
     /// <summary>
     /// Writes the image picked up by the last successful <see cref="Update"/> to
-    /// <paramref name="destination"/> as top-down BGRX rows. Returns false when duplication has
-    /// been lost; the instance is then finished and a new one has to be created.
+    /// <paramref name="destination"/> as top-down BGRX rows. Returns false when there is no image
+    /// yet (no <see cref="Update"/> has picked one up), or when duplication has been lost: the
+    /// instance is then finished and a new one has to be created.
     /// </summary>
     public bool Read(IntPtr destination, int destinationStride) => _hasImage && ReadStaging((byte*)destination, destinationStride);
 

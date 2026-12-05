@@ -32,7 +32,7 @@ internal sealed record H264EncoderConfig(int Width, int Height, int Fps, int Bit
 /// <summary>One encoded H.264 access unit in Annex B format.</summary>
 internal sealed class EncodedVideoFrame
 {
-    /// <summary>The access unit. A key frame always carries its SPS and PPS ahead of the picture.</summary>
+    /// <summary>The access unit, Annex B. A key frame carries its SPS and PPS ahead of the picture once the encoder has given them (see <see cref="SequenceHeader"/>).</summary>
     public required byte[] Data { get; init; }
 
     public required long Timestamp { get; init; }
@@ -41,7 +41,7 @@ internal sealed class EncodedVideoFrame
 
     public required bool IsKeyFrame { get; init; }
 
-    /// <summary>On key frames: start code + SPS + start code + PPS. Null on other frames.</summary>
+    /// <summary>On key frames: start code + SPS + start code + PPS. Null on other frames, and on a key frame that came before the encoder gave its parameter sets.</summary>
     public byte[]? SequenceHeader { get; init; }
 }
 
@@ -151,7 +151,11 @@ internal sealed unsafe class H264Encoder : IDisposable
         }
     }
 
-    /// <summary>Raised for every encoded frame, in order, on the encoder's delivery thread.</summary>
+    /// <summary>
+    /// Raised for every encoded frame, in order: for a hardware (asynchronous) encoder on its event
+    /// thread; for the software encoder on the thread that calls <see cref="Encode"/>, or the one
+    /// that closes it while it drains.
+    /// </summary>
     public event Action<EncodedVideoFrame>? FrameEncoded;
 
     public string Name { get; }
@@ -633,7 +637,7 @@ internal sealed unsafe class H264Encoder : IDisposable
         if (hr.FAILED)
         {
             _forceKeyFrameUnsupported = true;
-            Log.Warn($"{Name} cannot produce key frames on request (0x{hr.Value:X8}); new viewers and file segments wait for the next scheduled key frame.");
+            Log.Warn($"{Name} cannot produce key frames on request ({HResults.Describe(hr)}); new viewers and file segments wait for the next scheduled key frame.");
         }
     }
 

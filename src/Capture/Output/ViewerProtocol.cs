@@ -28,7 +28,8 @@ internal enum VideoMode
 /// media on the WebSocket, and the checks on what viewers send. This file is the one definition
 /// on this side; the README's "WebSocket protocol" section describes it for people, and
 /// src/Capture/wwwroot/protocol.js is the other side: the messages the page builds, and the values
-/// of the state it compares against (keep them in step with the enums here).
+/// of the state it compares against (keep them in step with the enums the state uses, here and
+/// beside the code they belong to: PauseReason, RedactionKind, SourceKind and so on).
 /// <para>
 /// From the capture client: "state" (<see cref="StateMessage"/>, on connect, on every change and
 /// once a second), "error" (<see cref="ErrorMessage"/>), "offer" (<see cref="OfferMessage"/>),
@@ -44,8 +45,9 @@ internal enum VideoMode
 /// reaches the new one. Only these messages end or start a session; the state does not.
 /// </para>
 /// <para>
-/// Both sides ignore fields they do not know. A message of a type the capture client does not
-/// know gets an error with code "invalid".
+/// Both sides ignore fields they do not know, except that a "configure" request refuses a setting
+/// it does not know, so that a mistyped one changes nothing. A message the capture client does not
+/// understand gets an error with code "invalid".
 /// </para>
 /// </summary>
 internal static class ViewerProtocol
@@ -214,7 +216,7 @@ internal sealed record CameraState(string? Selected, int FrameRate, string? Mode
 internal sealed record CameraEntry(string Id, string Name, bool Selected);
 
 /// <summary>What is kept out of the capture apart from pausing the recording (see <see cref="Capture.Privacy"/>).</summary>
-/// <param name="Redactions">The areas of the screens blacked out, in desktop pixels (as the sources' left, top, width and height are); oldest first, so the one added last has the highest id.</param>
+/// <param name="Redactions">The areas of the screens hidden, in desktop pixels (as the sources' left, top, width and height are): those set in the options (--redact) first, then the others, oldest first. They are painted in this order.</param>
 /// <param name="Screens">The screens paused on their own, by number.</param>
 /// <param name="Camera">Why the camera is paused on its own; null if it is not.</param>
 /// <param name="Microphone">Why the recording devices are paused on their own; null if they are not.</param>

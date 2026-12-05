@@ -156,7 +156,7 @@ export class RedactionLayer {
       const actions = document.createElement('div');
       actions.className = 'redaction-actions';
       actions.append(
-        button('Redact', 'redaction-apply primary', 'Black this area out of the recording and the stream (Enter)', () => this.handlers.apply()),
+        button('Redact', 'redaction-apply primary', 'Hide this area in the recording and the stream (Enter)', () => this.handlers.apply()),
         button('Cancel', 'redaction-cancel', 'Forget this box (Esc)', () => this.handlers.cancel()));
       element.append(actions);
     } else {

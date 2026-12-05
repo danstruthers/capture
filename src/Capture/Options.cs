@@ -160,7 +160,7 @@ internal sealed class Options
     /// <summary>Screen numbers to capture; empty means all.</summary>
     public List<int> Screens { get; } = [];
 
-    /// <summary>The areas always blacked out (--redact), as given.</summary>
+    /// <summary>The areas always hidden (--redact), as given: blank in a colour, or blurred.</summary>
     public List<FixedRedaction> Redact { get; } = [];
 
     public int Fps { get; private set; } = 30;
@@ -217,7 +217,7 @@ internal sealed class Options
 
     public IPAddress Bind { get; private set; } = IPAddress.Loopback;
 
-    /// <summary>The secret viewers have to give (--token); null if none was set. See <see cref="ViewerToken"/>.</summary>
+    /// <summary>The secret viewers have to give (--token); null if none was set. Listening beyond this PC without one, the capture session makes one up (<see cref="Output.StreamServer.NewToken"/>).</summary>
     public string? Token { get; private set; }
 
     public List<string> AllowedOrigins { get; } = [];
@@ -624,10 +624,6 @@ internal sealed class Options
         return folder;
     }
 
-    /// <summary>
-    /// Expands %NAME% environment variables, so that a configuration file can say "%USERPROFILE%\\Videos".
-    /// A variable that is not set is an error rather than a folder literally called %NAME%.
-    /// </summary>
     /// <summary>A file to write to, as a full path.</summary>
     private static string ParseFile(string name, string text)
     {
@@ -661,6 +657,10 @@ internal sealed class Options
         return Path.GetExtension(path).Equals(".mp4", StringComparison.OrdinalIgnoreCase) ? path : path + ".mp4";
     }
 
+    /// <summary>
+    /// Expands %NAME% environment variables, so that a configuration file can say "%USERPROFILE%\\Videos".
+    /// A variable that is not set is an error rather than a folder literally called %NAME%.
+    /// </summary>
     private static string ExpandVariables(string name, string text)
     {
         string expanded = Environment.ExpandEnvironmentVariables(text);

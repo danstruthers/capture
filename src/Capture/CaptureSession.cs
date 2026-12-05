@@ -16,13 +16,14 @@ namespace Capture;
 /// session works out which streams are in use and switches each one's capture on or off to match.
 /// </para>
 /// <para>
-/// Threads: requests arrive on the server's threads, and the recorder and the server report their
-/// changes on whichever thread made them. None of those threads acts on a change: each only
-/// signals the session's update thread, which then works out what has to run
-/// (<see cref="UpdateDemand"/>) and sends viewers the state, once for a burst of changes and at
-/// least once a second. So no class calls back into another while holding a lock of its own.
-/// <c>_layoutLock</c> serializes changes to the set of streams: layout, frame rates, the camera
-/// and shutdown.
+/// Threads: requests arrive on the server's threads, and are carried out there (a layout change
+/// builds and starts its streams on the thread that asked; a redaction changes the privacy there).
+/// The recorder and the server report their changes on whichever thread made them. None of those
+/// threads works out what follows from a change: each only signals the session's update thread,
+/// which then works out what has to run (<see cref="UpdateDemand"/>) and sends viewers the state,
+/// once for a burst of changes and at least once a second. So no class calls back into another
+/// while holding a lock of its own. <c>_layoutLock</c> serializes changes to the set of streams
+/// and their encoding: layout, frame rates, bit rate and JPEG quality, the camera, and shutdown.
 /// </para>
 /// </summary>
 internal sealed class CaptureSession : IRemoteControl, IDisposable
@@ -75,7 +76,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private int _faulted;
     private volatile bool _disposed;
 
-    /// <param name="screens">The screens to capture, as the options name them (<see cref="DisplayInfo.Select"/>).</param>
+    /// <param name="screens">The screens to capture, as the options name them (<see cref="DisplayInfo.Select(IReadOnlyCollection{int})"/>).</param>
     /// <param name="audioSelection">What to record audio from (<see cref="AudioSelection"/>), when audio is on.</param>
     /// <param name="camera">The camera to capture as well, if any. If it cannot be used, the capture starts without it and viewers are told why.</param>
     /// <param name="host">The machine's screens, cameras, audio devices and encoders: <see cref="SessionHost.Real"/>, unless a test puts stand-ins in their place.</param>
@@ -456,7 +457,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         }
 
         _privacy.PauseScreen(number, reason);
-        Log.Info(reason is { } r ? $"Screen {number} is paused ({r.Label()}): it shows the PAUSED card and is not captured." : $"Screen {number} is captured again.");
+        Log.Info(reason is { } r ? $"Screen {number} is paused ({r.Label()}): it is not recorded or streamed, and shows PAUSED instead." : $"Screen {number} is captured again.");
         OnStateChanged();
     }
 
@@ -496,8 +497,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// Applies the settings of a "configure" request. Their values were checked when it was read;
     /// here, before anything is applied, each is checked against what there is (audio on, the
     /// devices and the camera connected, the screens there), so that a request that cannot be
-    /// carried out changes nothing. They are then applied in this order: frame rate, camera, video
-    /// mode, layout, audio. Only a device that fails as it is opened can still refuse a setting
+    /// carried out changes nothing. They are then applied in this order: frame rate, bit rate and
+    /// JPEG quality, camera, video mode, layout, audio. Only a device that fails as it is opened can still refuse a setting
     /// after the ones before it have been applied.
     /// </summary>
     public void Configure(ConfigureRequest settings)

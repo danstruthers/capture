@@ -108,7 +108,7 @@ internal sealed class FakeRecordingFile(string path, byte[] sequenceHeader, bool
     /// <summary>The times <see cref="PadAudioTo"/> was asked to fill up to.</summary>
     public List<long> Padding { get; } = [];
 
-    /// <summary>Makes the next video write throw, like a full disk.</summary>
+    /// <summary>While set, every video write throws, like a full disk.</summary>
     public bool FailWrites { get; set; }
 
     public int TimesFinished => Volatile.Read(ref _finished);

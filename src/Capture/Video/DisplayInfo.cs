@@ -61,7 +61,8 @@ internal sealed unsafe record DisplayInfo(int Index, string DeviceName, int Left
 
     /// <summary>
     /// The screens with the given numbers, or all of them when no numbers are given. Throws
-    /// <see cref="ArgumentException"/> if a number names no screen.
+    /// <see cref="ArgumentException"/> if a number names no screen, and
+    /// <see cref="InvalidOperationException"/> if Windows lists none at all (for a moment, while the screens change).
     /// </summary>
     public static IReadOnlyList<DisplayInfo> Select(IReadOnlyCollection<int>? numbers) => Select(Enumerate(), numbers);
 
