@@ -7,109 +7,29 @@ using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Video;
 
-/// <summary>Which H.264 encoder a stream uses (--encoder).</summary>
-internal enum EncoderPreference
-{
-    /// <summary>Hardware when a working hardware encoder exists, otherwise software.</summary>
-    Auto,
-
-    /// <summary>Only a hardware encoder: without a working one, the stream fails rather than use the software encoder.</summary>
-    Hardware,
-
-    /// <summary>The Microsoft software encoder.</summary>
-    Software,
-}
-
-/// <summary>An H.264 profile; each value is its profile_idc, as MF_MT_MPEG2_PROFILE and the SPS carry it.</summary>
-internal enum H264Profile
-{
-    Baseline = 66,
-    Main = 77,
-    High = 100,
-}
-
-/// <summary>How an H.264 encoder is set up; a change of any of it takes a new encoder.</summary>
-/// <param name="BitrateBps">The average bit rate, in bits per second.</param>
-/// <param name="GopFrames">Frames from one key frame to the next.</param>
-internal sealed record H264EncoderConfig(int Width, int Height, int Fps, int BitrateBps, int GopFrames, H264Profile Profile)
-{
-    /// <summary>
-    /// Whether the video is BT.709 (HD) rather than BT.601 (SD), by its height, as decoders assume
-    /// when the stream does not say. <see cref="VideoConverter.ToNv12"/> converts to match.
-    /// </summary>
-    public bool Bt709 => Height >= 720;
-
-    /// <summary>One frame's length, in ticks (100 ns).</summary>
-    public long FrameDuration => MediaClock.TicksPerSecond / Fps;
-
-    /// <summary>The H.264 media type of this video: size, frame rate, bit rate and profile, without its colour description.</summary>
-    public unsafe IMFMediaType* CreateMediaType()
-    {
-        IMFMediaType* type = Mf.CreateVideoType(MFVideoFormat.MFVideoFormat_H264, Width, Height, Fps);
-        try
-        {
-            Mf.Set(type, MF_MT_AVG_BITRATE, (uint)BitrateBps);
-            Mf.Set(type, MF_MT_MPEG2_PROFILE, (uint)Profile);
-            return type;
-        }
-        catch
-        {
-            Com.Release(type);
-            throw;
-        }
-    }
-}
-
-/// <summary>One encoded H.264 access unit in Annex B format.</summary>
-internal sealed class EncodedVideoFrame
-{
-    /// <summary>The access unit, Annex B. A key frame carries its SPS and PPS ahead of the picture once the encoder has given them (see <see cref="SequenceHeader"/>).</summary>
-    public required byte[] Data { get; init; }
-
-    public required long Timestamp { get; init; }
-
-    public required long Duration { get; init; }
-
-    public required bool IsKeyFrame { get; init; }
-
-    /// <summary>On key frames: start code + SPS + start code + PPS. Null on other frames, and on a key frame that came before the encoder gave its parameter sets.</summary>
-    public byte[]? SequenceHeader { get; init; }
-}
-
 /// <summary>
 /// An H.264 encoder MFT configured for live, low-latency encoding of NV12 frames.
 /// <para>
 /// Hardware encoders are asynchronous MFTs: they ask for input and announce output through events,
-/// which a dedicated thread pumps here. The Microsoft software encoder is synchronous and is driven
-/// directly from the calling thread. Both deliver frames through <see cref="FrameEncoded"/>.
+/// which a dedicated thread pumps (<see cref="AsyncDriver"/>). The Microsoft software encoder is
+/// synchronous and is driven directly from the calling thread. Both deliver frames through
+/// <see cref="FrameEncoded"/>.
 /// </para>
 /// </summary>
 internal sealed unsafe class H264Encoder : IDisposable
 {
-    /// <summary>Frames allowed to wait for an asynchronous encoder before the oldest is dropped.</summary>
-    private const int MaxPendingInputs = 2;
-
     private static readonly TimeSpan SelfTestTimeout = TimeSpan.FromSeconds(3);
 
     private readonly object _lock = new();
     private readonly H264EncoderConfig _config;
     private readonly IMFTransform* _transform;
-    private readonly IMFActivate* _activate;
-    private readonly bool _ownsActivate;
+    private readonly IMFActivate* _activate; // a reference of its own, for a hardware encoder
     private readonly ICodecAPI* _codecApi;
-    private readonly bool _isAsync;
     private readonly bool _transformAllocatesOutput;
     private readonly IMFMediaBuffer* _outputBuffer;
-    private readonly Queue<ComPtr<IMFSample>> _pendingInputs = new();
-    private readonly ManualResetEventSlim _drainComplete = new(false);
-    private readonly Thread? _eventThread;
-    private readonly int _stallFrameLimit;
-
-    private int _needInputCount;
-    private int _framesSinceOutput;
+    private readonly AsyncDriver? _async; // null for a synchronous encoder
     private readonly HandlerGuard _handlers = new("The encoded frame handler");
     private long _framesSubmitted;
-    private long _droppedInputs;
     private long _lastTimestamp = -1;
     private readonly ParameterSets _parameterSets = new();
     private bool _forceKeyFrameUnsupported;
@@ -118,21 +38,27 @@ internal sealed unsafe class H264Encoder : IDisposable
     private volatile bool _disposed;
 
     /// <param name="transform">The encoder MFT. The encoder takes it over, and releases it, even when construction fails.</param>
-    /// <param name="activate">For a hardware encoder, the activation object it was created from; shut down when the encoder is.</param>
-    /// <param name="ownsActivate">Whether the activation object is also released with the encoder.</param>
-    internal H264Encoder(IMFTransform* transform, IMFActivate* activate, string name, bool isHardware, H264EncoderConfig config, bool ownsActivate = false)
+    /// <param name="activate">
+    /// For a hardware encoder, the activation object it was created from. The encoder holds a
+    /// reference of its own, and shuts it down and releases that when it closes (or fails to be
+    /// built); the caller's reference stays the caller's.
+    /// </param>
+    internal H264Encoder(IMFTransform* transform, IMFActivate* activate, string name, bool isHardware, H264EncoderConfig config)
     {
         _transform = transform;
-        _activate = activate;
-        _ownsActivate = ownsActivate;
+        if (activate is not null)
+        {
+            ((IUnknown*)activate)->AddRef();
+            _activate = activate;
+        }
+
         _config = config;
-        _stallFrameLimit = Math.Max(config.Fps * 3, 30);
         Name = name;
         IsHardware = isHardware;
 
         try
         {
-            _isAsync = UnlockIfAsync();
+            bool isAsync = UnlockIfAsync();
             _codecApi = Com.QueryInterface<ICodecAPI>((IUnknown*)transform);
 
             // Encoders disagree on whether properties must be set before or after the media types,
@@ -163,20 +89,15 @@ internal sealed unsafe class H264Encoder : IDisposable
             ReadSequenceHeaderFromOutputType();
 
             Mf.StartStreaming(_transform, "Encoder");
-
-            if (_isAsync)
+            if (isAsync)
             {
-                _eventThread = new Thread(EventLoop) { IsBackground = true, Name = "h264-encoder-events" };
-                _eventThread.SetApartmentState(ApartmentState.MTA);
-                _eventThread.Start();
+                _async = new AsyncDriver(this);
             }
         }
         catch
         {
-            // An encoder that could not be built never took ownership of the activation object:
-            // the caller still has it, and shuts it down or tries another encoder.
             _disposed = true;
-            ReleaseTransform(releaseActivate: false);
+            ReleaseTransform();
             throw;
         }
     }
@@ -192,30 +113,32 @@ internal sealed unsafe class H264Encoder : IDisposable
 
     public bool IsHardware { get; }
 
-    public bool IsAsync => _isAsync;
+    public bool IsAsync => _async is not null;
 
     /// <summary>Input frames discarded because an asynchronous encoder was not ready for them.</summary>
-    public long DroppedInputs => Interlocked.Read(ref _droppedInputs);
+    public long DroppedInputs => _async?.DroppedInputs ?? 0;
 
     /// <summary>Asks for the next encoded frame to be a key frame (IDR).</summary>
     public void RequestKeyFrame() => _keyFrameRequested = true;
 
     /// <summary>
-    /// Submits one NV12 frame and takes ownership of the sample. Throws if the encoder has failed,
-    /// so that the caller can replace it.
+    /// Submits one NV12 frame and takes ownership of the sample. Throws
+    /// <see cref="InvalidOperationException"/>, with the cause inside, if the encoder has failed, so
+    /// that the caller can replace it: an error, or an asynchronous encoder that stalled (gave
+    /// nothing back for three seconds' worth of frames).
     /// </summary>
     public void Encode(IMFSample* sample)
     {
         if (_failure is { } failure)
         {
             Com.Release(sample);
-            throw new InvalidOperationException($"{Name} failed: {failure.Message}", failure);
+            throw Failed(failure);
         }
 
         Interlocked.Increment(ref _framesSubmitted);
-        if (_isAsync)
+        if (_async is not null)
         {
-            EncodeAsync(sample);
+            _async.Encode(sample);
         }
         else
         {
@@ -237,81 +160,24 @@ internal sealed unsafe class H264Encoder : IDisposable
         // about a second to answer a drain in that state; a stream nobody watched would pay that on every shutdown.
         drain &= Interlocked.Read(ref _framesSubmitted) > 0;
 
-        bool leaveTransform = false;
+        bool release = true;
         try
         {
-            if (_isAsync)
+            if (_async is not null)
             {
-                lock (_lock)
-                {
-                    while (_pendingInputs.Count > 0)
-                    {
-                        _pendingInputs.Dequeue().Dispose();
-                    }
-                }
-
-                // End of stream first, as for the synchronous encoder: Media Foundation asks for it
-                // before a drain, and an encoder may hold its last frames until it has it.
-                if (drain && _failure is null)
-                {
-                    _transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-                    if (_transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).SUCCEEDED)
-                    {
-                        _drainComplete.Wait(TimeSpan.FromSeconds(1));
-                    }
-                }
-
-                _disposed = true;
-
-                // Shutting the transform down is what makes the blocking GetEvent call return.
-                IMFShutdown* shutdown = Com.QueryInterface<IMFShutdown>((IUnknown*)_transform);
-                if (shutdown is not null)
-                {
-                    shutdown->Shutdown();
-                    Com.Release(shutdown);
-                }
-
-                // Releasing the transform under a thread that is still calling it could crash the
-                // process; leaving it is a leak that ends with the process.
-                if (_eventThread is { } thread && !Threads.Stop(thread, TimeSpan.FromSeconds(2), $"leaving {Name} behind"))
-                {
-                    leaveTransform = true;
-                }
+                release = _async.Close(drain);
             }
             else
             {
-                List<EncodedVideoFrame>? frames = null;
-                lock (_lock)
-                {
-                    if (drain && _failure is null)
-                    {
-                        _transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-                        if (_transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).SUCCEEDED)
-                        {
-                            try
-                            {
-                                DrainSyncLocked(ref frames);
-                            }
-                            catch (Exception ex)
-                            {
-                                Log.Debug($"{Name}: drain failed: {ex.Message}");
-                            }
-                        }
-                    }
-
-                    _disposed = true;
-                }
-
-                Deliver(frames);
-                _transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+                CloseSync(drain);
             }
         }
         finally
         {
             _disposed = true;
-            if (!leaveTransform)
+            if (release)
             {
-                ReleaseTransform(releaseActivate: _ownsActivate);
+                ReleaseTransform();
             }
         }
     }
@@ -490,7 +356,7 @@ internal sealed unsafe class H264Encoder : IDisposable
             catch (Exception ex)
             {
                 _failure = ex;
-                throw;
+                throw Failed(ex);
             }
             finally
             {
@@ -500,6 +366,38 @@ internal sealed unsafe class H264Encoder : IDisposable
 
         Deliver(frames);
     }
+
+    /// <summary>Lets the synchronous encoder finish (unless <paramref name="drain"/> is false) and stop streaming.</summary>
+    private void CloseSync(bool drain)
+    {
+        List<EncodedVideoFrame>? frames = null;
+        lock (_lock)
+        {
+            if (drain && _failure is null)
+            {
+                _transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+                if (_transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).SUCCEEDED)
+                {
+                    try
+                    {
+                        DrainSyncLocked(ref frames);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Debug($"{Name}: drain failed: {ex.Message}");
+                    }
+                }
+            }
+
+            _disposed = true;
+        }
+
+        Deliver(frames);
+        _transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+    }
+
+    /// <summary>The exception <see cref="Encode"/> throws for a failed encoder, with the cause inside.</summary>
+    private InvalidOperationException Failed(Exception cause) => new($"{Name} failed: {cause.Message}", cause);
 
     private void DrainSyncLocked(ref List<EncodedVideoFrame>? frames)
     {
@@ -515,133 +413,6 @@ internal sealed unsafe class H264Encoder : IDisposable
             {
                 return;
             }
-        }
-    }
-
-    private void EncodeAsync(IMFSample* sample)
-    {
-        lock (_lock)
-        {
-            if (Interlocked.Increment(ref _framesSinceOutput) > _stallFrameLimit)
-            {
-                Com.Release(sample);
-                _failure = new TimeoutException($"no output for {_stallFrameLimit} submitted frames");
-                throw new InvalidOperationException($"{Name} stalled: {_failure.Message}", _failure);
-            }
-
-            while (_pendingInputs.Count >= MaxPendingInputs)
-            {
-                _pendingInputs.Dequeue().Dispose();
-                Interlocked.Increment(ref _droppedInputs);
-            }
-
-            _pendingInputs.Enqueue(Com.Own(sample));
-            FeedLocked();
-        }
-    }
-
-    /// <summary>Hands queued frames to an asynchronous encoder, one per outstanding input request.</summary>
-    private void FeedLocked()
-    {
-        while (_needInputCount > 0 && _pendingInputs.Count > 0 && !_disposed)
-        {
-            ComPtr<IMFSample> sample = _pendingInputs.Dequeue();
-            _needInputCount--;
-            try
-            {
-                ApplyKeyFrameRequestLocked();
-                Mf.Check(_transform->ProcessInput(0, sample.Get(), 0), "Encoder ProcessInput");
-            }
-            catch (Exception ex)
-            {
-                _failure ??= ex;
-            }
-            finally
-            {
-                sample.Dispose();
-            }
-        }
-    }
-
-    private void EventLoop()
-    {
-        IMFMediaEventGenerator* events = null;
-        try
-        {
-            events = Com.QueryInterface<IMFMediaEventGenerator>((IUnknown*)_transform);
-            if (events is null)
-            {
-                throw new InvalidOperationException("the asynchronous encoder has no event generator");
-            }
-
-            while (true)
-            {
-                IMFMediaEvent* mediaEvent = null;
-                HRESULT hr = events->GetEvent(0, &mediaEvent);
-                if (hr == MF_E_SHUTDOWN || _disposed)
-                {
-                    Com.Release(mediaEvent);
-                    return;
-                }
-
-                Mf.Check(hr, "Encoder GetEvent");
-
-                uint type = 0;
-                HRESULT status = default;
-                try
-                {
-                    Mf.Check(mediaEvent->GetType(&type), "IMFMediaEvent.GetType");
-                    mediaEvent->GetStatus(&status);
-                }
-                finally
-                {
-                    Com.Release(mediaEvent);
-                }
-
-                switch ((int)type)
-                {
-                    case METransformNeedInput:
-                        lock (_lock)
-                        {
-                            _needInputCount++;
-                            FeedLocked();
-                        }
-
-                        break;
-
-                    case METransformHaveOutput:
-                        EncodedVideoFrame? frame;
-                        lock (_lock)
-                        {
-                            frame = ProcessOutputLocked(out _);
-                        }
-
-                        if (frame is not null)
-                        {
-                            Deliver(frame);
-                        }
-
-                        break;
-
-                    case METransformDrainComplete:
-                        _drainComplete.Set();
-                        break;
-
-                    case MEError:
-                        throw new MfException("Encoder error event", status);
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            if (!_disposed)
-            {
-                _failure ??= ex;
-            }
-        }
-        finally
-        {
-            Com.Release(events);
         }
     }
 
@@ -778,7 +549,7 @@ internal sealed unsafe class H264Encoder : IDisposable
 
     private void Deliver(EncodedVideoFrame frame)
     {
-        Interlocked.Exchange(ref _framesSinceOutput, 0);
+        _async?.Delivered();
         _handlers.Invoke(FrameEncoded, frame);
     }
 
@@ -792,8 +563,7 @@ internal sealed unsafe class H264Encoder : IDisposable
         return Mf.CreateSample(pixels, index * _config.FrameDuration, _config.FrameDuration);
     }
 
-    /// <param name="releaseActivate">Whether to release the activation object too: when this encoder owns it and was built.</param>
-    private void ReleaseTransform(bool releaseActivate)
+    private void ReleaseTransform()
     {
         Com.Release(_codecApi);
         Com.Release(_outputBuffer);
@@ -803,12 +573,217 @@ internal sealed unsafe class H264Encoder : IDisposable
         if (_activate is not null)
         {
             _activate->ShutdownObject();
-            if (releaseActivate)
+            Com.Release(_activate);
+        }
+
+        _async?.Dispose();
+    }
+
+    /// <summary>
+    /// Drives an asynchronous (hardware) encoder: it asks for each input frame and announces each
+    /// output frame with an event, which a thread of the driver's own pumps. Frames wait for the
+    /// encoder's request in a short queue; when it is full, the oldest is dropped. An encoder that
+    /// takes three seconds' worth of frames without giving one back counts as stalled, and fails.
+    /// Uses the encoder's lock, and its transform, failure and disposed state.
+    /// </summary>
+    private sealed class AsyncDriver : IDisposable
+    {
+        /// <summary>Frames allowed to wait for the encoder before the oldest is dropped.</summary>
+        private const int MaxPendingInputs = 2;
+
+        private readonly H264Encoder _encoder;
+        private readonly Queue<ComPtr<IMFSample>> _pendingInputs = new();
+        private readonly ManualResetEventSlim _drainComplete = new(false);
+        private readonly Thread _eventThread;
+        private readonly int _stallFrameLimit;
+        private int _needInputCount;
+        private int _framesSinceOutput;
+        private long _droppedInputs;
+
+        /// <summary>Starts pumping the encoder's events.</summary>
+        public AsyncDriver(H264Encoder encoder)
+        {
+            _encoder = encoder;
+            _stallFrameLimit = Math.Max(encoder._config.Fps * 3, 30);
+            _eventThread = new Thread(EventLoop) { IsBackground = true, Name = "h264-encoder-events" };
+            _eventThread.SetApartmentState(ApartmentState.MTA);
+            _eventThread.Start();
+        }
+
+        /// <summary>Input frames discarded because the encoder was not ready for them.</summary>
+        public long DroppedInputs => Interlocked.Read(ref _droppedInputs);
+
+        /// <summary>A frame came out: the encoder is not stalled.</summary>
+        public void Delivered() => Interlocked.Exchange(ref _framesSinceOutput, 0);
+
+        /// <summary>
+        /// Lets the encoder finish (unless <paramref name="drain"/> is false, or it failed), and
+        /// stops the event thread. False if that thread would not stop: then the transform must not
+        /// be released under it (a leak that ends with the process).
+        /// </summary>
+        public bool Close(bool drain)
+        {
+            lock (_encoder._lock)
             {
-                Com.Release(_activate);
+                while (_pendingInputs.Count > 0)
+                {
+                    _pendingInputs.Dequeue().Dispose();
+                }
+            }
+
+            // End of stream first, as for the synchronous encoder: Media Foundation asks for it
+            // before a drain, and an encoder may hold its last frames until it has it.
+            IMFTransform* transform = _encoder._transform;
+            if (drain && _encoder._failure is null)
+            {
+                transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+                if (transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).SUCCEEDED)
+                {
+                    _drainComplete.Wait(TimeSpan.FromSeconds(1));
+                }
+            }
+
+            _encoder._disposed = true;
+
+            // Shutting the transform down is what makes the blocking GetEvent call return.
+            IMFShutdown* shutdown = Com.QueryInterface<IMFShutdown>((IUnknown*)transform);
+            if (shutdown is not null)
+            {
+                shutdown->Shutdown();
+                Com.Release(shutdown);
+            }
+
+            return Threads.Stop(_eventThread, TimeSpan.FromSeconds(2), $"leaving {_encoder.Name} behind");
+        }
+
+        public void Dispose() => _drainComplete.Dispose();
+
+        /// <summary>Queues a frame (dropping the oldest if the queue is full) and hands the encoder what it has asked for; takes ownership of the sample.</summary>
+        public void Encode(IMFSample* sample)
+        {
+            lock (_encoder._lock)
+            {
+                if (Interlocked.Increment(ref _framesSinceOutput) > _stallFrameLimit)
+                {
+                    Com.Release(sample);
+                    _encoder._failure = new TimeoutException($"it stalled: no output for {_stallFrameLimit} submitted frames");
+                    throw _encoder.Failed(_encoder._failure);
+                }
+
+                while (_pendingInputs.Count >= MaxPendingInputs)
+                {
+                    _pendingInputs.Dequeue().Dispose();
+                    Interlocked.Increment(ref _droppedInputs);
+                }
+
+                _pendingInputs.Enqueue(Com.Own(sample));
+                FeedLocked();
             }
         }
 
-        _drainComplete.Dispose();
+        /// <summary>Hands queued frames to an asynchronous encoder, one per outstanding input request.</summary>
+        private void FeedLocked()
+        {
+            while (_needInputCount > 0 && _pendingInputs.Count > 0 && !_encoder._disposed)
+            {
+                ComPtr<IMFSample> sample = _pendingInputs.Dequeue();
+                _needInputCount--;
+                try
+                {
+                    _encoder.ApplyKeyFrameRequestLocked();
+                    Mf.Check(_encoder._transform->ProcessInput(0, sample.Get(), 0), "Encoder ProcessInput");
+                }
+                catch (Exception ex)
+                {
+                    _encoder._failure ??= ex;
+                }
+                finally
+                {
+                    sample.Dispose();
+                }
+            }
+        }
+
+        private void EventLoop()
+        {
+            IMFMediaEventGenerator* events = null;
+            try
+            {
+                events = Com.QueryInterface<IMFMediaEventGenerator>((IUnknown*)_encoder._transform);
+                if (events is null)
+                {
+                    throw new InvalidOperationException("the asynchronous encoder has no event generator");
+                }
+
+                while (true)
+                {
+                    IMFMediaEvent* mediaEvent = null;
+                    HRESULT hr = events->GetEvent(0, &mediaEvent);
+                    if (hr == MF_E_SHUTDOWN || _encoder._disposed)
+                    {
+                        Com.Release(mediaEvent);
+                        return;
+                    }
+
+                    Mf.Check(hr, "Encoder GetEvent");
+
+                    uint type = 0;
+                    HRESULT status = default;
+                    try
+                    {
+                        Mf.Check(mediaEvent->GetType(&type), "IMFMediaEvent.GetType");
+                        mediaEvent->GetStatus(&status);
+                    }
+                    finally
+                    {
+                        Com.Release(mediaEvent);
+                    }
+
+                    switch ((int)type)
+                    {
+                        case METransformNeedInput:
+                            lock (_encoder._lock)
+                            {
+                                _needInputCount++;
+                                FeedLocked();
+                            }
+
+                            break;
+
+                        case METransformHaveOutput:
+                            EncodedVideoFrame? frame;
+                            lock (_encoder._lock)
+                            {
+                                frame = _encoder.ProcessOutputLocked(out _);
+                            }
+
+                            if (frame is not null)
+                            {
+                                _encoder.Deliver(frame);
+                            }
+
+                            break;
+
+                        case METransformDrainComplete:
+                            _drainComplete.Set();
+                            break;
+
+                        case MEError:
+                            throw new MfException("Encoder error event", status);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!_encoder._disposed)
+                {
+                    _encoder._failure ??= ex;
+                }
+            }
+            finally
+            {
+                Com.Release(events);
+            }
+        }
     }
 }

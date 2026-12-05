@@ -25,8 +25,9 @@ internal static unsafe class H264Encoders
 
     /// <summary>
     /// <see cref="Create"/> with the hardware encoders to try (in order) and the software encoder
-    /// given: the first candidate that can be made for <paramref name="config"/> is used, and the
-    /// others are released. The candidates are listed only when a hardware encoder may be used.
+    /// given: the first candidate that can be made for <paramref name="config"/> is used. Every
+    /// candidate is released afterwards (an encoder holds what it needs of its own). The candidates
+    /// are listed only when a hardware encoder may be used.
     /// </summary>
     internal static H264Encoder Choose(
         H264EncoderConfig config,
@@ -40,16 +41,13 @@ internal static unsafe class H264Encoders
         }
 
         IReadOnlyList<IHardwareEncoderCandidate> candidates = listHardware();
-        IHardwareEncoderCandidate? chosen = null;
         try
         {
             foreach (IHardwareEncoderCandidate candidate in candidates)
             {
                 try
                 {
-                    H264Encoder encoder = candidate.Create(config);
-                    chosen = candidate;
-                    return encoder;
+                    return candidate.Create(config);
                 }
                 catch (Exception ex)
                 {
@@ -59,8 +57,7 @@ internal static unsafe class H264Encoders
         }
         finally
         {
-            // The chosen encoder owns what it was made from; the other candidates are done with.
-            foreach (IHardwareEncoderCandidate candidate in candidates.Where(candidate => candidate != chosen))
+            foreach (IHardwareEncoderCandidate candidate in candidates)
             {
                 candidate.Release();
             }
@@ -130,7 +127,7 @@ internal static unsafe class H264Encoders
         return result;
     }
 
-    /// <summary>A registered hardware encoder MFT, by its activation object, which this holds a reference to.</summary>
+    /// <summary>A registered hardware encoder MFT, by its activation object, which this holds a reference to until it is released.</summary>
     private sealed class MftCandidate(ComPtr<IMFActivate> activate, string name) : IHardwareEncoderCandidate
     {
         public string Name { get; } = name;
@@ -141,14 +138,14 @@ internal static unsafe class H264Encoders
             try
             {
                 // The self-test runs on a throwaway instance so the live stream starts from a clean encoder.
-                // Both use the same activation object; only the encoder that is kept owns (and releases) it.
-                using (var probe = new H264Encoder(Activate(activation), activation, Name, isHardware: true, config, ownsActivate: false))
+                // Both are made from the same activation object, each holding a reference of its own.
+                using (var probe = new H264Encoder(Activate(activation), activation, Name, isHardware: true, config))
                 {
                     probe.SelfTest();
                     probe.Close(drain: false);
                 }
 
-                return new H264Encoder(Activate(activation), activation, Name, isHardware: true, config, ownsActivate: true);
+                return new H264Encoder(Activate(activation), activation, Name, isHardware: true, config);
             }
             catch
             {
@@ -174,9 +171,9 @@ internal interface IHardwareEncoderCandidate
     /// <summary>Its friendly name, for the log and the state.</summary>
     string Name { get; }
 
-    /// <summary>An encoder for these settings, once it has passed a short self-test; throws if it cannot be used. The encoder then owns what it was made from.</summary>
+    /// <summary>An encoder for these settings, once it has passed a short self-test; throws if it cannot be used. The encoder holds references of its own to what it was made from.</summary>
     H264Encoder Create(H264EncoderConfig config);
 
-    /// <summary>Lets go of a candidate that was not used.</summary>
+    /// <summary>Lets go of the candidate, whether an encoder was made from it or not.</summary>
     void Release();
 }

@@ -12,7 +12,7 @@ public sealed class H264EncoderChoiceTests
     private static readonly H264EncoderConfig Config = new(640, 360, 15, 1_000_000, 30, H264Profile.Baseline);
 
     [FactNeeding(Needs.MediaFoundation)]
-    public void The_first_hardware_encoder_that_works_is_used_and_the_others_are_released()
+    public void The_first_hardware_encoder_that_works_is_used_and_every_candidate_is_released()
     {
         Candidate broken = new("Broken", works: false), good = new("Good"), spare = new("Spare");
 
@@ -20,7 +20,7 @@ public sealed class H264EncoderChoiceTests
 
         Assert.True(encoder.IsHardware);
         Assert.Equal((1, 1, 0), (broken.Tried, good.Tried, spare.Tried));
-        Assert.Equal((true, false, true), (broken.Released, good.Released, spare.Released));
+        Assert.Equal((true, true, true), (broken.Released, good.Released, spare.Released)); // the encoder holds what it needs of its own
     }
 
     [FactNeeding(Needs.MediaFoundation)]

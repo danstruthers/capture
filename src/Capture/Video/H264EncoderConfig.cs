@@ -1,0 +1,74 @@
+using Capture.Interop;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.MF;
+
+namespace Capture.Video;
+
+/// <summary>Which H.264 encoder a stream uses (--encoder).</summary>
+internal enum EncoderPreference
+{
+    /// <summary>Hardware when a working hardware encoder exists, otherwise software.</summary>
+    Auto,
+
+    /// <summary>Only a hardware encoder: without a working one, the stream fails rather than use the software encoder.</summary>
+    Hardware,
+
+    /// <summary>The Microsoft software encoder.</summary>
+    Software,
+}
+
+/// <summary>An H.264 profile; each value is its profile_idc, as MF_MT_MPEG2_PROFILE and the SPS carry it.</summary>
+internal enum H264Profile
+{
+    Baseline = 66,
+    Main = 77,
+    High = 100,
+}
+
+/// <summary>How an H.264 encoder is set up; a change of any of it takes a new encoder.</summary>
+/// <param name="BitrateBps">The average bit rate, in bits per second.</param>
+/// <param name="GopFrames">Frames from one key frame to the next.</param>
+internal sealed record H264EncoderConfig(int Width, int Height, int Fps, int BitrateBps, int GopFrames, H264Profile Profile)
+{
+    /// <summary>
+    /// Whether the video is BT.709 (HD) rather than BT.601 (SD), by its height, as decoders assume
+    /// when the stream does not say. <see cref="VideoConverter.ToNv12"/> converts to match.
+    /// </summary>
+    public bool Bt709 => Height >= 720;
+
+    /// <summary>One frame's length, in ticks (100 ns).</summary>
+    public long FrameDuration => MediaClock.TicksPerSecond / Fps;
+
+    /// <summary>The H.264 media type of this video: size, frame rate, bit rate and profile, without its colour description.</summary>
+    public unsafe IMFMediaType* CreateMediaType()
+    {
+        IMFMediaType* type = Mf.CreateVideoType(MFVideoFormat.MFVideoFormat_H264, Width, Height, Fps);
+        try
+        {
+            Mf.Set(type, MF_MT_AVG_BITRATE, (uint)BitrateBps);
+            Mf.Set(type, MF_MT_MPEG2_PROFILE, (uint)Profile);
+            return type;
+        }
+        catch
+        {
+            Com.Release(type);
+            throw;
+        }
+    }
+}
+
+/// <summary>One encoded H.264 access unit in Annex B format.</summary>
+internal sealed class EncodedVideoFrame
+{
+    /// <summary>The access unit, Annex B. A key frame carries its SPS and PPS ahead of the picture once the encoder has given them (see <see cref="SequenceHeader"/>).</summary>
+    public required byte[] Data { get; init; }
+
+    public required long Timestamp { get; init; }
+
+    public required long Duration { get; init; }
+
+    public required bool IsKeyFrame { get; init; }
+
+    /// <summary>On key frames: start code + SPS + start code + PPS. Null on other frames, and on a key frame that came before the encoder gave its parameter sets.</summary>
+    public byte[]? SequenceHeader { get; init; }
+}
