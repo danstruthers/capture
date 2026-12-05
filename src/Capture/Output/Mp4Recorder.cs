@@ -520,15 +520,30 @@ internal sealed class Mp4Recorder : IDisposable
         return starting;
     }
 
-    /// <summary>Finishes the track's file, if it has one, once the audio captured before its end has arrived; the track's next file starts at a key frame.</summary>
-    private void EndFileLocked(Track track)
+    /// <summary>
+    /// Detaches the track's file, if it has one, and finishes it: once the audio captured before
+    /// its video ended (<paramref name="endsAt"/>, session time; by default where its last frame
+    /// ends) has arrived, or straight away without <paramref name="waitForAudio"/>. The track's next
+    /// file starts at a key frame. Detached first, so that a failure after this (creating the next
+    /// file, say) cannot finish it a second time.
+    /// </summary>
+    private void EndFileLocked(Track track, long? endsAt = null, bool waitForAudio = true)
     {
         track.SegmentKeyFrameRequested = false;
-        if (track.Segment is { } segment)
+        if (track.Segment is not { } segment)
         {
-            track.Segment = null;
-            track.FinishedDuration += segment.File.Duration;
-            FinishAfterItsAudioLocked(segment, endsAt: segment.SessionTime(segment.File.Duration));
+            return;
+        }
+
+        track.Segment = null;
+        track.FinishedDuration += segment.File.Duration;
+        if (waitForAudio)
+        {
+            FinishAfterItsAudioLocked(segment, endsAt ?? segment.SessionTime(segment.File.Duration));
+        }
+        else
+        {
+            FinishLaterLocked(segment.File);
         }
     }
 
@@ -584,17 +599,8 @@ internal sealed class Mp4Recorder : IDisposable
     /// <summary>Finishes the track's file, if it has one, and starts its next file with this key frame.</summary>
     private void StartNextFileLocked(Track track, EncodedVideoFrame keyFrame)
     {
-        if (track.Segment is { } finished)
-        {
-            // Detached before the next file is created: should creating it fail, FailLocked
-            // finishes the track's file, and it must not finish this one a second time.
-            track.Segment = null;
-            track.FinishedDuration += finished.File.Duration;
-            FinishAfterItsAudioLocked(finished, endsAt: keyFrame.Timestamp);
-        }
-
+        EndFileLocked(track, endsAt: keyFrame.Timestamp); // the old file's video ends where the new one's begins
         (string path, track.FileCount) = _names.NextFile(track.StreamPath, track.FileCount, _exists);
-        track.SegmentKeyFrameRequested = false;
         IRecordingFile file = _createFile(path, track.Source.Config, keyFrame.SequenceHeader!, _hasAudio);
         track.Segment = new Segment(file, keyFrame.Timestamp, keyFrame.SequenceHeader!);
         _written.RemoveAll(written => written.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
@@ -656,15 +662,7 @@ internal sealed class Mp4Recorder : IDisposable
     {
         foreach (Track track in _tracks)
         {
-            if (waitForAudio)
-            {
-                EndFileLocked(track);
-            }
-            else if (track.Segment is { } segment)
-            {
-                track.Segment = null;
-                FinishLaterLocked(segment.File);
-            }
+            EndFileLocked(track, waitForAudio: waitForAudio);
         }
 
         if (!waitForAudio)
