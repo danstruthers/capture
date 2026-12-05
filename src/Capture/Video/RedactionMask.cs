@@ -41,8 +41,15 @@ internal sealed unsafe class RedactionMask
         _block = RedactionBlur.BlockFor(screens.Count > 0 ? screens.Min(screen => screen.Rect.Height) : area.Height);
     }
 
+    /// <summary>The mask of a stream showing <paramref name="area"/>, whose pictures are <paramref name="width"/> by <paramref name="height"/>.</summary>
+    public static RedactionMask For(CaptureArea area, int width, int height) =>
+        new(new DesktopRect(area.Left, area.Top, width, height), [.. area.Displays.Select(display => (display.Number, display.Rect))]);
+
     /// <summary>Whether there is nothing to paint.</summary>
     public bool IsEmpty => _boxes.Length == 0;
+
+    /// <summary>Whether a box is blurred: worked out from each picture, which costs far more than a blank one.</summary>
+    public bool HasBlur => _boxes.Any(box => box.Spec.Look.Video == RedactionVideo.Blur);
 
     /// <summary>Counts up whenever the boxes change.</summary>
     public int Version { get; private set; }
