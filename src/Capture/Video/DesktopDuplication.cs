@@ -33,7 +33,7 @@ internal enum DuplicationStatus
 /// make of it is far too bright.
 /// </para>
 /// </summary>
-internal sealed unsafe class DesktopDuplication : IDisposable
+internal sealed unsafe class DesktopDuplication : IScreenDuplication
 {
     /// <summary>How often the SDR content brightness of an HDR screen is read again, so that changes to the setting take effect.</summary>
     private static readonly long WhiteLevelInterval = 2 * Stopwatch.Frequency;

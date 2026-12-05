@@ -23,20 +23,16 @@ internal enum CaptureMethod
 /// Media Foundation has no screen source, so the pixels come from the DXGI Desktop Duplication
 /// API, one duplication per screen. Where that is unavailable (rotated screens, some remote and
 /// virtual sessions, or while the display mode is changing) a GDI screen copy takes over for that
-/// screen: slower, but it works everywhere.
+/// screen: slower, but it works everywhere. Each screen's duplication, and getting it back when it
+/// is lost, is a <see cref="ScreenOutput"/>.
 /// </para>
 /// </summary>
 internal sealed unsafe class ScreenCapturer : IScreenSource
 {
-    // Desktop duplication that failed is tried again after 1 s, 2 s, 4 s, ... up to 30 s: each try
-    // makes a Direct3D device on the capture thread. Soon at first: the lock screen passes quickly.
-    private static readonly TimeSpan FirstRetryDelay = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(30);
-
     private readonly CaptureArea _area;
     private readonly bool _drawCursor;
     private readonly bool _useDuplication;
-    private readonly Output[] _outputs;
+    private readonly ScreenOutput[] _outputs;
     private readonly HDC _screenDc;
     private readonly HDC _memoryDc;
     private readonly HBITMAP _bitmap;
@@ -56,7 +52,7 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
         _useDuplication = method != CaptureMethod.Gdi;
         Width = area.Width;
         Height = area.Height;
-        _outputs = [.. area.Displays.Select(display => new Output(display, display.Left - area.Left, display.Top - area.Top))];
+        _outputs = [.. area.Displays.Select(display => new ScreenOutput(display, display.Left - area.Left, display.Top - area.Top, _useDuplication))];
 
         _screenDc = GetDC(HWND.NULL);
         if (_screenDc == HDC.NULL)
@@ -91,26 +87,23 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
         _previousBitmap = SelectObject(_memoryDc, _bitmap);
         ClipToScreens();
 
-        if (_useDuplication)
+        foreach (ScreenOutput output in _outputs)
         {
-            foreach (Output output in _outputs)
+            // A screen the capturer this one replaces still has (after a layout change) is left
+            // for the first capture, by which time that capturer has been disposed.
+            if (DesktopDuplication.IsHeld(output.Display))
             {
-                // A screen the capturer this one replaces still has (after a layout change) is left
-                // for the first capture, by which time that capturer has been disposed.
-                if (DesktopDuplication.IsHeld(output.Display))
-                {
-                    continue;
-                }
+                continue;
+            }
 
-                try
-                {
-                    TryDuplicate(output, Stopwatch.GetTimestamp(), required: method == CaptureMethod.Dxgi);
-                }
-                catch
-                {
-                    Dispose();
-                    throw;
-                }
+            try
+            {
+                output.Start(Now(), required: method == CaptureMethod.Dxgi);
+            }
+            catch
+            {
+                Dispose();
+                throw;
             }
         }
     }
@@ -152,7 +145,7 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
     {
         get
         {
-            int duplicated = _outputs.Count(output => output.Duplication is not null || (_useDuplication && !output.Tried));
+            int duplicated = _outputs.Count(output => output.IsDuplicated);
             return duplicated == _outputs.Length ? "DXGI desktop duplication"
                 : duplicated == 0 ? "GDI"
                 : "DXGI desktop duplication and GDI";
@@ -170,37 +163,31 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
         errorCode = 0;
         bool captured = true;
         int duplicated = 0;
-        long now = Stopwatch.GetTimestamp();
+        TimeSpan now = Now();
 
         // Queue the GPU copies of every screen first, then read them back, so the transfers overlap.
-        foreach (Output output in _outputs)
+        foreach (ScreenOutput output in _outputs)
         {
-            output.Ready = UpdateDuplication(output, now);
+            output.Update(now);
         }
 
         // Nothing new on any screen, and the pointer where it was drawn: the picture in Pixels is
         // still the right one, so it is neither read nor drawn on again. (A screen copied with GDI
         // cannot say whether it changed, so it always counts as changed.)
         Pointer? pointer = _drawCursor ? FindPointer() : null;
-        if (_hasPicture && pointer == _drawnPointer && _outputs.All(output => output.Ready && !output.Duplication!.ImageChanged))
+        if (_hasPicture && pointer == _drawnPointer && _outputs.All(output => output.Ready && !output.ImageChanged))
         {
             Changed = false;
             ScreensDuplicated = _outputs.Length;
             return true;
         }
 
-        foreach (Output output in _outputs)
+        foreach (ScreenOutput output in _outputs)
         {
-            if (output.Ready)
+            if (output.Read(Pixels, Stride, now))
             {
-                IntPtr destination = Pixels + output.Y * Stride + output.X * 4;
-                if (output.Duplication!.Read(destination, Stride))
-                {
-                    duplicated++;
-                    continue;
-                }
-
-                LoseDuplication(output, now);
+                duplicated++;
+                continue;
             }
 
             const uint rop = SRCCOPY | CAPTUREBLT;
@@ -257,9 +244,9 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
         }
 
         _disposed = true;
-        foreach (Output output in _outputs)
+        foreach (ScreenOutput output in _outputs)
         {
-            output.Duplication?.Dispose();
+            output.Dispose();
         }
 
         if (_memoryDc != HDC.NULL)
@@ -290,7 +277,7 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
     private void ClipToScreens()
     {
         HRGN region = CreateRectRgn(0, 0, 0, 0);
-        foreach (Output output in _outputs)
+        foreach (ScreenOutput output in _outputs)
         {
             HRGN rectangle = CreateRectRgn(output.X, output.Y, output.X + output.Display.Width, output.Y + output.Display.Height);
             CombineRgn(region, region, rectangle, RGN_OR);
@@ -299,120 +286,6 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
 
         SelectClipRgn(_memoryDc, region); // the DC keeps its own copy
         DeleteObject(region);
-    }
-
-    /// <summary>Returns true when the screen's duplicated image is ready to be read.</summary>
-    private bool UpdateDuplication(Output output, long now)
-    {
-        if (!_useDuplication)
-        {
-            return false;
-        }
-
-        // Duplication is lost whenever the desktop changes under it; keep trying to get it back,
-        // unless the screen has changed so that it cannot work (the session sets the streams up again then).
-        if (output.Duplication is null && (output.GiveUp || output.Retry.IsWaiting(Stopwatch.GetElapsedTime(0, now)) || !TryDuplicate(output, now, required: false)))
-        {
-            return false;
-        }
-
-        switch (output.Duplication!.Update())
-        {
-            case DuplicationStatus.Ready:
-                return true;
-            case DuplicationStatus.NotReady:
-                return false;
-            default:
-                LoseDuplication(output, now);
-                return false;
-        }
-    }
-
-    /// <summary>
-    /// The one way a screen gets desktop duplication: when the capturer is made, when taking a
-    /// screen over from the capturer this one replaces, and when trying again after it was lost.
-    /// Says what happened when that matters: whether it works, the first time the screen is tried;
-    /// later, that it works again.
-    /// </summary>
-    /// <param name="required">
-    /// --capture dxgi, when the capturer is made: duplication has to work, or this throws. If it is
-    /// lost later (the lock screen, a display mode change), GDI covers until it is back, whatever
-    /// the setting.
-    /// </param>
-    private bool TryDuplicate(Output output, long now, bool required)
-    {
-        bool first = !output.Tried;
-        output.Tried = true;
-        int number = output.Display.Number;
-
-        output.Duplication = DesktopDuplication.TryCreate(output.Display, out string reason, out bool lasting);
-        if (output.Duplication is null)
-        {
-            if (required)
-            {
-                throw new InvalidOperationException($"Desktop duplication is not available for screen {number}: {reason}.");
-            }
-
-            // Said the first time, and whenever the reason changes, not at every attempt.
-            if (reason != output.LastFailure)
-            {
-                output.LastFailure = reason;
-                Log.Info(lasting
-                    ? $"Desktop duplication is not available for screen {number} ({reason}); capturing it with GDI until the screens are set up again."
-                    : $"Desktop duplication is not available for screen {number} ({reason}); capturing it with GDI until it is.");
-            }
-
-            output.GiveUp = lasting;
-            output.Retry.Failed(Stopwatch.GetElapsedTime(0, now));
-            return false;
-        }
-
-        if (!first)
-        {
-            Log.Info($"Desktop duplication of screen {number} is available again.");
-        }
-
-        output.LastFailure = null;
-        output.Retry.Succeeded();
-        ReportHdr(output);
-        return true;
-    }
-
-    /// <summary>Says when a screen's HDR mode starts or stops mattering to its capture (HDR is switched in Windows' display settings).</summary>
-    private static void ReportHdr(Output output)
-    {
-        DesktopDuplication duplication = output.Duplication!;
-        output.HdrProblem = duplication.HdrProblem;
-        bool hdr = duplication.ConvertsHdr || duplication.HdrProblem is not null;
-        if (hdr == output.Hdr)
-        {
-            return;
-        }
-
-        output.Hdr = hdr;
-        int number = output.Display.Number;
-        if (duplication.ConvertsHdr)
-        {
-            Log.Info($"Screen {number} is in HDR mode; its picture is converted to SDR, with white at Windows' SDR content brightness ({duplication.SdrWhiteLevel:0} nits).");
-        }
-        else if (duplication.HdrProblem is not null)
-        {
-            Log.Warn($"Screen {number} is in HDR mode, but its picture cannot be converted to SDR ({duplication.HdrProblem}); it will look too bright and pale. --capture gdi avoids that, at a higher CPU cost.");
-        }
-        else
-        {
-            Log.Info($"Screen {number} is no longer in HDR mode.");
-        }
-    }
-
-    private void LoseDuplication(Output output, long now)
-    {
-        Log.Info($"Desktop duplication of screen {output.Display.Number} was interrupted; capturing it with GDI until it is back.");
-        output.Duplication?.Dispose();
-        output.Duplication = null;
-        output.HdrProblem = null; // GDI copies show the screen as Windows draws it for SDR
-        output.Retry.Succeeded(); // lost after working: the first attempt to get it back comes soon
-        output.Retry.Failed(Stopwatch.GetElapsedTime(0, now));
     }
 
     /// <summary>The mouse pointer: its shape, and where its top-left corner is in the area; null when it is hidden.</summary>
@@ -451,41 +324,9 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
         return new Pointer(info.hCursor, info.ptScreenPos.x - _area.Left - _hotspotX, info.ptScreenPos.y - _area.Top - _hotspotY);
     }
 
+    /// <summary>Now, on the <see cref="Stopwatch"/> clock: what <see cref="ScreenOutput"/> times its retries by.</summary>
+    private static TimeSpan Now() => Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp());
+
     /// <summary>The mouse pointer as drawn: its shape, and the area position of its top-left corner.</summary>
     private readonly record struct Pointer(HCURSOR Handle, int X, int Y);
-
-    /// <summary>One screen of the area and where its picture goes in the bitmap.</summary>
-    private sealed class Output(DisplayInfo display, int x, int y)
-    {
-        public DisplayInfo Display { get; } = display;
-
-        public int X { get; } = x;
-
-        public int Y { get; } = y;
-
-        public DesktopDuplication? Duplication { get; set; }
-
-        /// <summary>
-        /// Whether duplication has been tried for this screen. Not yet when another capturer had
-        /// the screen as this one was made: the first capture takes it over.
-        /// </summary>
-        public bool Tried { get; set; }
-
-        /// <summary>Whether the screen was in HDR mode when last duplicated, to report changes.</summary>
-        public bool Hdr { get; set; }
-
-        /// <summary>Why the screen's HDR picture cannot be converted, while it is duplicated. Read from other threads.</summary>
-        public volatile string? HdrProblem;
-
-        /// <summary>When to try duplication again after it failed (on the <see cref="Stopwatch"/> clock).</summary>
-        public Backoff Retry = new(FirstRetryDelay, MaxRetryDelay);
-
-        /// <summary>Why the last attempt failed, so that it is logged only when it changes.</summary>
-        public string? LastFailure { get; set; }
-
-        /// <summary>Set when the screen has changed so that duplication cannot work: GDI covers it until the streams are set up again.</summary>
-        public bool GiveUp { get; set; }
-
-        public bool Ready { get; set; }
-    }
 }
