@@ -72,7 +72,48 @@ public sealed unsafe class RedactionMaskTests
         privacy.PauseScreen(2, PauseReason.Break);
         desktop.Update(privacy.Screens);
         Assert.Equal(PauseReason.Break, desktop.PausedFor(privacy.Screens)); // the first screen's reason
+
+        // The stream shows the PAUSED card now. Screen 1 was read during its pause (covered in
+        // every copy), so it stays covered on the card; screen 2 shows its last picture.
+        Assert.Equal(new MaskBox(new DesktopRect(640, 0, 640, 360), "PAUSED", "PCI", default), desktop.Boxes.Single());
+    }
+
+    [Fact]
+    public void Screens_paused_at_the_same_moment_show_their_last_pictures_on_the_card()
+    {
+        var privacy = new Privacy(_clock);
+        var desktop = new RedactionMask(Desktop, [(2, Left), (1, Right)]);
+        desktop.Update(privacy.Screens);
+
+        // Both paused before the stream read another picture.
+        privacy.PauseScreen(1, PauseReason.Privacy);
+        privacy.PauseScreen(2, PauseReason.Privacy);
+        desktop.Update(privacy.Screens);
+
+        Assert.Equal(PauseReason.Privacy, desktop.PausedFor(privacy.Screens));
         Assert.True(desktop.IsEmpty);
+    }
+
+    [Fact]
+    public void The_PAUSED_card_never_shows_a_screen_read_during_its_own_pause()
+    {
+        var privacy = new Privacy(_clock);
+        var desktop = new RedactionMask(Desktop, [(2, Left), (1, Right)]);
+        using var source = new FakeFrameSource(width: 1280, height: 360); // mid grey: what both screens showed
+        using var card = new PauseCard(1280, 360);
+
+        // Screen 1 (the right half) is paused on its own; the stream goes on reading both screens.
+        privacy.PauseScreen(1, PauseReason.Pci);
+        desktop.Update(privacy.Screens);
+
+        // Then screen 2 as well: the whole stream pauses, and the card is made from the last picture.
+        privacy.PauseScreen(2, PauseReason.Break);
+        desktop.Update(privacy.Screens);
+        card.Show(desktop.PausedFor(privacy.Screens)!.Value, source, desktop);
+
+        byte* pixels = (byte*)card.Pixels;
+        Assert.Equal(0x80 * 77 >> 8, pixels[(10 * 1280 + 10) * 4]); // screen 2: its last picture, darkened
+        Assert.Equal(0, pixels[(10 * 1280 + 650) * 4]);               // screen 1: its PAUSED box, never the picture
     }
 
     [Fact]

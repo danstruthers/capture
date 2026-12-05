@@ -12,7 +12,9 @@ internal readonly record struct MaskBox(DesktopRect Rect, string Title, string? 
 /// picture; a blurred one is made from each picture, with its text drawn once.
 /// <para>
 /// A stream all of whose screens are paused shows the PAUSED card instead, and does not read the
-/// screen at all (<see cref="PausedFor"/>).
+/// screens at all (<see cref="PausedFor"/>). The card is made from the last picture read, so a
+/// screen that was already paused on its own when it was read (its PAUSED box hid it in every
+/// copy, but the picture under the box was read during the pause) stays covered on the card too.
 /// </para>
 /// <para>Threads: the pipeline's capture thread only.</para>
 /// </summary>
@@ -25,6 +27,10 @@ internal sealed unsafe class RedactionMask
     private readonly int _block;
     private int _version = -1;
     private Box[] _boxes = [];
+
+    // The screens paused on their own while the stream was still being read: what the last picture
+    // holds of them was read during their pause, so they stay covered when the whole stream pauses.
+    private HashSet<int> _readWhilePaused = [];
 
     /// <param name="area">The part of the desktop the stream shows; its pictures are this size.</param>
     /// <param name="screens">The screens in it, by number.</param>
@@ -79,12 +85,19 @@ internal sealed unsafe class RedactionMask
             }
         }
 
-        // A paused screen is covered last: over any redaction on it. (When they all are, the stream
-        // shows the PAUSED card, made from the last picture with the redactions on it.)
+        // A paused screen is covered last: over any redaction on it. When they all are, the stream
+        // shows the PAUSED card, made from the last picture with these boxes on it: there only the
+        // screens read during their pause are covered (_readWhilePaused); the others show their
+        // last picture from before it.
         bool allPaused = PausedFor(privacy) is not null;
+        if (!allPaused)
+        {
+            _readWhilePaused = [.. _screens.Select(screen => screen.Number).Where(number => privacy.PausedFor(number) is not null)];
+        }
+
         foreach ((int number, DesktopRect screen) in _screens)
         {
-            if (!allPaused && privacy.PausedFor(number) is { } reason && OnPicture(screen) is { } rect)
+            if (privacy.PausedFor(number) is { } reason && (!allPaused || _readWhilePaused.Contains(number)) && OnPicture(screen) is { } rect)
             {
                 wanted.Add(new MaskBox(rect, PauseCard.Title, reason.Label(), default));
             }
