@@ -12,7 +12,8 @@ internal static class ViewerAccess
     /// <param name="origin">The Origin header: present when a page asked (fetch), absent for a link followed or a program.</param>
     /// <param name="host">The Host header: how the client reached this server.</param>
     /// <param name="thisPc">This PC's names; <see cref="StreamServer.ThisPcNames"/> unless a test says otherwise.</param>
-    public static string? Refusal(string what, string? token, string? origin, string? host, StreamSettings settings, IReadOnlySet<string>? thisPc = null)
+    /// <param name="needsControl">Whether it changes or hands over something (not just reads the status), so that remote control has to be on.</param>
+    public static string? Refusal(string what, string? token, string? origin, string? host, StreamSettings settings, IReadOnlySet<string>? thisPc = null, bool needsControl = true)
     {
         bool reachable = origin is { Length: > 0 }
             ? StreamServer.IsOriginAllowed(origin, host, settings.AllowedOrigins, thisPc)
@@ -27,7 +28,7 @@ internal static class ViewerAccess
             return $"{Capitalized(what)} need this capture client's token: add ?token=... as in the address it shows at startup.";
         }
 
-        return settings.RemoteControl ? null : $"Viewers may only watch this capture client (--no-remote-control), not use {what}.";
+        return settings.RemoteControl || !needsControl ? null : $"Viewers may only watch this capture client (--no-remote-control), not use {what}.";
     }
 
     /// <summary>Whether a page from <paramref name="origin"/> may read the answer (CORS): one from an origin given with --allow-origin.</summary>

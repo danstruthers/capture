@@ -1,0 +1,65 @@
+using System.Net;
+using Capture.Output;
+using Capture.Video;
+
+namespace Capture.Tests;
+
+/// <summary>What GET /health and GET /metrics say (<see cref="HealthEndpoint"/>), and who may ask.</summary>
+public sealed class HealthEndpointTests
+{
+    private const long Plenty = 100L << 30;
+
+    private readonly FakeRemoteControl _status = new();
+
+    [Fact]
+    public void All_well_is_ok_with_no_problems()
+    {
+        HealthReport health = HealthEndpoint.Health(_status, _ => Plenty);
+
+        Assert.Equal("ok", health.Status);
+        Assert.Empty(health.Problems);
+        Assert.Equal(RecordingState.Stopped, health.Recording);
+        Assert.Equal(Plenty, health.FreeBytes);
+    }
+
+    [Fact]
+    public void A_stream_that_cannot_be_captured_a_stopped_recording_and_little_room_are_problems()
+    {
+        StateMessage state = _status.State;
+        SourceInfo screen = new("screen1", 1, SourceKind.Screen, "Screen 1", [1], true, 0, 0, 640, 360, 640, 360, 15, 1000, true, 1, "DXGI", "x", false, "the PC is locked");
+        _status.State = state with
+        {
+            Recording = state.Recording with { Problem = "The disk is full." },
+            Sources = [screen],
+        };
+
+        HealthReport health = HealthEndpoint.Health(_status, _ => 100L << 20);
+
+        Assert.Equal("problem", health.Status);
+        Assert.Equal(["recording: The disk is full.", "screen1: the PC is locked", "only 100 MB free where the recordings go"], health.Problems);
+    }
+
+    [Fact]
+    public void The_metrics_are_in_the_prometheus_format_with_each_stream_labelled()
+    {
+        _status.VideoStats = [("screen1", new VideoStats { FramesCaptured = 120, FramesUnchanged = 100, KeyFrames = 4 })];
+
+        string metrics = HealthEndpoint.Metrics(_status, _ => Plenty);
+
+        Assert.Contains("# TYPE capture_frames_captured_total counter\ncapture_frames_captured_total{stream=\"screen1\"} 120\n", metrics);
+        Assert.Contains("capture_frames_unchanged_total{stream=\"screen1\"} 100\n", metrics);
+        Assert.Contains("capture_recording{state=\"stopped\"} 1\n", metrics);
+        Assert.Contains($"capture_free_bytes {Plenty}\n", metrics);
+        Assert.Contains("capture_problems 0\n", metrics);
+    }
+
+    [Fact]
+    public void The_status_needs_the_token_but_not_remote_control()
+    {
+        var settings = new StreamSettings(IPAddress.Loopback, 8081, [], null, H264Profile.Baseline, RemoteControl: false, Token: "a-test-token-0123");
+
+        Assert.Null(ViewerAccess.Refusal("the status", "a-test-token-0123", null, "localhost:8081", settings, needsControl: false));
+        Assert.NotNull(ViewerAccess.Refusal("the status", null, null, "localhost:8081", settings, needsControl: false));
+        Assert.NotNull(ViewerAccess.Refusal("control requests", "a-test-token-0123", null, "localhost:8081", settings));
+    }
+}

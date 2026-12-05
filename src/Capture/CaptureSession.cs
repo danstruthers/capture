@@ -290,6 +290,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
     public (string Folder, IReadOnlyList<RecordedFile> Files) GetRecordings() => (_recorder.Folder, _recorder.GetFiles());
 
+    public IReadOnlyList<(string Id, VideoStats Stats)> GetVideoStats() => [.. _pipelines.Select(pipeline => (pipeline.Id, pipeline.GetStats()))];
+
     /// <summary>
     /// Hides an area of the screens from now on, moves one, changes how it looks or sounds, or
     /// stops. An area is cut to the screens being captured. Every screen's stream, recorded or

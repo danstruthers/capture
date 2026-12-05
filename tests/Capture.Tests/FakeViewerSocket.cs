@@ -137,7 +137,8 @@ internal sealed class FakeRemoteControl : IRemoteControl
     /// <summary>Set to refuse every request with this message.</summary>
     public string? Refusal { get; set; }
 
-    public StateMessage GetState() => new(
+    /// <summary>What <see cref="GetState"/> gives: a stopped recording, streaming, nothing wrong.</summary>
+    public StateMessage State { get; set; } = new(
         RemoteControl: true,
         ScreenLayout.Separate,
         new RecordingInfo(RecordingState.Stopped, [], @"C:\Videos\Capture", 0, 0, null),
@@ -147,6 +148,8 @@ internal sealed class FakeRemoteControl : IRemoteControl
         AudioInfo.Off,
         new CameraState(null, 30, null, null, []),
         PrivacyInfo.None);
+
+    public StateMessage GetState() => State;
 
     public void Execute(CommandRequest command) => Handle(command);
 
@@ -158,6 +161,11 @@ internal sealed class FakeRemoteControl : IRemoteControl
     public (string Folder, IReadOnlyList<RecordedFile> Files) Recordings { get; set; } = (@"C:\Videos\Capture", []);
 
     public (string Folder, IReadOnlyList<RecordedFile> Files) GetRecordings() => Recordings;
+
+    /// <summary>What <see cref="GetVideoStats"/> gives.</summary>
+    public IReadOnlyList<(string Id, VideoStats Stats)> VideoStats { get; set; } = [];
+
+    public IReadOnlyList<(string Id, VideoStats Stats)> GetVideoStats() => VideoStats;
 
     private void Handle(object request)
     {

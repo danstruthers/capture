@@ -14,12 +14,25 @@ using AppLog = Capture.Log;
 
 namespace Capture.Output;
 
-/// <summary>What viewers may ask the capture client to do, and what they are told about it.</summary>
-internal interface IRemoteControl
+/// <summary>What the capture client tells its clients about itself; reading it changes nothing.</summary>
+internal interface ICaptureStatus
 {
     /// <summary>What the capture client is doing now.</summary>
     StateMessage GetState();
 
+    /// <summary>The folder recordings go to, and the files this run has recorded (never anything else in the folder).</summary>
+    (string Folder, IReadOnlyList<RecordedFile> Files) GetRecordings();
+
+    /// <summary>Each stream's running totals, by stream id; subtract two to get rates.</summary>
+    IReadOnlyList<(string Id, VideoStats Stats)> GetVideoStats();
+}
+
+/// <summary>
+/// What clients may ask the capture client to do (viewers over the WebSocket, programs over HTTP,
+/// and this PC's command line; see <see cref="ControlRequests"/>), besides reading its status.
+/// </summary>
+internal interface IRemoteControl : ICaptureStatus
+{
     /// <summary>Throws <see cref="RefusedException"/>, with a message for the person who asked, if it cannot be done.</summary>
     void Execute(CommandRequest command);
 
@@ -28,9 +41,6 @@ internal interface IRemoteControl
 
     /// <summary>Throws <see cref="RefusedException"/> likewise.</summary>
     void Redact(RedactRequest request);
-
-    /// <summary>The folder recordings go to, and the files this run has recorded (never anything else in the folder).</summary>
-    (string Folder, IReadOnlyList<RecordedFile> Files) GetRecordings();
 }
 
 /// <summary>The server cannot listen on its port: another program has it, or it is not allowed.</summary>
@@ -150,6 +160,10 @@ internal sealed class StreamServer : IDisposable
                 if (RecordingDownloads.Handles(request.Request.Url.AbsolutePath))
                 {
                     RecordingDownloads.Serve(request, this);
+                }
+                else if (HealthEndpoint.Handles(request.Request.Url.AbsolutePath))
+                {
+                    HealthEndpoint.Serve(request, this);
                 }
                 else
                 {

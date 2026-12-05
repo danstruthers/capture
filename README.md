@@ -144,6 +144,13 @@ capture --pause pci                       # pause the recording, for a reason; c
   any program with that key: Ctrl, Alt, Shift or Win with a letter, digit, F1-F24, Pause or
   ScrollLock, then optionally the reason, `Ctrl+Alt+P/pci` (otherwise `manual`). A key another
   program already has is refused, with a warning.
+- For monitoring, `GET /health?token=...` says how the capture client is doing, as JSON: the
+  recording and streaming state, the free space, and what is wrong now (a stream that cannot be
+  captured, a recording that stopped by itself, a lost audio device, less than 1 GB free), with
+  status `200` when all is well and `503` when not. `GET /metrics?token=...` gives the same and
+  each stream's running totals (pictures taken, unchanged, encoded, dropped; bytes) in the
+  Prometheus text format. They only read, so they answer with `--no-remote-control` too; the token
+  and the address checks apply as for the page.
 - `--log-file` adds the log to the end of a file, each line with its date, and errors with their
   full details. Output redirected to a file also gets dated lines.
 - In the capture client's console window, **R** starts or stops recording, **P** pauses or
@@ -586,7 +593,8 @@ the PC itself, `capture --pause` and `capture --resume` do the same without the 
   name was pointed at this PC (DNS rebinding) is turned away. Programs that are not browsers are
   not restricted by this.
 - The page cannot be shown in another site's frame (`frame-ancestors 'none'`), and nothing else
-  is served but the page's own files and the recordings.
+  is served but the page's own files, the recordings, control requests (`POST /control`) and the
+  status (`/health`, `/metrics`).
 - The recordings (`GET /recordings`, the list as JSON, and `GET /recordings/{id}`, a finished
   file) are only the files this run of the capture client has recorded, never anything else in
   the folder. They, and control requests over HTTP (`POST /control`), are served only with the token, only when viewers may control the capture
