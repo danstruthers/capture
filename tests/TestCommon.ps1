@@ -14,12 +14,14 @@ function Get-CaptureExe([string]$configuration) {
     return $exe
 }
 
-# A new folder under the temp directory for a run's files, with an empty capture.json in it, so
-# that a local capture.json cannot change what is tested.
+# A new folder under the temp directory for a run's files, with a capture.json of its own in it, so
+# that a local capture.json cannot change what is tested. It turns the tray icon off: a capture
+# client the script ends by force would leave its icon behind until the mouse passes over it (a
+# check turns it on for a run that ends by itself).
 function New-WorkFolder([string]$name) {
     $work = Join-Path ([IO.Path]::GetTempPath()) "$name-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
     New-Item -ItemType Directory -Force $work | Out-Null
-    Set-Content -Path (Join-Path $work 'capture.json') -Value '{}'
+    Set-Content -Path (Join-Path $work 'capture.json') -Value '{ "tray": false }'
     return $work
 }
 

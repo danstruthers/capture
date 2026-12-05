@@ -72,6 +72,16 @@ internal static class StartupNotices
     }
 
     /// <summary>
+    /// The viewer page's address on this PC, with <paramref name="token"/> if there is one: the first
+    /// address <see cref="Log"/> gives (this PC's own when the server listens on every address).
+    /// </summary>
+    public static string ViewerAddress(Options options, string? token)
+    {
+        string url = ServerAddresses.ViewerAddresses(options.Bind, options.Port, options.UsesTls)[0].Url;
+        return token is null ? url : $"{url}?token={token}";
+    }
+
+    /// <summary>
     /// Settings that let others see more than a capture client on its own PC normally shows, each
     /// said once at startup, whether it came from the command line or a capture.json: listening
     /// beyond this PC, and doing so without TLS; letting any web page connect; and saving to

@@ -55,6 +55,17 @@ internal static class Program
             return 0;
         }
 
+        // capture --install-logon-task [options] and --uninstall-logon-task: sets up Task Scheduler, and ends.
+        if (options.InstallLogonTask)
+        {
+            return LogonTask.Install(args, LogonTaskTarget.Current(), LogonTask.RunSchtasks, Console.Out, Console.Error);
+        }
+
+        if (options.UninstallLogonTask)
+        {
+            return LogonTask.Uninstall(LogonTaskTarget.Current(), LogonTask.RunSchtasks, Console.Out, Console.Error);
+        }
+
         if (options.Stop)
         {
             return StopSignal.Send(options.Port, TimeSpan.FromSeconds(60));
@@ -236,6 +247,9 @@ internal static class Program
             // capture --pause and --resume from another console or a script, and --pause-key from any program.
             using IDisposable controlPipe = ControlPipe.Listen(options.Port, session);
             using PauseHotkey? pauseKey = options.PauseKey is { } key ? PauseHotkey.Start(key, session) : null;
+
+            // The notification-area icon: the state for the person at this PC, and a menu; its Quit stops as Ctrl+C does.
+            using TrayIcon? tray = options.Tray ? TrayIcon.Start(session, stopRequested.Set) : null;
 
             string keys = ConsoleKeys.Start(session, stopRequested.Set) ? $" Keys: {ConsoleKeys.Help}." : string.Empty;
             Log.Info(options.DurationSeconds is { } duration

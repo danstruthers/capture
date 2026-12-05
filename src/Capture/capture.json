@@ -62,6 +62,11 @@
   // (manual, pci, privacy or break). None unless set.
   // "pauseKey": "Ctrl+Alt+P/pci",
 
+  // An icon in the notification area shows whether this PC is being recorded and whether anyone
+  // is watching; its menu pauses, resumes, starts and stops the recording, opens the viewer and
+  // quits. On unless set to false.
+  // "tray": true,
+
   // Rules that keep windows out of the capture by themselves: pause the recording while a window is
   // in the foreground, or cover every such window wherever it is. See Privacy rules in the README.
   // "privacyRule": ["redact:pci/blur; window=*Payment*", "pause:pci; process=keepass.exe"],

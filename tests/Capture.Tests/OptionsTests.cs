@@ -119,6 +119,14 @@ public sealed class OptionsTests : IDisposable
     }
 
     [Fact]
+    public void The_viewer_address_on_this_PC_has_the_full_token()
+    {
+        Assert.Equal("http://127.0.0.1:8081/", StartupNotices.ViewerAddress(Load(), token: null));
+        Assert.Equal("http://127.0.0.1:9000/?token=made-up-token", StartupNotices.ViewerAddress(Load("--port", "9000", "--bind", "0.0.0.0"), "made-up-token"));
+        Assert.Equal("https://192.168.1.20:8081/?token=made-up-token", StartupNotices.ViewerAddress(Load("--bind", "192.168.1.20", "--cert", "server.pfx"), "made-up-token"));
+    }
+
+    [Fact]
     public void Settings_that_widen_who_can_watch_are_warned_about()
     {
         Assert.Empty(StartupNotices.ExposureWarnings(Load(), token: null));
@@ -261,6 +269,39 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal("Ctrl+Alt+P", Options.Load(["--config", Config("""{ "pauseKey": "Ctrl+Alt+P" }""")]).PauseKey?.Text);
         Assert.Contains("Ctrl+Alt+P", Assert.Throws<ArgumentException>(() => Load("--pause-key", "P")).Message);
         Assert.Null(Load().PauseKey);
+    }
+
+    [Fact]
+    public void The_tray_icon_is_on_unless_switched_off()
+    {
+        Assert.True(Load().Tray);
+        Assert.False(Load("--no-tray").Tray);
+        Assert.False(Load("--tray=false").Tray);
+        Assert.False(Options.Load(["--config", Config("""{ "tray": false }""")]).Tray);
+        Assert.True(Options.Load(["--config", Config("""{ "tray": false }"""), "--tray"]).Tray);
+    }
+
+    [Fact]
+    public void The_logon_task_is_installed_with_the_options_beside_it_which_are_checked_as_for_a_start()
+    {
+        Options install = Load("--install-logon-task", "--port", "9000", "--no-tray");
+        Assert.True(install.InstallLogonTask);
+        Assert.False(install.UninstallLogonTask);
+        Assert.Equal(9000, install.Port);
+        Assert.True(Load("--uninstall-logon-task").UninstallLogonTask);
+        Assert.False(Load().InstallLogonTask);
+
+        // A task that could never run is refused now, not at the next sign-in.
+        Assert.Contains("nothing to do", Assert.Throws<ArgumentException>(() => Load("--install-logon-task", "--no-server", "--no-record")).Message);
+        Assert.Contains("--stop", Assert.Throws<ArgumentException>(() => Load("--install-logon-task", "--stop")).Message);
+        Assert.Contains("--list-devices", Assert.Throws<ArgumentException>(() => Load("--install-logon-task", "--list-devices")).Message);
+        Assert.Contains("--uninstall-logon-task", Assert.Throws<ArgumentException>(() => Load("--install-logon-task", "--uninstall-logon-task")).Message);
+        Assert.Contains("--pause", Assert.Throws<ArgumentException>(() => Load("--uninstall-logon-task", "--pause", "pci")).Message);
+        Assert.True(Load("--uninstall-logon-task", "--no-server", "--no-record").UninstallLogonTask);
+
+        // Not settings: a configuration file that had one would install or remove the task at every start.
+        Assert.Contains("command line", Assert.Throws<ArgumentException>(() => Options.Load(["--config", Config("""{ "installLogonTask": true }""")])).Message);
+        Assert.Contains("command line", Assert.Throws<ArgumentException>(() => Options.Load(["--config", Config("""{ "uninstallLogonTask": true }""")])).Message);
     }
 
     [Fact]

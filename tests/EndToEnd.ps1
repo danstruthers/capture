@@ -217,11 +217,11 @@ try {
         Assert-That "capture $($info.Option) exits with 0 and prints what it is for" ($run.ExitCode -eq 0 -and $missing.Count -eq 0) "exit code $($run.ExitCode); missing: $($missing -join ', ')"
     }
 
-    Write-Host 'Recording on its own, and stopping by itself'
+    Write-Host 'Recording on its own, with the tray icon, and stopping by itself'
     $unattended = Join-Path $work 'unattended'
     $unattendedLog = Join-Path $work 'unattended.log'
     $run = Start-Process -FilePath $captureExe -WorkingDirectory $work -PassThru -Wait -WindowStyle Hidden `
-        -ArgumentList @('--config', $config, '--no-server', '--duration', '5', '--segment', '2', '--layout', 'desktop', '--output-dir', $unattended, '-o', 'short.mp4', '--stats', '1', '--encoder', $Encoder) `
+        -ArgumentList @('--config', $config, '--no-server', '--duration', '5', '--segment', '2', '--layout', 'desktop', '--output-dir', $unattended, '-o', 'short.mp4', '--stats', '1', '--encoder', $Encoder, '--tray') `
         -RedirectStandardOutput $unattendedLog -RedirectStandardError "$unattendedLog.err"
     $lines = @(Get-Content $unattendedLog)
     $files = @(Get-ChildItem $unattended -Filter 'short-*.mp4' -ErrorAction SilentlyContinue)
@@ -230,6 +230,7 @@ try {
     Assert-That 'every segment is saved, and says so' ($files.Count -ge 2 -and $saved.Count -eq $files.Count -and -not ($files | Where-Object Length -lt 10KB)) "files: $(($files | ForEach-Object { "$($_.Name) $($_.Length) bytes" }) -join ', '); 'Saved' lines: $($saved.Count)"
     $negative = @($lines | Select-String '(?<![\w.])-\d+(\.\d+)? (fps|kbit/s|samples/s)')
     Assert-That 'the status line shows its figures, and none of them negative' (($lines | Select-String ' fps( \(\d+% unchanged\))?, capture ') -and $negative.Count -eq 0) ($negative -join ' / ')
+    Assert-That 'the tray icon is shown, saying what it is for' ([bool]($lines | Select-String -SimpleMatch 'The tray icon shows whether this PC is being recorded')) (@($lines | Select-String 'tray') -join ' / ')
 
     # Viewers have to give this: a check below also makes sure that one without it is turned away.
     $token = "end-to-end-$([guid]::NewGuid().ToString('N'))"

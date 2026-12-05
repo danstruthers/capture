@@ -188,6 +188,25 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
     public RecordingState RecordingState => _recorder.State;
 
+    /// <summary>
+    /// Raised on the update thread after each update, at least once a second, with what the person
+    /// at this PC is shown (<see cref="GetPresence"/>): for the tray icon.
+    /// </summary>
+    public event Action<PresenceState>? PresenceUpdated;
+
+    /// <summary>
+    /// The viewer page's address with the token that lets a viewer watch and control, the first one
+    /// the startup log gives (<see cref="StartupNotices.ViewerAddress"/>); null without the server.
+    /// </summary>
+    public string? ViewerAddress => _server is null ? null : StartupNotices.ViewerAddress(_options, _viewerToken);
+
+    /// <summary>What the person at this PC is shown of the capture: whether it records, who watches, whether the camera is on.</summary>
+    public PresenceState GetPresence()
+    {
+        RecordingStatus status = _recorder.GetStatus();
+        return new PresenceState(status.State, status.PauseReason, _server?.ViewerCount, _camera.Pipeline is { IsCapturing: true });
+    }
+
     public void Start()
     {
         _server?.Start();
@@ -789,13 +808,10 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                     CheckRecording();
                     UpdateDemand();
                     BroadcastState();
-                    _presence.KeepAwake(_recorder.State != RecordingState.Stopped);
-                    _presence.ShowTitle(ConsolePresence.Title(
-                        _recorder.State,
-                        _recorder.GetStatus().PauseReason,
-                        _server?.ViewerCount,
-                        _camera.Pipeline is { IsCapturing: true },
-                        _privacyControl.Describe()));
+                    PresenceState presence = GetPresence();
+                    _presence.KeepAwake(presence.Recording != RecordingState.Stopped);
+                    _presence.ShowTitle(ConsolePresence.Title(presence.Recording, presence.PauseReason, presence.Viewers, presence.CameraOn, _privacyControl.Describe()));
+                    PresenceUpdated?.Invoke(presence);
                 }
                 catch (Exception ex)
                 {

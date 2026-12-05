@@ -73,6 +73,8 @@ capture --output-dir D:\Recordings        # save recordings somewhere other than
 capture --bind 0.0.0.0                    # viewers on other PCs too: see "Watching from another PC"
 capture --bind 0.0.0.0 --cert capture.pfx # ... over HTTPS and WSS (the password in CAPTURE_CERT_PASSWORD)
 capture --view-token <secret>             # a second token that may only watch: see Security
+capture --no-tray                         # no icon in the notification area: see "Running unattended"
+capture --install-logon-task --segment 600   # start like this at each sign-in: see "Running unattended"
 ```
 
 `capture --help` lists every option, and `capture --version` prints the version and the commit it
@@ -108,6 +110,7 @@ lists the rest.
   "port": 8081,
   "redact": ["1:0,1040,1920,40/gray"], // areas always hidden (black, white, gray or blur); see Privacy
   "privacyRule": ["redact:pci/blur; window=*Payment*"], // windows kept out by themselves; see Privacy
+  "tray": true,                  // the notification-area icon that shows the recording; false for none
   "token": "choose-a-long-secret", // viewers open http://host:8081/?token=…; see Security
   "viewToken": "another-long-secret", // a second token, with which viewers may only watch
   "cert": "C:\\Certificates\\capture.pfx" // serve HTTPS and WSS; the password in "certPassword" or CAPTURE_CERT_PASSWORD
@@ -147,7 +150,33 @@ For a recording that runs on its own (a scheduled task, a long session nobody wa
 capture --no-server --segment 600 --keep-days 30 --output-dir D:\Recordings --log-file D:\Recordings\capture.log
 capture --stop                            # from another console or a script: stop it cleanly
 capture --pause pci                       # pause the recording, for a reason; capture --resume goes on
+capture --install-logon-task --segment 600 --keep-days 30   # start like this each time you sign in
+capture --uninstall-logon-task            # ... and no longer
 ```
+
+- `capture --install-logon-task [options]` makes a Task Scheduler task, for your own account, that
+  starts capture each time you sign in to Windows, with the options given beside the flag, and
+  then ends without starting a capture. The options are checked as for a start, so a mistake shows
+  now rather than at the next sign-in; `capture.json` next to `capture.exe` still supplies the
+  defaults, so they can live there instead. The task starts `capture.exe` in the folder the
+  command was run in, so that relative paths, and a `capture.json` there, mean the same then. It
+  runs in your desktop session (a Windows service could not capture it), with your ordinary
+  rights (not elevated), on battery power too, and with no time limit; its console window opens
+  with it. Running the command again replaces the task with the new options, and
+  `capture --uninstall-logon-task` removes it. The task is called `capture at sign-in (<user
+  name>)`, and is registered with `schtasks.exe` from an XML definition (schtasks' own options
+  cannot lift Task Scheduler's three-day time limit or its battery conditions).
+- While capture runs, an icon in the notification area shows the person at the PC whether they
+  are being recorded: a red dot while recording, amber with two bars while paused, and a grey ring
+  when not recording, with a blue dot in its corner while anyone watches. Its tooltip says the
+  same in words, with the pause reason and how many are watching. Its menu, on a right or left
+  click, pauses (for the reason `manual`) and resumes, starts and stops the recording, opens the
+  viewer page (with the token, when the server is on), and quits as Ctrl+C does; the recordings'
+  event logs say that the tray icon asked. Windows may first put a new icon among the hidden ones
+  (under the ^ on the taskbar); drag it onto the taskbar to keep it in sight. `--no-tray`
+  (`"tray": false`) turns it off. Whether recording has to be shown to the person being recorded
+  is a matter of local law and workplace policy, not something this program decides: the icon is
+  on unless it is turned off.
 
 - `--keep-days 30` deletes recordings older than 30 days, and `--max-folder-gb 200` the oldest
   while the recordings take more than 200 GB, at startup and every hour, so that the disk does not
@@ -833,6 +862,7 @@ against the published advisories. Dependabot proposes package updates weekly.
 
 ```
 src/Capture/            the capture client: options, the capture session that wires it together, the status line,
+                        the tray icon and the logon task,
                         pauses and privacy (redactions, things paused on their own)
   Video/                screens and capture areas, capture (desktop duplication, GDI, HDR conversion),
                         cameras, conversion, H.264 encoders and JPEG, the video pipeline, the PAUSED card, redaction boxes and blur

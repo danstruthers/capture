@@ -395,6 +395,28 @@ public sealed class CaptureSessionTests : IDisposable
     }
 
     [FactNeeding(Needs.MediaFoundation)]
+    public void What_the_person_at_the_PC_is_shown_follows_the_recording()
+    {
+        var machine = new FakeSessionHost(screens: 1);
+        using CaptureSession session = Session(machine);
+        var shown = new System.Collections.Concurrent.ConcurrentQueue<PresenceState>();
+        session.PresenceUpdated += shown.Enqueue;
+        Assert.Null(session.ViewerAddress); // --no-server: no viewer page to open
+
+        session.Start();
+        var recording = new PresenceState(RecordingState.Recording, null, null, false);
+        Assert.True(SpinWait.SpinUntil(() => shown.LastOrDefault() == recording, Patience), $"shown: {shown.LastOrDefault()}");
+
+        session.Execute(new CommandRequest(CommandTarget.Recording, CommandAction.Pause, PauseReason.Break));
+        var paused = new PresenceState(RecordingState.Paused, PauseReason.Break, null, false);
+        Assert.True(SpinWait.SpinUntil(() => shown.LastOrDefault() == paused, Patience), $"shown: {shown.LastOrDefault()}");
+        Assert.Equal(paused, session.GetPresence());
+
+        session.Execute(new CommandRequest(CommandTarget.Recording, CommandAction.Stop));
+        Assert.True(SpinWait.SpinUntil(() => shown.LastOrDefault().Recording == RecordingState.Stopped, Patience), $"shown: {shown.LastOrDefault()}");
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
     public void Privacy_rules_cover_the_windows_they_match_and_pause_the_recording_while_one_is_in_the_foreground()
     {
         var machine = new FakeSessionHost(screens: 2);

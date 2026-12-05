@@ -158,6 +158,12 @@ internal sealed class Options
                 (o, name, value) => o.StatsSeconds = ParseDouble(name, value, 0, 3600)),
             Value("--log-file", "<file>", "Also write the log to this file, added to the end, with dates and the full details of errors. Environment variables work: %LOCALAPPDATA%\\capture.log",
                 (o, name, value) => o.LogFile = ParseFile(name, value)),
+            Switch("--tray", "No icon in the notification area. The icon shows whether this PC is being recorded and whether anyone is watching; its menu pauses, resumes, starts and stops the recording, opens the viewer and quits.",
+                (o, on) => o.Tray = on, shownOff: true),
+            Switch("--install-logon-task", "Start capture each time you sign in to Windows, with the other options on this command line, through a Task Scheduler task of your own (not elevated, no time limit), then end. Run it again to change the options.",
+                (o, on) => o.InstallLogonTask = on, commandLineOnly: true),
+            Switch("--uninstall-logon-task", "Remove the task --install-logon-task made, then end",
+                (o, on) => o.UninstallLogonTask = on, commandLineOnly: true),
             Switch("--stop", $"Stop the capture client that listens on --port (default {DefaultPort}) as Ctrl+C would, and wait until its recordings are saved",
                 (o, on) => o.Stop = on, commandLineOnly: true),
             Value("--pause", "<reason>", $"Pause the recording of the capture client that listens on --port, for a reason: {EnumNames.List<PauseReason>()}",
@@ -323,6 +329,15 @@ internal sealed class Options
 
     /// <summary>--pause-key: the key that pauses and resumes the recording from any program; null for none.</summary>
     public PauseKey? PauseKey { get; private set; }
+
+    /// <summary>--tray: whether a notification-area icon shows the recording's state, with a menu (<see cref="TrayIcon"/>). On unless --no-tray.</summary>
+    public bool Tray { get; private set; } = true;
+
+    /// <summary>--install-logon-task: register a Task Scheduler task that starts capture with the other options at each sign-in, instead of starting (<see cref="LogonTask"/>).</summary>
+    public bool InstallLogonTask { get; private set; }
+
+    /// <summary>--uninstall-logon-task: remove that task instead of starting.</summary>
+    public bool UninstallLogonTask { get; private set; }
 
     public bool Verbose { get; private set; }
 
@@ -841,7 +856,32 @@ internal sealed class Options
 
     private void Validate()
     {
-        if (Help || ShowVersion || ListDevices)
+        if (Help || ShowVersion)
+        {
+            return;
+        }
+
+        if (InstallLogonTask || UninstallLogonTask)
+        {
+            string flag = InstallLogonTask ? "--install-logon-task" : "--uninstall-logon-task";
+            string? other = (InstallLogonTask && UninstallLogonTask ? "--uninstall-logon-task" : null)
+                ?? (Stop ? "--stop" : null)
+                ?? (PauseRequest is not null ? "--pause" : null)
+                ?? (ResumeRequest ? "--resume" : null)
+                ?? (MarkRequest is not null ? "--mark" : null)
+                ?? (ListDevices ? "--list-devices" : null);
+            if (other is not null)
+            {
+                throw new ArgumentException($"{flag} cannot go with {other}.");
+            }
+
+            if (UninstallLogonTask)
+            {
+                return;
+            }
+        }
+
+        if (ListDevices)
         {
             return;
         }
