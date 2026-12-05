@@ -101,7 +101,7 @@ public sealed unsafe class CameraRowCopyTests
         {
             fixed (byte* destination = picture)
             {
-                CameraCapturer.CopyRows(buffer, defaultStride, Width, Height, destination);
+                CameraReader.CopyRows(buffer, defaultStride, Width, Height, destination);
             }
         }
         finally
@@ -127,7 +127,7 @@ public sealed unsafe class CameraRowCopyTests
             {
                 fixed (byte* destination = picture)
                 {
-                    CameraCapturer.CopyRows(buffer, defaultStride, Width, Height, destination);
+                    CameraReader.CopyRows(buffer, defaultStride, Width, Height, destination);
                 }
             });
 
