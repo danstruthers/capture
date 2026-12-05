@@ -1,7 +1,5 @@
 using Capture.Interop;
 using TerraFX.Interop.Windows;
-using static TerraFX.Interop.Windows.MF;
-using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Audio;
 
@@ -31,7 +29,11 @@ internal sealed record AudioDeviceInfo(string Id, string Name, AudioDeviceKind K
     public int Number { get; init; }
 }
 
-/// <summary>What <see cref="AudioDeviceSupervisor"/> needs from the audio devices. Tests put their own devices in its place.</summary>
+/// <summary>
+/// What the capture client needs from the audio devices: <see cref="AudioDeviceSupervisor"/> to
+/// find and open them, and the capture session to list them for viewers. <see cref="AudioDevices.System"/>
+/// is this PC's; tests put stand-ins in its place.
+/// </summary>
 internal interface IAudioEndpoints
 {
     /// <summary>The ID of Windows' default device of a kind, or null when there is none.</summary>
@@ -54,8 +56,10 @@ internal interface IAudioEndpoints
 /// </summary>
 internal static unsafe class AudioDevices
 {
+    /// <summary>This PC's audio devices, as the supervisor and the session use them.</summary>
     public static readonly IAudioEndpoints System = new SystemEndpoints();
 
+    /// <summary>How device IDs compare: Windows' endpoint IDs, in any letter case.</summary>
     public static StringComparer IdComparer => StringComparer.OrdinalIgnoreCase;
 
     /// <summary>"recording device" or "playback device".</summary>
@@ -166,28 +170,6 @@ internal static unsafe class AudioDevices
     /// <summary>The device with this id or whole name, or else the one device whose name contains it (see <see cref="DeviceLookup"/>); null if none does. Throws if several do.</summary>
     internal static AudioDeviceInfo? FindByName(IReadOnlyList<AudioDeviceInfo> devices, string selector) =>
         DeviceLookup.ByIdOrName(devices, selector, device => device.Id, device => device.Name, "audio devices", "the device number");
-
-    /// <summary>A Media Foundation source for a recording device.</summary>
-    public static IMFMediaSource* OpenInput(AudioDeviceInfo device)
-    {
-        IMFAttributes* attributes = Mf.CreateAttributes(2);
-        try
-        {
-            Mf.Check(
-                Mf.SetGuid(attributes, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_AUDCAP_GUID),
-                "Set device source type");
-            Mf.Check(
-                Mf.SetString(attributes, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_AUDCAP_ENDPOINT_ID, device.Id),
-                "Select audio device");
-            IMFMediaSource* source = null;
-            Mf.Check(MFCreateDeviceSource(attributes, &source), $"Open audio device ({device.Name})");
-            return source;
-        }
-        finally
-        {
-            Com.Release(attributes);
-        }
-    }
 
     /// <summary>eConsole: the device Windows' sound settings call the default.</summary>
     private static string? GetDefaultId(IMMDeviceEnumerator* enumerator, AudioDeviceKind kind)
