@@ -54,6 +54,13 @@
   // "keepDays": 30,
   // "maxFolderGb": 200,
 
+  // Move each recording, once it is finished, with its event log, to another folder or a share,
+  // checked against its SHA-256 before it is deleted here. While the share cannot be reached the
+  // files wait here and are tried again, also at the next start. "copyMode": "copy" keeps them
+  // here as well, for "keepDays" and "maxFolderGb" to delete. Not moved unless set.
+  // "copyTo": "\\\\fileserver\\recordings\\%COMPUTERNAME%",
+  // "copyMode": "move",
+
   // Whether recording and streaming start at launch. Either can be started later from a viewer.
   // "record": true,
   // "stream": true,

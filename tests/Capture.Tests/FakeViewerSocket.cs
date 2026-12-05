@@ -167,6 +167,11 @@ internal sealed class FakeRemoteControl : IRemoteControl
 
     public IReadOnlyList<(string Id, VideoStats Stats)> GetVideoStats() => VideoStats;
 
+    /// <summary>What <see cref="GetOffload"/> gives: null, as without --copy-to.</summary>
+    public OffloadStatus? Offload { get; set; }
+
+    public OffloadStatus? GetOffload() => Offload;
+
     private void Handle(object request)
     {
         Requests.Enqueue(request);

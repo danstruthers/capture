@@ -10,7 +10,8 @@ namespace Capture.Output;
 /// capture client has recorded (<see cref="RecordingsList"/>, as JSON), and GET /recordings/{id}
 /// downloads a finished one. Only those files, never anything else in the folder, and only to a
 /// client that could control the capture: one with the full token, not the view-only one
-/// (<see cref="ViewerAccess"/>).
+/// (<see cref="ViewerAccess"/>). A file moved off this PC (--copy-to, <see cref="RecordingOffload"/>)
+/// stays in the list, saying where it went; asking for it is answered 410 Gone, with that place.
 /// </summary>
 internal static class RecordingDownloads
 {
@@ -43,8 +44,17 @@ internal static class RecordingDownloads
         }
 
         if (!int.TryParse(rest, NumberStyles.None, CultureInfo.InvariantCulture, out int id)
-            || files.FirstOrDefault(file => file.Id == id) is not { } found
-            || SizeOf(found.Path) is null)
+            || files.FirstOrDefault(file => file.Id == id) is not { } found)
+        {
+            return new Refusal(404, "There is no such recording. GET /recordings lists them.");
+        }
+
+        if (found.MovedTo is { } moved)
+        {
+            return new Refusal(410, $"That file has been moved off this PC, to {moved.Path} (--copy-to). Fetch it from there.");
+        }
+
+        if (SizeOf(found.Path) is null)
         {
             return new Refusal(404, "There is no such recording. GET /recordings lists them.");
         }
@@ -134,8 +144,11 @@ internal static class RecordingDownloads
         }
     }
 
+    /// <summary>A file for the list: as it is in the folder, or where it was moved to; null if it is not there (any more).</summary>
     private static RecordingFileInfo? Describe(RecordedFile file) =>
-        SizeOf(file.Path) is { } bytes ? new RecordingFileInfo(file.Id, Path.GetFileName(file.Path), bytes, file.Started, file.Finished) : null;
+        file.MovedTo is { } moved ? new RecordingFileInfo(file.Id, Path.GetFileName(file.Path), moved.Bytes, file.Started, file.Finished, moved.Path)
+        : SizeOf(file.Path) is { } bytes ? new RecordingFileInfo(file.Id, Path.GetFileName(file.Path), bytes, file.Started, file.Finished)
+        : null;
 
     /// <summary>The file's size, or null if it is not there (any more): moved, deleted, or not yet created.</summary>
     private static long? SizeOf(string path)

@@ -119,6 +119,10 @@ internal sealed class Options
                 (o, name, value) => o.KeepDays = ParseDouble(name, value, 0.01, 36_500)),
             Value("--max-folder-gb", "<GB>", "Delete the oldest recordings while they take more than this, at startup and every hour (the same files as --keep-days).",
                 (o, name, value) => o.MaxFolderGigabytes = ParseDouble(name, value, 0.01, 1_000_000)),
+            Value("--copy-to", "<folder>", "Move each recording file, once it is finished, with its event log, to this folder or share (\\\\server\\share\\path), checked against its SHA-256 before it is deleted here. Files wait here while it cannot be reached, and are tried again (also at the next start). Environment variables work: \\\\server\\recordings\\%COMPUTERNAME%. none for no copying.",
+                (o, name, value) => o.CopyTo = ParseCopyTo(name, value)),
+            Value("--copy-mode", "<mode>", "move or copy (default: move). copy keeps the local files once they are copied, for --keep-days and --max-folder-gb to delete.",
+                (o, name, value) => o.CopyMode = ParseEnum<OffloadMode>(name, value)),
             Switch("--overwrite", "Replace the output file if it exists", (o, on) => o.Overwrite = on),
             Switch("--record", "Do not start recording at launch (a viewer can start it)", (o, on) => o.Record = on, shownOff: true),
             Value("--pause-key", "<keys>", $"A key that pauses and resumes the recording from any program, e.g. Ctrl+Alt+P: Ctrl, Alt, Shift or Win with a letter, digit, F1-F24, Pause or ScrollLock; then optionally /reason ({EnumNames.List<PauseReason>()}; default manual), e.g. Ctrl+Alt+P/pci",
@@ -259,6 +263,15 @@ internal sealed class Options
 
     /// <summary>--max-folder-gb: the oldest recordings are deleted while they take more than this many GB; null for no limit.</summary>
     public double? MaxFolderGigabytes { get; private set; }
+
+    /// <summary>--copy-to: the folder or share each finished recording is moved (or copied) to, as a full path; null for none (<see cref="RecordingOffload"/>).</summary>
+    public string? CopyTo { get; private set; }
+
+    /// <summary>--copy-mode: whether the local files are deleted once they are copied to <see cref="CopyTo"/>, or kept.</summary>
+    public OffloadMode CopyMode { get; private set; } = OffloadMode.Move;
+
+    /// <summary>The folder the recording files are written to: <see cref="OutputDirectory"/>, or that of a full --output path.</summary>
+    public string RecordingFolder => Output is null ? OutputDirectory : Path.GetDirectoryName(Path.GetFullPath(Output, OutputDirectory))!;
 
     public bool Record { get; private set; } = true;
 
@@ -747,6 +760,34 @@ internal sealed class Options
         return folder;
     }
 
+    /// <summary>
+    /// The --copy-to folder as a full path, or null for "none" (or "off", or false in the
+    /// configuration file), so that the command line can undo the configuration file. Whether it can
+    /// be reached is not asked here: a share may be offline now, and asking could take long.
+    /// </summary>
+    private static string? ParseCopyTo(string name, string text)
+    {
+        if (text.Trim().ToLowerInvariant() is "none" or "off" or "false")
+        {
+            return null;
+        }
+
+        string folder = ExpandVariables(name, text).Trim();
+        if (folder.Length == 0)
+        {
+            throw new ArgumentException($"{name} needs a folder, or none.");
+        }
+
+        try
+        {
+            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            throw new ArgumentException($"{name} is not a usable folder (got '{text}'): {ex.Message}");
+        }
+    }
+
     /// <summary>A file to write to, as a full path.</summary>
     private static string ParseFile(string name, string text)
     {
@@ -910,6 +951,11 @@ internal sealed class Options
         if (CertificatePassword is not null && CertificateFile is null)
         {
             throw new ArgumentException("--cert-password is the password of a --cert file, and no --cert was given.");
+        }
+
+        if (CopyTo is not null && string.Equals(Path.TrimEndingDirectorySeparator(CopyTo), Path.TrimEndingDirectorySeparator(RecordingFolder), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException($"--copy-to has to be another folder than the one the recordings are saved in ({RecordingFolder}).");
         }
     }
 

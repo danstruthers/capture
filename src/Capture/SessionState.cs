@@ -21,7 +21,7 @@ internal static class SessionState
             Math.Round(status.Duration / (double)MediaClock.TicksPerSecond, 1),
             status.Bytes,
             status.Problem,
-            files.Count(file => file.Finished),
+            files.Count(file => file.Finished) + files.Count(file => file.MovedTo is not null), // a move changes the list too
             status.PauseReason);
 
     /// <summary>One stream of the "sources" part, watched by <paramref name="viewers"/> viewers.</summary>

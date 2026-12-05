@@ -99,7 +99,7 @@ function showRecordings(url, list, problem) {
     const item = document.createElement('li');
     item.dataset.id = file.id;
     let name;
-    if (file.finished) {
+    if (file.finished && !file.movedTo) {
       name = document.createElement('a');
       name.href = recordingsAddress(url, file.id);
       name.download = file.name;
@@ -110,9 +110,11 @@ function showRecordings(url, list, problem) {
     name.textContent = file.name;
     const detail = document.createElement('span');
     detail.className = 'recording-detail';
-    detail.textContent = file.finished
-      ? `${formatBytes(file.bytes)} · ${new Date(file.started).toLocaleTimeString()}`
-      : 'being recorded';
+    detail.textContent = file.movedTo
+      ? `${formatBytes(file.bytes)} · moved to ${file.movedTo}`
+      : file.finished
+        ? `${formatBytes(file.bytes)} · ${new Date(file.started).toLocaleTimeString()}`
+        : 'being recorded';
     item.append(name, detail);
     items.push(item);
   }

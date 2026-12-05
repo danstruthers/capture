@@ -70,6 +70,7 @@ capture --audio-device 2 --audio-device Headphones   # particular devices (numbe
 capture --video-mode jpeg                 # JPEG pictures instead of WebRTC
 capture --no-server -o demo.mp4           # just record: demo-screen1.mp4, … (demo.mp4 with one stream)
 capture --output-dir D:\Recordings        # save recordings somewhere other than Videos\Capture
+capture --copy-to \\fileserver\recordings # move each finished file to a share: see "Running unattended"
 capture --bind 0.0.0.0                    # viewers on other PCs too: see "Watching from another PC"
 capture --bind 0.0.0.0 --cert capture.pfx # ... over HTTPS and WSS (the password in CAPTURE_CERT_PASSWORD)
 capture --view-token <secret>             # a second token that may only watch: see Security
@@ -104,6 +105,7 @@ lists the rest.
   "audioChannels": "mono",       // "mono", or "split": recording devices left, playback devices right
   "outputDir": "D:\\Recordings", // where recordings are saved (default: Capture in Videos)
   "container": "fmp4",           // "fmp4" (fragmented: survives a crash) or "mp4" (the usual layout)
+  "copyTo": "\\\\fileserver\\recordings\\%COMPUTERNAME%", // move each finished file there; see Running unattended
   "record": true,                // start recording at launch
   "stream": true,                // start streaming at launch
   "bind": "127.0.0.1",
@@ -152,6 +154,7 @@ capture --stop                            # from another console or a script: st
 capture --pause pci                       # pause the recording, for a reason; capture --resume goes on
 capture --install-logon-task --segment 600 --keep-days 30   # start like this each time you sign in
 capture --uninstall-logon-task            # ... and no longer
+capture --segment 600 --copy-to \\fileserver\recordings\%COMPUTERNAME%   # move each finished file to a share
 ```
 
 - `capture --install-logon-task [options]` makes a Task Scheduler task, for your own account, that
@@ -181,6 +184,13 @@ capture --uninstall-logon-task            # ... and no longer
 - `--keep-days 30` deletes recordings older than 30 days, and `--max-folder-gb 200` the oldest
   while the recordings take more than 200 GB, at startup and every hour, so that the disk does not
   fill and stop the recording (see [Recording](#recording)).
+- `--copy-to \\fileserver\recordings\%COMPUTERNAME%` moves each recording file, once it is
+  finished, with its event log, to that folder or share, so that recordings reach central storage
+  without anyone downloading them; with `--segment 600` that is every 10 minutes. Each copy is
+  checked against the file's SHA-256 before the file here is deleted, and a share that cannot be
+  reached (offline, full, access denied) only makes the files wait here and be tried again, also
+  at the next start. `--copy-mode copy` keeps the files here as well, for `--keep-days` and
+  `--max-folder-gb` to delete. See [Recording](#recording) for the details.
 - `--segment 600` starts a new file every 10 minutes, which keeps files a manageable size. Every
   file is finalized on stop, Ctrl+C, `capture --stop`, closing the console window, signing out
   and shutting Windows down; one that is not (a crash, the process killed) still plays up to its
@@ -200,10 +210,16 @@ capture --uninstall-logon-task            # ... and no longer
   program already has is refused, with a warning.
 - For monitoring, `GET /health?token=...` says how the capture client is doing, as JSON: the
   recording and streaming state, the free space, and what is wrong now (a stream that cannot be
-  captured, a recording that stopped by itself, a lost audio device, less than 1 GB free), with
-  status `200` when all is well and `503` when not. `GET /metrics?token=...` gives the same and
+  captured, a recording that stopped by itself, a lost audio device, less than 1 GB free, a
+  finished recording that has waited an hour or more for `--copy-to`), with
+  status `200` when all is well and `503` when not. With `--copy-to` it also has `offload`:
+  `destination`, `mode` (`move` or `copy`), `waiting` (finished files not yet moved there),
+  `oldestWaitSeconds` (how long the one waiting longest has waited, in this run), `offloaded`
+  (files moved or copied this run) and `lastError` (why the last try failed, while a file waits; otherwise
+  null); without it, `offload` is null. `GET /metrics?token=...` gives the same and
   each stream's running totals (pictures taken, unchanged, encoded, dropped; bytes) in the
-  Prometheus text format. They only read, so they answer with `--no-remote-control` too, and to
+  Prometheus text format, with `capture_offload_waiting`, `capture_offload_oldest_wait_seconds`
+  and `capture_offloaded_total` for `--copy-to`. They only read, so they answer with `--no-remote-control` too, and to
   the view-only token (`--view-token`) as well as the full one; the address checks apply as for
   the page.
 - `--log-file` adds the log to the end of a file, each line with its date, and errors with their
@@ -466,6 +482,43 @@ PCM of the mix is encoded as AAC-LC (96 kbit/s, the lowest rate the Microsoft AA
   logged. Only files the capture client names, in its output folder (`capture-<date>-<time>...mp4`,
   or the `-o` name's own files: `take.mp4`, `take-2-screen1.mp4`, ...), and never one being
   written; a file open in a player is passed over until the next hour.
+- `--copy-to <folder>` (`"copyTo"`) moves each recording file, once it is finished, and its event
+  log to another folder or a share (`\\server\share\path`; environment variables work, so
+  `\\fileserver\recordings\%COMPUTERNAME%` keeps each PC's files apart). A file counts as finished
+  once it has been finalized and its event log written for the last time, with the file's SHA-256:
+  at the end of each segment, part or recording, and on stop. Then, on a thread of its own:
+  - the file is copied to a temporary name at the destination (`name.mp4.copying`), read back,
+    and checked against the SHA-256 its event log recorded (and its size); only then is it renamed
+    to its own name, its event log put beside it (also checked), and the two deleted here. A copy
+    that does not match is deleted and tried again later, and the file here is never deleted
+    unless its copy has been checked. A file here that no longer matches the SHA-256 its own event
+    log recorded is not moved at all, and an error says so.
+  - Names are kept. If the destination has a different file of that name, the file gets a number
+    there instead of replacing it: `name (2).mp4`, with `name (2).events.json` (the event log
+    inside still names the file as it was recorded).
+  - A destination that cannot be reached (a share offline, a full disk, access denied) is tried
+    again after 10 seconds, then after twice as long each time, up to every 10 minutes; so is a
+    file that failed on its own (open in another program, say). The problem is logged once, as a
+    warning, until moving works again; each file moved is logged.
+  - At startup the destination is created if need be and written to once, to warn straight away
+    if it cannot be; the capture starts and records either way, since a share can be offline for
+    a while (a laptop away from the office). Only a `--copy-to` that is the recordings' own folder
+    is refused.
+  - Files still waiting when the capture client stops are given up to 10 more seconds, then left
+    here; the next start picks them up, with any other file of this program's names in the folder
+    whose event log says it was finished (never one being written, by this or another capture
+    client, and never one without an event log).
+  - `--copy-mode copy` (`"copyMode": "copy"`) copies the same way but keeps the files here, for
+    `--keep-days` and `--max-folder-gb` to delete in time. A file kept here is found again at the
+    next start, and seen to be at the destination already (the same size, and the same event log
+    beside it) without being read back again. With either mode, retention leaves a file alone
+    until it has been moved or copied.
+  - `GET /recordings` (and the viewer's list) still lists a file of this run once it has been
+    moved, with its size and `movedTo`, the path it was moved to; asking to download it is
+    answered `410 Gone`, saying where it went. `GET /health` reports the backlog (see
+    [Running unattended](#running-unattended)).
+  - Recordings moved to another computer can be watched by whoever can read that folder; the
+    capture client warns about that at startup.
 - A name an earlier run left in the folder is passed over (`-part3` after an old `-part2`)
   unless `--overwrite` is given.
 - Beside each file is its event log, `name.events.json`: what happened in the file and when, so
@@ -631,7 +684,7 @@ The parts of the state:
 
 | Part | Fields |
 |---|---|
-| `recording` | `state` (`stopped`, `recording`, `paused`), `files` (the file names being written), `folder` (where they are saved, on the capture PC), `seconds` (recorded, pauses included, across all its files: segments, parts and changes of streams), `bytes`, `problem` (why the last recording stopped by itself: a write error or too little space; null once a new one starts), `saved` (how many files this run has finished: when it changes, a client that lists them asks again; the list is at `GET /recordings`, see Security), `pauseReason` (while paused, why: `manual`, `pci`, `privacy` or `break`; otherwise null) |
+| `recording` | `state` (`stopped`, `recording`, `paused`), `files` (the file names being written), `folder` (where they are saved, on the capture PC), `seconds` (recorded, pauses included, across all its files: segments, parts and changes of streams), `bytes`, `problem` (why the last recording stopped by itself: a write error or too little space; null once a new one starts), `saved` (how many files this run has finished, plus those moved off the PC by `--copy-to`: when it changes, a client that lists them asks again; the list is at `GET /recordings`, see Security), `pauseReason` (while paused, why: `manual`, `pci`, `privacy` or `break`; otherwise null) |
 | `streaming` | `state` (`stopped`, `streaming`, `paused`), `viewers` (clients being sent media), `clients` (clients connected) |
 | `video` | `mode` (`h264` or `jpeg`), `frameRate` (the screens'), `jpegQuality`, `bitrateKbps` (the bit rate set for every stream; null when each works its own out, which its source's `bitrateKbps` says) |
 | each of `sources` | `id` (`screen1`, `screen2`, …, `desktop` or `camera`), `number` (the screen number, 0 for the desktop, 100 for the camera), `kind` (`screen`, `desktop` or `camera`), `name`, `monitor` (for a screen, the name of the monitor showing it, when Windows has one), `screens`, `primary`, position and size on the desktop (`left`, `top`, `width`, `height`; for the camera 0, 0 and its picture size), the encoded size (`videoWidth`, `videoHeight`), `frameRate`, `bitrateKbps`, `capturing` (whether anything uses it), `viewers` (clients receiving it), `capture` (the capture method, for the camera its mode: `camera, NV12 1920x1080 at 30 fps`), `encoder`, `hardware`, and `problem` (why its pictures are missing, frozen or wrong: the PC is locked, a screen in HDR mode whose picture cannot be converted, a camera that stopped; null when they are fine) |
@@ -720,7 +773,7 @@ the PC itself, `capture --pause` and `capture --resume` do the same without the 
   is served but the page's own files, the recordings, control requests (`POST /control`) and the
   status (`/health`, `/metrics`).
 - The recordings (`GET /recordings`, the list as JSON, and `GET /recordings/{id}`, a finished
-  file) are only the files this run of the capture client has recorded, never anything else in
+  file; one moved off the PC by `--copy-to` is listed with `movedTo` and answered `410`) are only the files this run of the capture client has recorded, never anything else in
   the folder. They, and control requests over HTTP (`POST /control`), are served only with the
   full token (not the view-only one), only when viewers may control the capture
   (not with `--no-remote-control`), and only to a client that reached the capture client by an IP
@@ -746,7 +799,7 @@ the PC itself, `capture --pause` and `capture --resume` do the same without the 
   error, or when one send to it has waited for 10 seconds (a suspended browser, a computer gone to
   sleep), so that it no longer keeps its screens captured.
 - At startup the capture client warns about each setting that lets others see more: listening
-  beyond this PC, doing so without TLS, `--allow-origin *`, and recordings saved in a shared folder or on a network
+  beyond this PC, doing so without TLS, `--allow-origin *`, and recordings saved or moved (`--copy-to`) to a shared folder or a network
   drive. It also says when `capture.json` was found in the current folder, since whoever can put
   a file there can change the settings.
 - With a certificate (`--cert` with a `.pfx` file, or `--cert-thumbprint` for one in the Windows

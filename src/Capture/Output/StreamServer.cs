@@ -30,6 +30,9 @@ internal interface ICaptureStatus
 
     /// <summary>Each stream's running totals, by stream id; subtract two to get rates.</summary>
     IReadOnlyList<(string Id, VideoStats Stats)> GetVideoStats();
+
+    /// <summary>How moving the finished recordings off this PC (--copy-to) is doing; null when they are not.</summary>
+    OffloadStatus? GetOffload();
 }
 
 /// <summary>

@@ -185,6 +185,30 @@ public sealed class OptionsTests : IDisposable
     }
 
     [Fact]
+    public void Finished_recordings_can_be_moved_or_copied_to_another_folder()
+    {
+        Options none = Load();
+        Assert.Null(none.CopyTo);
+        Assert.Equal(OffloadMode.Move, none.CopyMode);
+
+        Options share = Load("--copy-to", @"\\fileserver\recordings\%USERNAME%\", "--copy-mode", "copy");
+        Assert.Equal($@"\\fileserver\recordings\{Environment.UserName}", share.CopyTo);
+        Assert.Equal(OffloadMode.Copy, share.CopyMode);
+        Assert.Contains("moved to another computer", Assert.Single(StartupNotices.ExposureWarnings(Load("--copy-to", @"\\fileserver\recordings", "--no-server"), token: null)));
+
+        // The command line undoes the file's.
+        string config = Config("""{ "copyTo": "D:\\Archive", "copyMode": "move" }""");
+        Assert.Equal(@"D:\Archive", Options.Load(["--config", config]).CopyTo);
+        Assert.Null(Options.Load(["--config", config, "--copy-to", "none"]).CopyTo);
+        Assert.Empty(StartupNotices.ExposureWarnings(Options.Load(["--config", config, "--no-server"]), token: null)); // a local folder
+
+        Assert.Contains("another folder than", Assert.Throws<ArgumentException>(() => Load("--output-dir", @"D:\Recordings", "--copy-to", @"D:\Recordings\")).Message);
+        Assert.Contains("another folder than", Assert.Throws<ArgumentException>(() => Load("--output-dir", @"D:\Recordings", "-o", @"E:\Takes\take.mp4", "--copy-to", @"E:\Takes")).Message);
+        Assert.Contains("move or copy", Assert.Throws<ArgumentException>(() => Load("--copy-mode", "delete")).Message);
+        Assert.Contains("needs a value", Assert.Throws<ArgumentException>(() => Load("--copy-to")).Message);
+    }
+
+    [Fact]
     public void The_container_can_be_the_usual_mp4_layout()
     {
         Assert.Equal(ContainerFormat.Mp4, Load("--container", "mp4").Container);

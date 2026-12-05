@@ -32,7 +32,7 @@ internal sealed record StateMessage(
 /// <param name="Folder">The folder on the capture PC the files are saved in.</param>
 /// <param name="Seconds">Recorded so far, pauses included, across all the recording's files.</param>
 /// <param name="Problem">Why the last recording stopped by itself (a write error, a full disk); null once a new one starts.</param>
-/// <param name="Saved">How many files this run of the capture client has finished: when it changes, a viewer that lists them (GET /recordings) asks again.</param>
+/// <param name="Saved">How many files this run of the capture client has finished, and moved off the PC (--copy-to): when it changes, a viewer that lists them (GET /recordings) asks again.</param>
 /// <param name="PauseReason">Why it is paused (the reason the PAUSED card shows); null unless it is.</param>
 internal sealed record RecordingInfo(RecordingState State, IReadOnlyList<string> Files, string Folder, double Seconds, long Bytes, string? Problem, int Saved = 0, PauseReason? PauseReason = null);
 
@@ -44,7 +44,8 @@ internal sealed record RecordingsList(string Folder, IReadOnlyList<RecordingFile
 /// <param name="Name">The file name, without its folder.</param>
 /// <param name="Bytes">Its size now.</param>
 /// <param name="Finished">Whether it is complete. Only complete files can be downloaded.</param>
-internal sealed record RecordingFileInfo(int Id, string Name, long Bytes, DateTimeOffset Started, bool Finished);
+/// <param name="MovedTo">Where it was moved to off the capture PC (--copy-to), as a full path there; it can no longer be downloaded from the capture client. Null if it was not moved.</param>
+internal sealed record RecordingFileInfo(int Id, string Name, long Bytes, DateTimeOffset Started, bool Finished, string? MovedTo = null);
 
 /// <param name="Viewers">Clients being sent media right now.</param>
 /// <param name="Clients">Clients connected.</param>

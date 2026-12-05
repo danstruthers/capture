@@ -20,7 +20,8 @@ internal readonly record struct RecordingStatus(RecordingState State, IReadOnlyL
 /// <summary>A file this recorder has written, or is writing.</summary>
 /// <param name="Id">Identifies it among the files of this run of the program: 1 for the first.</param>
 /// <param name="Finished">Whether it is complete: its video has ended and it has been finalized.</param>
-internal sealed record RecordedFile(int Id, string Path, DateTimeOffset Started, bool Finished);
+/// <param name="MovedTo">Where it was moved to off this PC (--copy-to), so that it is no longer at <paramref name="Path"/>; null if it was not. The recorder never sets it: the capture session adds it (<see cref="RecordingOffload"/>).</param>
+internal sealed record RecordedFile(int Id, string Path, DateTimeOffset Started, bool Finished, MovedFile? MovedTo = null);
 
 /// <summary>
 /// Records the encoded streams to MP4 files: one file per video stream, each with the audio
@@ -167,6 +168,14 @@ internal sealed class Mp4Recorder : IDisposable
 
     /// <summary>Raised after the recording state or its files change, including when a write error stops the recording.</summary>
     public event Action? StateChanged;
+
+    /// <summary>
+    /// Raised once a file is complete, with its path: the file has been finalized and its event log
+    /// written for the last time, with the file's size and SHA-256 (<see cref="RecordingJournal.Finish"/>),
+    /// so that neither changes again. It is raised on a background thread, after the file is marked
+    /// finished in <see cref="GetFiles"/>, and before <see cref="Dispose"/> returns.
+    /// </summary>
+    public event Action<string>? FileFinished;
 
     public RecordingState State
     {
@@ -857,7 +866,10 @@ internal sealed class Mp4Recorder : IDisposable
         }
     }
 
-    /// <summary>Finishes the file in the background, then its event log (its length, size and SHA-256).</summary>
+    /// <summary>
+    /// Finishes the file in the background, then its event log (its length, size and SHA-256), and
+    /// then says so (<see cref="FileFinished"/>).
+    /// </summary>
     private void FinishLaterLocked(Segment segment)
     {
         _finalizing.RemoveAll(task => task.IsCompleted);
@@ -872,6 +884,8 @@ internal sealed class Mp4Recorder : IDisposable
             {
                 MarkFinished(segment.Id);
             }
+
+            FileFinished?.Invoke(segment.File.Path);
         }));
     }
 

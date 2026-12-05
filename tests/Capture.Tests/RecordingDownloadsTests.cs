@@ -10,6 +10,7 @@ public sealed class RecordingDownloadsTests : IDisposable
 {
     private const string Token = "a-test-token-0123";
     private const string ViewToken = "a-view-token-4567";
+    private const string MovedTo = @"\\fileserver\recordings\take-3.mp4"; // where --copy-to moved file 5
     private static readonly IReadOnlySet<string> ThisPc = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "CAPTURE-PC" };
 
     private readonly string _folder = Directory.CreateTempSubdirectory("capture-downloads-").FullName;
@@ -28,24 +29,25 @@ public sealed class RecordingDownloadsTests : IDisposable
             new RecordedFile(2, Path.Combine(_folder, "take-screen2.mp4"), started, Finished: true),
             new RecordedFile(3, Path.Combine(_folder, "deleted-since.mp4"), started, Finished: true),
             new RecordedFile(4, Path.Combine(_folder, "take-2.mp4"), started.AddMinutes(5), Finished: false),
+            new RecordedFile(5, Path.Combine(_folder, "take-3.mp4"), started.AddMinutes(10), Finished: true, new MovedFile(MovedTo, 4000)),
         ]);
     }
 
     public void Dispose() => Directory.Delete(_folder, recursive: true);
 
     [Fact]
-    public void The_list_has_only_this_runs_files_that_are_still_there_newest_first()
+    public void The_list_has_only_this_runs_files_that_are_still_there_or_were_moved_newest_first()
     {
         var listing = Assert.IsType<RecordingDownloads.Listing>(Decide("/recordings"));
 
         Assert.Equal(_folder, listing.List.Folder);
         Assert.Equal(
-            [(4, "take-2.mp4", 300L, false), (2, "take-screen2.mp4", 2000L, true), (1, "take-screen1.mp4", 1000L, true)],
-            listing.List.Files.Select(file => (file.Id, file.Name, file.Bytes, file.Finished)));
+            [(5, "take-3.mp4", 4000L, true, MovedTo), (4, "take-2.mp4", 300L, false, null), (2, "take-screen2.mp4", 2000L, true, null), (1, "take-screen1.mp4", 1000L, true, null)],
+            listing.List.Files.Select(file => (file.Id, file.Name, file.Bytes, file.Finished, file.MovedTo)));
 
         JsonElement json = JsonDocument.Parse(ViewerProtocol.Serialize(listing.List)).RootElement;
         Assert.Equal(["files", "folder"], json.EnumerateObject().Select(p => p.Name).Order());
-        Assert.Equal(["bytes", "finished", "id", "name", "started"], json.GetProperty("files")[0].EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(["bytes", "finished", "id", "movedTo", "name", "started"], json.GetProperty("files")[0].EnumerateObject().Select(p => p.Name).Order());
     }
 
     [Fact]
@@ -62,9 +64,18 @@ public sealed class RecordingDownloadsTests : IDisposable
     [InlineData("/recordings/not-recorded-here.mp4", 404)]
     [InlineData("/recordings/-1", 404)]
     [InlineData("/recordings/4", 409)]             // still being recorded
+    [InlineData("/recordings/5", 410)]             // moved off this PC
     public void Anything_else_is_not_served(string path, int status)
     {
         Assert.Equal(status, Assert.IsType<RecordingDownloads.Refusal>(Decide(path)).Status);
+    }
+
+    [Fact]
+    public void A_file_moved_off_this_pc_says_where_it_went()
+    {
+        RecordingDownloads.Refusal refusal = Assert.IsType<RecordingDownloads.Refusal>(Decide("/recordings/5"));
+        Assert.Equal(410, refusal.Status);
+        Assert.Contains(MovedTo, refusal.Message);
     }
 
     [Theory]

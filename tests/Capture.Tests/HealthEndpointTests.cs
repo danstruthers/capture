@@ -54,6 +54,33 @@ public sealed class HealthEndpointTests
     }
 
     [Fact]
+    public void Recordings_waiting_long_to_be_moved_off_the_pc_are_a_problem_and_the_backlog_is_measured()
+    {
+        Assert.Null(HealthEndpoint.Health(_status, _ => Plenty).Offload); // without --copy-to
+
+        _status.Offload = new OffloadStatus(@"\\fileserver\recordings", OffloadMode.Move, 2, TimeSpan.FromMinutes(20), 12, null);
+        HealthReport waiting = HealthEndpoint.Health(_status, _ => Plenty);
+        Assert.Equal("ok", waiting.Status); // a short wait is how it goes
+        Assert.Equal(new OffloadReport(@"\\fileserver\recordings", OffloadMode.Move, 2, 1200, 12, null), waiting.Offload);
+
+        _status.Offload = new OffloadStatus(@"\\fileserver\recordings", OffloadMode.Move, 3, TimeSpan.FromMinutes(95), 12, @"\\fileserver\recordings cannot be reached: The network path was not found.");
+        HealthReport stuck = HealthEndpoint.Health(_status, _ => Plenty);
+        Assert.Equal("problem", stuck.Status);
+        Assert.Equal(
+            [@"3 finished recordings not yet moved to \\fileserver\recordings, the oldest waiting 1 h 35 min: \\fileserver\recordings cannot be reached: The network path was not found."],
+            stuck.Problems);
+
+        string json = ViewerProtocol.Serialize(stuck);
+        Assert.Contains("\"offload\":{\"destination\":\"\\\\\\\\fileserver\\\\recordings\",\"mode\":\"move\",\"waiting\":3,\"oldestWaitSeconds\":5700,\"offloaded\":12,", json);
+
+        string metrics = HealthEndpoint.Metrics(_status, _ => Plenty);
+        Assert.Contains("# TYPE capture_offload_waiting gauge\ncapture_offload_waiting 3\n", metrics);
+        Assert.Contains("capture_offload_oldest_wait_seconds 5700\n", metrics);
+        Assert.Contains("# TYPE capture_offloaded_total counter\ncapture_offloaded_total 12\n", metrics);
+        Assert.Contains("capture_problems 1\n", metrics);
+    }
+
+    [Fact]
     public void The_status_needs_the_token_but_not_remote_control()
     {
         var settings = new StreamSettings(IPAddress.Loopback, 8081, [], null, H264Profile.Baseline, RemoteControl: false, Token: "a-test-token-0123");

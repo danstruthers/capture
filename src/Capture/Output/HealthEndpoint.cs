@@ -11,7 +11,8 @@ namespace Capture.Output;
 /// <param name="Status">"ok", or "problem" when <paramref name="Problems"/> has any.</param>
 /// <param name="RecordedSeconds">The recording's length so far; 0 while stopped.</param>
 /// <param name="FreeBytes">Free space where the recordings go; null when it cannot be told.</param>
-/// <param name="Problems">What is wrong now, for people: a stream that cannot be captured, a recording that stopped by itself, a device lost, little room left.</param>
+/// <param name="Problems">What is wrong now, for people: a stream that cannot be captured, a recording that stopped by itself, a device lost, little room left, recordings that have waited long to be moved off the PC.</param>
+/// <param name="Offload">How moving the finished recordings off the PC (--copy-to) is doing; null without it.</param>
 internal sealed record HealthReport(
     string Status,
     string Version,
@@ -21,7 +22,17 @@ internal sealed record HealthReport(
     StreamingState Streaming,
     int Clients,
     long? FreeBytes,
-    IReadOnlyList<string> Problems);
+    IReadOnlyList<string> Problems,
+    OffloadReport? Offload = null);
+
+/// <summary>The offloading's part of GET /health (<see cref="OffloadStatus"/>).</summary>
+/// <param name="Destination">Where the files go (--copy-to).</param>
+/// <param name="Mode">"move" or "copy" (--copy-mode).</param>
+/// <param name="Waiting">Files finished and not yet moved or copied there.</param>
+/// <param name="OldestWaitSeconds">How long the one waiting longest has waited, in this run; 0 when none waits.</param>
+/// <param name="Offloaded">Files this run has moved or copied there.</param>
+/// <param name="LastError">Why the last try failed, while a file it was about still waits; null otherwise.</param>
+internal sealed record OffloadReport(string Destination, OffloadMode Mode, int Waiting, double OldestWaitSeconds, int Offloaded, string? LastError);
 
 /// <summary>
 /// The capture client's health and running totals over HTTP, for monitoring many PCs: GET /health
@@ -37,6 +48,9 @@ internal static class HealthEndpoint
 
     /// <summary>Less free space than this is a problem: recording stops at 500 MB.</summary>
     internal const long LowFreeSpace = 1L << 30;
+
+    /// <summary>A finished recording that has waited this long to be moved off the PC (--copy-to) is a problem.</summary>
+    internal static readonly TimeSpan StuckOffload = TimeSpan.FromHours(1);
 
     /// <summary>Whether a GET of this path is for this endpoint.</summary>
     public static bool Handles(string path) =>
@@ -68,6 +82,14 @@ internal static class HealthEndpoint
             problems.Add($"only {free / 1_048_576} MB free where the recordings go");
         }
 
+        OffloadStatus? offload = status.GetOffload();
+        if (offload is { Waiting: > 0 } && offload.OldestWait >= StuckOffload)
+        {
+            string done = offload.Mode == OffloadMode.Move ? "moved" : "copied";
+            string why = offload.LastError is { } error ? $": {error}" : string.Empty;
+            problems.Add($"{offload.Waiting} finished recording{(offload.Waiting == 1 ? string.Empty : "s")} not yet {done} to {offload.Destination}, the oldest waiting {Describe(offload.OldestWait)}{why}");
+        }
+
         return new HealthReport(
             problems.Count == 0 ? "ok" : "problem",
             state.Version,
@@ -77,8 +99,14 @@ internal static class HealthEndpoint
             state.Streaming.State,
             state.Streaming.Clients,
             free,
-            problems);
+            problems,
+            offload is null ? null : new OffloadReport(
+                offload.Destination, offload.Mode, offload.Waiting, Math.Round(offload.OldestWait.TotalSeconds), offload.Offloaded, offload.LastError));
     }
+
+    /// <summary>"40 min", "3 h 5 min".</summary>
+    private static string Describe(TimeSpan span) =>
+        span.TotalHours >= 1 ? $"{(int)span.TotalHours} h {span.Minutes} min" : $"{(int)span.TotalMinutes} min";
 
     /// <summary>The health and each stream's running totals, in the Prometheus text format.</summary>
     internal static string Metrics(ICaptureStatus status, Func<string, long?> freeSpace)
@@ -109,6 +137,12 @@ internal static class HealthEndpoint
         }
 
         Gauge("capture_problems", "What is wrong now (GET /health says what).", health.Problems.Count);
+        if (health.Offload is { } offload)
+        {
+            Gauge("capture_offload_waiting", "Finished recordings not yet moved or copied to --copy-to.", offload.Waiting);
+            Gauge("capture_offload_oldest_wait_seconds", "How long the finished recording waiting longest for --copy-to has waited.", offload.OldestWaitSeconds);
+            Metric("capture_offloaded_total", "counter", "Recordings moved or copied to --copy-to.", [(string.Empty, offload.Offloaded)]);
+        }
 
         IReadOnlyList<(string Id, VideoStats Stats)> streams = status.GetVideoStats();
         void Counter(string name, string help, Func<VideoStats, double> value) =>

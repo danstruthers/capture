@@ -47,6 +47,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private readonly AudioMixer? _audio;
     private readonly Mp4Recorder _recorder;
     private readonly RecordingRetention? _retention; // --keep-days and --max-folder-gb
+    private readonly RecordingOffload? _offload; // --copy-to
     private readonly StreamServer? _server;
     private readonly string? _viewerToken; // what viewers have to give to watch and control: --token, or one made up
     private readonly object _layoutLock = new();
@@ -119,12 +120,21 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             _recorder.StateChanged += OnStateChanged;
             _recorder.InForce = _privacyControl.InForce;
             Log.Info($"Recordings are saved in {_recorder.Folder}");
+            IEnumerable<string> BeingWritten() => _recorder.GetFiles().Where(file => !file.Finished).Select(file => file.Path);
+            if (options.CopyTo is { } copyTo)
+            {
+                // Made first: it finds what an earlier run left, which retention then leaves alone until it is offloaded.
+                _offload = new RecordingOffload(copyTo, options.CopyMode, _recorder.Folder, _recorder.IsRecordingFile, BeingWritten);
+                _offload.Changed += OnStateChanged;
+                _recorder.FileFinished += _offload.Enqueue;
+            }
+
             if (options.KeepDays is not null || options.MaxFolderGigabytes is not null)
             {
                 _retention = new RecordingRetention(
                     _recorder.Folder,
                     _recorder.IsRecordingFile,
-                    () => _recorder.GetFiles().Where(file => !file.Finished).Select(file => file.Path),
+                    () => BeingWritten().Concat(_offload?.Waiting ?? []),
                     options.KeepDays,
                     options.MaxFolderGigabytes);
             }
@@ -173,6 +183,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
             _camera.Pipeline?.Dispose();
             _recorder?.Dispose();
+            _offload?.Dispose();
             _audio?.Dispose();
             throw;
         }
@@ -259,7 +270,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         new(
             RemoteControl: _options.RemoteControl,
             Layout: _layout,
-            Recording: SessionState.Recording(_recorder.GetStatus(), _recorder.Folder, _recorder.GetFiles()),
+            Recording: SessionState.Recording(_recorder.GetStatus(), _recorder.Folder, GetRecordings().Files),
             Streaming: new StreamingInfo(_server?.State ?? StreamingState.Stopped, _server?.ViewerCount ?? 0, _server?.ClientCount ?? 0),
             Video: new VideoInfo(_server?.Mode ?? _options.VideoMode, _frameRate, _videoSettings.JpegQuality, _videoSettings.BitrateBps / 1000),
             Sources: [.. _pipelines.Select(pipeline => SessionState.Source(pipeline, _server?.ViewersOf(pipeline.Id) ?? 0))],
@@ -290,9 +301,13 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         }
     }
 
-    public (string Folder, IReadOnlyList<RecordedFile> Files) GetRecordings() => (_recorder.Folder, _recorder.GetFiles());
+    /// <summary>The recorder's files, each with where it was moved to if it was (--copy-to).</summary>
+    public (string Folder, IReadOnlyList<RecordedFile> Files) GetRecordings() =>
+        (_recorder.Folder, [.. _recorder.GetFiles().Select(file => file.Finished && _offload?.MovedTo(file.Path) is { } moved ? file with { MovedTo = moved } : file)]);
 
     public IReadOnlyList<(string Id, VideoStats Stats)> GetVideoStats() => [.. _pipelines.Select(pipeline => (pipeline.Id, pipeline.GetStats()))];
+
+    public OffloadStatus? GetOffload() => _offload?.GetStatus();
 
     /// <inheritdoc cref="PrivacyControl.Redact"/>
     public void Redact(RedactRequest request)
@@ -513,6 +528,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         // while, and the files must not wait for that.
         Step("audio", () => _audio?.Dispose());
         Step("recorder", _recorder.Dispose);
+        Step("offload", () => _offload?.Dispose()); // after the recorder, whose last files it takes (for a few seconds)
         Step("retention", () => _retention?.Dispose());
         Step("server", () => _server?.Dispose());
         Log.Debug($"Shut down: {string.Join(", ", steps)}.");
