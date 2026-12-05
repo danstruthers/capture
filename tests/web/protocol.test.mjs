@@ -1,0 +1,63 @@
+// The viewer page's protocol helpers (src/Capture/wwwroot/protocol.js): reading binary media
+// messages and building the messages and addresses the page sends.
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, isDefaultDeviceEntry, parseMediaMessage, pcmSamples, PICTURE_MESSAGE,
+  recordingsAddress, redactMessage, restartMessage, selectMessage,
+} from '../../src/Capture/wwwroot/protocol.js';
+
+test('a binary media message is read by its header', () => {
+  const message = parseMediaMessage(new Uint8Array([1, 3, 16, 0, 0, 0, 0, 0, 0, 0, 0xAB, 0xCD]).buffer);
+  assert.equal(message.type, PICTURE_MESSAGE);
+  assert.equal(message.number, 3);
+  assert.deepEqual([...message.payload], [0xAB, 0xCD]);
+});
+
+test('a message shorter than its header is not read at all', () => {
+  assert.equal(parseMediaMessage(new Uint8Array(9).buffer), null);
+});
+
+test('a message with only a header has an empty payload', () => {
+  const message = parseMediaMessage(new Uint8Array([2, 0, 0, 0, 0, 0, 0, 0, 0, 0]).buffer);
+  assert.equal(message.type, AUDIO_MESSAGE);
+  assert.equal(message.payload.length, 0);
+});
+
+test('PCM samples are 16-bit little-endian, wherever the payload starts', () => {
+  const message = parseMediaMessage(new Uint8Array([2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x00, 0xFF, 0x7F, 0x00, 0x80]).buffer);
+  assert.deepEqual([...pcmSamples(message.payload)], [1, 32767, -32768]);
+});
+
+test('the messages the page sends carry what they are given', () => {
+  assert.deepEqual(selectMessage(['screen1'], true), { type: 'select', sources: ['screen1'], audio: true, video: null });
+  assert.deepEqual(selectMessage([], false, 'jpeg'), { type: 'select', sources: [], audio: false, video: 'jpeg' });
+  assert.deepEqual(restartMessage(4), { type: 'restart', session: 4 });
+  assert.deepEqual(redactMessage('remove', { redaction: 2 }), { type: 'redact', action: 'remove', redaction: 2 });
+  assert.deepEqual(redactMessage('clear'), { type: 'redact', action: 'clear' });
+  assert.deepEqual(configureMessage({ frameRate: 15 }), { type: 'configure', frameRate: 15 });
+});
+
+test('a command gives its reason only when it has one', () => {
+  assert.deepEqual(commandMessage('recording', 'pause', 'pci'), { type: 'command', target: 'recording', action: 'pause', reason: 'pci' });
+  assert.deepEqual(commandMessage('streaming', 'pause', undefined), { type: 'command', target: 'streaming', action: 'pause' });
+  assert.deepEqual(commandMessage('screen', 'resume', null, { screen: 2 }), { type: 'command', target: 'screen', action: 'resume', screen: 2 });
+});
+
+test('a pop-out asks for its one stream and no audio as it connects', () => {
+  assert.equal(addressFor('ws://pc:8081/?token=abc', 'screen2'), 'ws://pc:8081/?token=abc&select=screen2&audio=0');
+});
+
+test('the recordings are fetched from the capture client connected to, with its token', () => {
+  assert.equal(recordingsAddress('ws://pc:8081/?token=abc&select=screen1'), 'http://pc:8081/recordings?token=abc');
+  assert.equal(recordingsAddress('wss://pc/', 3), 'https://pc/recordings/3');
+  assert.equal(recordingsAddress('http://pc/'), null);
+  assert.equal(recordingsAddress('not an address'), null);
+});
+
+test('the default device entries are told apart from the devices', () => {
+  assert.equal(isDefaultDeviceEntry({ id: 'default-input' }), true);
+  assert.equal(isDefaultDeviceEntry({ id: 'default-output' }), true);
+  assert.equal(isDefaultDeviceEntry({ id: '{0.0.1.00000000}.{abc}' }), false);
+});

@@ -171,8 +171,10 @@ The capture client serves the viewer page on its own port: <http://localhost:808
 token, if it has one: `http://localhost:8081/?token=…`). The page connects back to the capture
 client that served it as soon as it opens. It is one static page in `src/Capture/wwwroot`: HTML,
 CSS and a few JavaScript modules, with no build step or dependencies, built into `capture.exe` so
-that the page always matches the program. `viewer.js` is the page; `protocol.js` has the
-messages, `zoom.js`, `redaction.js`, `pcm-player.js` and `format.js` the parts that stand on their own.
+that the page always matches the program. `viewer.js` puts the page together and starts it; each
+other module holds one part (its header comment says which), and `protocol.js` has the messages.
+The modules that need no page (`protocol.js`, `format.js`, `page.js`, `connection-status.js`,
+`pending-requests.js`, `stats.js`, `render-scheduler.js`) have tests of their own in `tests/web`.
 
 - **Screens**: one tile per stream, side by side in a grid in the order the screens run from left
   to right on the desktop, the camera's last. Each tile shows its size, frame rate and bit rate.
@@ -645,6 +647,7 @@ the PC itself, `capture --pause` and `capture --resume` do the same without the 
 dotnet test                 # unit and Media Foundation round-trip tests
 ./tests/EndToEnd.ps1        # capture client + viewer in headless Edge, driven through every control
 ./tests/Churn.ps1           # 200 viewers come and go; the capture client must let go of each
+node --test "tests/web/*.test.mjs"   # the viewer page's modules that need no page (Node 22 or later)
 ```
 
 The end-to-end test needs a build (`dotnet build`), an interactive desktop session, Microsoft Edge
@@ -729,8 +732,8 @@ every segment was saved and said so, and the status line. It also checks the pag
 (`format.js`, `protocol.js`), that viewers which vanish without closing are let go, and that the
 page met no JavaScript error in the whole run.
 
-GitHub builds every push to `main` and every pull request and runs `dotnet test`
-(`.github/workflows/build.yml`). Its runners have no screen, camera or audio device, so the tests
+GitHub builds every push to `main` and every pull request and runs `dotnet test` and the viewer
+page's Node tests (`.github/workflows/build.yml`). Its runners have no screen, camera or audio device, so the tests
 that need them are skipped there; the end-to-end test runs only on a desktop. Warnings fail the
 build, as do the code style rules marked as enforced in `.editorconfig` (file-scoped namespaces,
 braces, `_camelCase` private fields). Shared project settings are in `Directory.Build.props`,
@@ -751,6 +754,7 @@ src/Capture/            the capture client: options, the capture session that wi
   Interop/              Helpers over TerraFX's declarations: COM, Media Foundation, Direct3D, Core Audio, Win32
   wwwroot/              the viewer page, built into capture.exe
 tests/Capture.Tests/    unit and round-trip tests
+tests/web/              tests of the viewer page's modules that need no page (node --test)
 tests/EndToEnd.ps1      end-to-end smoke test
 .github/                the build workflow and Dependabot settings
 ```
@@ -760,7 +764,7 @@ tests/EndToEnd.ps1      end-to-end smoke test
 Some changes touch several files. Tests check that some of them agree: every option in the help
 is one the parser knows, every example in the shipped `capture.json` is a valid setting, the state
 has the names and values the viewer reads, and every file of the page is built in. Nothing checks
-the README's tables, or that `protocol.js` and `viewer.js` send what the capture client reads.
+the README's tables, or that the page's modules send what the capture client reads.
 
 Adding an option:
 
@@ -778,7 +782,8 @@ Adding a field to the protocol:
    `ViewerRequest.Read`.
 2. `CaptureSession`: `GetState` fills the state; a `configure` setting is checked in `Check` before
    `Configure` applies anything.
-3. `protocol.js`: the header comment, and a helper if the page sends it; `viewer.js` reads it.
+3. `protocol.js`: the header comment, and a helper if the page sends it; the module of the part of
+   the page that shows it reads it (`state-changes.js` logs what changes).
 4. README: the protocol tables.
 5. `ViewerProtocolTests`: the list of names in the state test, and what is refused.
 6. `EndToEnd.ps1`, if the page does something with it.

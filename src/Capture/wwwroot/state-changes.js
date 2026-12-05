@@ -1,0 +1,149 @@
+// A state from the capture client: what it says it is doing. Applying one takes four steps, each
+// its own function: logging what changed, settling this window's requests, forgetting choices
+// about streams that are gone, and stopping media that is no longer wanted. The page is then drawn
+// from the new state.
+
+import { refreshRecordings } from './controls.js';
+import { cameraName, describeAudioSelection, sameMembers } from './devices.js';
+import { log } from './dom.js';
+import { LAYOUT, NO_CAMERA, REDACTION_AUDIO, STOPPED, VIDEO_MODE } from './protocol.js';
+import { describeSoundPrivacy } from './privacy.js';
+import { invalidate } from './render-scheduler.js';
+import { role } from './role.js';
+import { closeSocketMedia } from './socket-media.js';
+import { clearWebrtcFailure } from './webrtc.js';
+import { closeWindow, deselected, popouts, videoMode } from './watch.js';
+
+/** Brings the page in line with what the capture client says it is doing. */
+export function applyState(s, state) {
+  const previous = s.state;
+  s.state = state;
+  s.lastStateAt = performance.now();
+
+  logChanges(previous, state);
+  settleRequests(s, previous, state);
+  if (sourcesChanged(previous, state)) {
+    forgetGoneSources(state);
+  }
+  stopUnwantedMedia(s, state);
+  refreshRecordings(s);
+
+  document.title = role.titleFor(state) ?? document.title;
+  invalidate();
+}
+
+function sourcesChanged(previous, state) {
+  return !previous || previous.sources.map((source) => source.id).join(',') !== state.sources.map((source) => source.id).join(',');
+}
+
+/** Says in the log what the new state changes (all of it, for the first state). */
+function logChanges(previous, state) {
+  const streaming = state.streaming.state;
+  const mode = videoMode(state);
+
+  if (!previous || previous.version !== state.version) {
+    log(`Capture client ${state.version}`);
+  }
+  if (!previous || previous.streaming.state !== streaming) {
+    log(`Streaming is ${streaming}`);
+  }
+  if (!previous || videoMode(previous) !== mode) {
+    // What this window uses: the capture client's mode changing does not change a window that chose its own.
+    log(`Video method: ${mode === VIDEO_MODE.jpeg ? 'JPEG pictures over the WebSocket' : 'H.264 over WebRTC'}`);
+  }
+  if (sourcesChanged(previous, state)) {
+    log(`Streams: ${state.sources.map((source) => `${source.name} (${source.videoWidth} × ${source.videoHeight})`).join(', ') || 'none'}`);
+  }
+  if (previous && previous.layout !== state.layout) {
+    log(`Layout: ${state.layout === LAYOUT.desktop ? 'the whole desktop as one stream' : 'each screen separately'}`);
+  }
+  if (previous && previous.recording.state !== state.recording.state) {
+    log(`Recording is ${state.recording.state}${state.recording.files.length ? ` (${state.recording.files.join(', ')})` : ''}`);
+  }
+  if (state.recording.problem && state.recording.problem !== previous?.recording.problem) {
+    log(`Recording stopped: ${state.recording.problem}`, 'error');
+  }
+  for (const source of state.sources) {
+    const before = previous?.sources.find((candidate) => candidate.id === source.id);
+    if ((source.problem ?? null) !== (before?.problem ?? null)) {
+      log(source.problem ? `${source.name}: ${source.problem}` : `${source.name} is fine again`, source.problem ? 'error' : 'good');
+    }
+  }
+  if (previous && previous.video.frameRate !== state.video.frameRate) {
+    log(`Frame rate is ${state.video.frameRate} fps`);
+  }
+  if (previous && (previous.video.bitrateKbps ?? null) !== (state.video.bitrateKbps ?? null)) {
+    log(`H.264 bit rate: ${state.video.bitrateKbps ? `${state.video.bitrateKbps} kbit/s for each stream` : 'worked out for each stream'}`);
+  }
+  if (previous && previous.video.jpegQuality !== state.video.jpegQuality) {
+    log(`JPEG quality is ${state.video.jpegQuality}`);
+  }
+  if ((!previous || !sameMembers(previous.audio.selected, state.audio.selected)) && state.audio.enabled) {
+    log(`Audio from: ${describeAudioSelection(state.audio)}`);
+  }
+  const camera = state.camera?.selected ?? NO_CAMERA;
+  if ((previous?.camera?.selected ?? NO_CAMERA) !== camera) {
+    log(camera === NO_CAMERA ? 'Camera: off' : `Camera: ${cameraName(state, camera)}`);
+  }
+  if (previous && previous.camera?.frameRate !== state.camera?.frameRate) {
+    log(`Camera frame rate is ${state.camera.frameRate} fps`);
+  }
+  const redactions = state.privacy?.redactions.length ?? 0;
+  if (previous && (previous.privacy?.redactions.length ?? 0) !== redactions) {
+    log(redactions ? `Redactions: ${redactions}` : 'Nothing is redacted');
+  }
+  const audio = state.privacy?.audio ?? REDACTION_AUDIO.none;
+  if ((previous?.privacy?.audio ?? REDACTION_AUDIO.none) !== audio) {
+    log(describeSoundPrivacy(audio) ?? 'The sound is back', audio === REDACTION_AUDIO.none ? 'good' : 'error');
+  }
+}
+
+/**
+ * The audio devices and the camera asked for are shown as asked until the state has them (or the
+ * page has waited long enough); a refusal is forgotten once what it was about has changed.
+ */
+function settleRequests(s, previous, state) {
+  const { audio, camera } = s.requests;
+  if (!previous || !sameMembers(previous.audio.selected, state.audio.selected)) {
+    audio.forgetError(); // a refusal is about a selection that has since changed
+  }
+  audio.settle((ids) => sameMembers(ids, state.audio.selected));
+
+  const selected = state.camera?.selected ?? NO_CAMERA;
+  if ((previous?.camera?.selected ?? NO_CAMERA) !== selected) {
+    camera.forgetError(); // a refusal is about a camera that has since changed
+  }
+  camera.settle((value) => value === selected);
+}
+
+/** Forgets choices about streams that no longer exist, and closes their windows. */
+function forgetGoneSources(state) {
+  const exists = (id) => state.sources.some((source) => source.id === id);
+  for (const id of [...deselected]) {
+    if (!exists(id)) {
+      deselected.delete(id);
+    }
+  }
+  for (const [id, win] of [...popouts]) {
+    if (!exists(id)) {
+      popouts.delete(id);
+      closeWindow(win);
+    }
+  }
+}
+
+/**
+ * The WebRTC session is started and ended by the capture client's offer and close messages, not
+ * by the state: a state can be older than an offer that follows it. Only a retry is no longer
+ * wanted. The pictures over the socket stop with the state.
+ */
+function stopUnwantedMedia(s, state) {
+  const streaming = state.streaming.state;
+  const mode = videoMode(state);
+  if (streaming === STOPPED || mode !== VIDEO_MODE.h264) {
+    clearWebrtcFailure(s);
+  }
+  if (streaming === STOPPED || mode !== VIDEO_MODE.jpeg) {
+    closeSocketMedia(s);
+  }
+}

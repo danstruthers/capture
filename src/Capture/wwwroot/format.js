@@ -1,4 +1,5 @@
-// How the viewer shows numbers: bit rates, sizes, durations, codec names.
+// How the viewer shows numbers: bit rates, sizes, durations, codec names; and the capture client's
+// own phrases as sentences.
 
 /** Shown where there is no value. */
 export const EMPTY = '–';
@@ -61,4 +62,9 @@ export function describeCodec(codec) {
   const rate = codec.clockRate ? `, ${codec.clockRate / 1000} kHz` : '';
   const friendly = { PCMU: 'G.711 µ-law', PCMA: 'G.711 A-law' }[name.toUpperCase()];
   return friendly ? `${friendly}${rate}` : `${name}${rate}`;
+}
+
+/** The capture client's problems are phrased to follow "because": as a sentence of their own they start with a capital. */
+export function sentence(text) {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
