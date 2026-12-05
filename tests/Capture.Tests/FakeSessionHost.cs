@@ -29,7 +29,7 @@ internal sealed class FakeCamera(CameraDevice device, (int Width, int Height) ma
 /// <summary>
 /// A machine for <see cref="CaptureSession"/> tests: screens of the test frames' size side by side,
 /// cameras that exist only in name, the stand-in audio devices, and the real software encoder.
-/// Keeps every source it opened.
+/// Keeps every source it opened, and every title and keep-awake request the session made.
 /// </summary>
 internal sealed class FakeSessionHost
 {
@@ -42,9 +42,20 @@ internal sealed class FakeSessionHost
             (area, _, _) => Keep(new FakeScreen(area)),
             (device, _, maxSize, _) => Keep(new FakeCamera(device, maxSize ?? (int.MaxValue, int.MaxValue))),
             () => Cameras,
-            new FakeAudioEndpoints(),
-            (config, _) => H264Encoders.CreateSoftware(config));
+            AudioDevices,
+            (config, _) => H264Encoders.CreateSoftware(config),
+            KeepAwake: awake => AwakeRequests.Enqueue(awake),
+            ShowTitle: title => Titles.Enqueue(title));
     }
+
+    /// <summary>The stand-in audio devices, to which a test adds the ones it needs.</summary>
+    public FakeAudioEndpoints AudioDevices { get; } = new();
+
+    /// <summary>The console titles the session showed, in order.</summary>
+    public ConcurrentQueue<string> Titles { get; } = new();
+
+    /// <summary>The session's requests to keep Windows awake (true) or let it sleep (false), in order.</summary>
+    public ConcurrentQueue<bool> AwakeRequests { get; } = new();
 
     /// <summary>The host to give the session under test.</summary>
     public SessionHost Host { get; }

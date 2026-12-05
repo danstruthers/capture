@@ -1,6 +1,8 @@
 using System.Text.Json;
+using Capture.Audio;
 using Capture.Output;
 using Capture.Video;
+using static Capture.Tests.TestTimeouts;
 
 namespace Capture.Tests;
 
@@ -362,16 +364,49 @@ public sealed class CaptureSessionTests : IDisposable
         WaitForFrames([second]);
     }
 
+    [FactNeeding(Needs.MediaFoundation)]
+    public void With_audio_on_the_devices_are_listed_and_recorded_and_the_microphones_can_be_paused_on_their_own()
+    {
+        var machine = new FakeSessionHost(screens: 1);
+        machine.AudioDevices.Add("mic", AudioDeviceKind.Input, isDefault: true).Level = 4000;
+        machine.AudioDevices.Add("speakers", AudioDeviceKind.Output, isDefault: true);
+        using (CaptureSession session = Session(machine, audio: [AudioSelection.DefaultInput]))
+        {
+            session.Start();
+            Assert.True(SpinWait.SpinUntil(() => machine.AudioDevices.OpenIds.SequenceEqual(["mic"]), Patience), "the microphone was not opened");
+            AudioInfo audio = session.GetState().Audio;
+            Assert.True(audio.Enabled);
+            Assert.Equal(["mic", "speakers"], audio.Devices.Where(device => device.Present && device.Device is null).Select(device => device.Id).Order());
+            WaitForFrames(machine.Screens);
+
+            session.Execute(new CommandRequest(CommandTarget.Microphone, CommandAction.Pause, PauseReason.Pci));
+            Assert.Equal(PauseReason.Pci, session.GetState().Privacy.Microphone);
+            Assert.True(
+                SpinWait.SpinUntil(() => machine.Titles.LastOrDefault() == "capture: recording · microphones paused", Patience),
+                $"the title says {machine.Titles.LastOrDefault()}");
+        }
+
+        // Kept awake while recording, and let sleep again at the end.
+        Assert.Equal([true, false], machine.AwakeRequests);
+
+        string file = Assert.Single(Directory.GetFiles(_directory, "*.mp4"));
+        Assert.True(Mp4File.Read(file).HasAudio, "the recording has no sound");
+        Assert.Contains("\"pause-microphones\"", File.ReadAllText(RecordingJournal.PathFor(file)));
+    }
+
     /// <summary>A session on the stand-in machine: no server, no audio, recording from the start to the test's folder at 15 fps.</summary>
-    private CaptureSession Session(FakeSessionHost machine, params string[] extra)
+    private CaptureSession Session(FakeSessionHost machine, params string[] extra) => Session(machine, audio: null, extra);
+
+    /// <summary>As <see cref="Session(FakeSessionHost, string[])"/>, with audio recorded from <paramref name="audio"/> (null: no audio).</summary>
+    private CaptureSession Session(FakeSessionHost machine, IReadOnlyList<string>? audio, params string[] extra)
     {
         string config = Path.Combine(_directory, "capture.json");
         File.WriteAllText(config, "{}");
         Options options = Options.Load([
-            "--config", config, "--no-server", "--no-audio", "--stats", "0", "--fps", "15", "--camera-fps", "15",
+            "--config", config, "--no-server", .. audio is null ? ["--no-audio"] : Array.Empty<string>(), "--stats", "0", "--fps", "15", "--camera-fps", "15",
             "--output-dir", _directory, "-o", "take.mp4", "--encoder", "software", .. extra]);
         CameraDevice? camera = options.CameraSelector is { } name ? machine.Cameras.Single(device => device.Name == name) : null;
-        return new CaptureSession(options, machine.Displays, [], camera, machine.Host);
+        return new CaptureSession(options, machine.Displays, audio ?? [], camera, machine.Host);
     }
 
     private static string[] SourceIds(CaptureSession session) => [.. session.GetState().Sources.Select(source => source.Id)];

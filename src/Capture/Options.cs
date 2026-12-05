@@ -242,6 +242,9 @@ internal sealed class Options
 
     public IPAddress Bind { get; private set; } = IPAddress.Loopback;
 
+    /// <summary>Whether the server listens beyond this PC's loopback address, so that other PCs may reach it.</summary>
+    public bool ListensBeyondThisPc => !IPAddress.IsLoopback(Bind);
+
     /// <summary>The secret viewers have to give (--token); null if none was set. Listening beyond this PC without one, the capture session makes one up (<see cref="Output.ViewerAccess.NewToken"/>).</summary>
     public string? Token { get; private set; }
 

@@ -142,6 +142,14 @@ internal sealed class FakeAudioEndpoints : IAudioEndpoints
         }
     }
 
+    public IReadOnlyList<AudioDeviceInfo> List()
+    {
+        lock (_lock)
+        {
+            return [.. _devices.Values.Where(device => device.Connected).OrderBy(device => device.Kind).Select(device => new AudioDeviceInfo(device.Id, device.Id, device.Kind))];
+        }
+    }
+
     public IAudioSource Open(AudioDeviceInfo device, MediaClock clock)
     {
         FakeAudioDevice fake;

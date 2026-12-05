@@ -1,7 +1,6 @@
 using Capture.Audio;
 using Capture.Output;
 using Capture.Video;
-using TerraFX.Interop.Windows;
 
 namespace Capture;
 
@@ -32,7 +31,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private static readonly TimeSpan StateInterval = TimeSpan.FromSeconds(1);
 
     /// <summary>How long a list of connected devices is used before it is made again: the state goes out every second.</summary>
-    private const long DeviceListMilliseconds = 2000;
+    private static readonly TimeSpan DeviceListAge = TimeSpan.FromSeconds(2);
 
     /// <summary>How often the screens are looked at for changes.</summary>
     private const long ScreenCheckMilliseconds = 1000;
@@ -50,7 +49,9 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private readonly StreamServer? _server;
     private readonly string? _viewerToken; // what viewers have to give: --token, or one made up
     private readonly object _layoutLock = new();
-    private readonly object _deviceListLock = new();
+    private readonly TimedList<AudioDeviceInfo> _audioDevices; // the devices connected, for the state
+    private readonly TimedList<CameraDevice> _cameras;         // likewise the cameras
+    private readonly ConsolePresence _presence;                // the update thread's
 
     // Not disposed: a late change notification may still signal it while the session shuts down.
     private readonly AutoResetEvent _changed = new(false);
@@ -64,17 +65,10 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private ScreenLayout _layout;
     private IReadOnlyList<DisplayInfo> _displays;
     private StatusLine? _statusLine;
-    private IReadOnlyList<AudioDeviceInfo> _audioDevices = [];
-    private long? _audioDevicesListedAt;
-    private IReadOnlyList<CameraDevice> _cameras = [];
-    private long? _camerasListedAt;
     private bool _started;
     private long _nextScreenCheck;
     private bool _screensDifferedOnce;
     private string? _screenCheckFailure;
-    private bool _keepingAwake;
-    private string? _title;
-    private bool _titleWorks = true;
     private int _faulted;
     private volatile bool _disposed;
 
@@ -89,6 +83,9 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         _pauses = new PauseTimeline(_clock);
         _privacy = new Privacy(_clock);
         _host = host ?? SessionHost.Real;
+        _audioDevices = new TimedList<AudioDeviceInfo>(_host.AudioEndpoints.List, DeviceListAge, "audio devices");
+        _cameras = new TimedList<CameraDevice>(_host.ListCameras, DeviceListAge, "cameras");
+        _presence = new ConsolePresence(_host.KeepAwake, _host.ShowTitle);
         _frameRate = options.Fps;
         _camera = new CameraStream(options.CameraFps, CreateCameraPipeline, () => _host.ListCameras(), Publish, () => _started);
         _layout = options.Layout;
@@ -132,7 +129,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             if (options.Server)
             {
                 // Beyond this PC a token is a must: one is made up if none was set.
-                _viewerToken = options.Token ?? (System.Net.IPAddress.IsLoopback(options.Bind) ? null : ViewerAccess.NewToken());
+                _viewerToken = options.Token ?? (options.ListensBeyondThisPc ? ViewerAccess.NewToken() : null);
                 var settings = new StreamSettings(options.Bind, options.Port, options.AllowedOrigins, options.Stun, options.Profile, options.RemoteControl, _viewerToken);
                 StreamingState initial = options.Stream ? StreamingState.Streaming : StreamingState.Stopped;
                 _server = new StreamServer(settings, this, initial, options.VideoMode, _audio is not null);
@@ -190,42 +187,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
     public void Start()
     {
-        if (_server is not null)
-        {
-            _server.Start();
-            string control = _options.RemoteControl ? "watch and control" : "watch";
-            string streaming = $"Streaming is {(_options.Stream ? $"on ({Describe(_options.VideoMode)})" : "off until a viewer starts it")}.";
-            IReadOnlyList<(string Url, string? Adapter)> addresses = ServerAddresses.ViewerAddresses(_options.Bind, _options.Port);
-            string query = _viewerToken is null ? string.Empty : $"?token={_viewerToken}";
-            if (addresses.Count == 1)
-            {
-                Log.Info($"Open {addresses[0].Url}{query} in a browser to {control}. {streaming}");
-            }
-            else
-            {
-                Log.Info($"Listening on port {_options.Port} of every address. Open one of these in a browser to {control}. {streaming}");
-                foreach ((string url, string? adapter) in addresses)
-                {
-                    Log.Info($"  {url}{query} ({adapter})");
-                }
-            }
-
-            if (_viewerToken is not null && _options.Token is null)
-            {
-                Log.Info("The token in the address is what lets a viewer in. It is a new one at each start; to keep one, set \"token\" in capture.json (or --token).");
-            }
-
-            if (!System.Net.IPAddress.IsLoopback(_options.Bind))
-            {
-                Log.Info($"Viewers on other PCs need Windows Firewall to let capture.exe in (TCP port {_options.Port}, and UDP for WebRTC); " +
-                         "see \"Watching from another PC\" in the README.");
-            }
-        }
-
-        foreach (string warning in ExposureWarnings(_options, _viewerToken))
-        {
-            Log.Warn(warning);
-        }
+        _server?.Start();
+        StartupNotices.Log(_options, _viewerToken);
 
         _audio?.Start();
         lock (_layoutLock)
@@ -266,8 +229,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             Streaming: new StreamingInfo(_server?.State ?? StreamingState.Stopped, _server?.ViewerCount ?? 0, _server?.ClientCount ?? 0),
             Video: new VideoInfo(_server?.Mode ?? _options.VideoMode, _frameRate, _videoSettings.JpegQuality, _videoSettings.BitrateBps / 1000),
             Sources: [.. _pipelines.Select(pipeline => SessionState.Source(pipeline, _server?.ViewersOf(pipeline.Id) ?? 0))],
-            Audio: _audio is null ? AudioInfo.Off : SessionState.Audio(_audio.Devices, ConnectedAudioDevices()),
-            Camera: _camera.Describe(ConnectedCameras()),
+            Audio: _audio is null ? AudioInfo.Off : SessionState.Audio(_audio.Devices, _audioDevices.Get()),
+            Camera: _camera.Describe(_cameras.Get()),
             Privacy: _privacyControl.Describe());
 
     public void Execute(CommandRequest command)
@@ -529,58 +492,6 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             : string.Join(" + ", inputs.Select(input => AudioSelection.Label(input.Id, input.Device)));
     }
 
-    /// <summary>
-    /// Settings that let others see more than a capture client on its own PC normally shows, each
-    /// said once at startup, whether it came from the command line or a capture.json: listening
-    /// beyond this PC, letting any web page connect, and saving to another computer.
-    /// </summary>
-    /// <param name="token">The token viewers need, or null if they need none.</param>
-    internal static IEnumerable<string> ExposureWarnings(Options options, string? token)
-    {
-        string watch = options.RemoteControl ? "watch and control the capture" : "watch the capture";
-        if (options.Server && !System.Net.IPAddress.IsLoopback(options.Bind))
-        {
-            yield return $"Listening beyond this PC ({options.Bind}): anyone on the network who has the token can {watch}.";
-        }
-
-        if (options.Server && options.AllowedOrigins.Contains("*"))
-        {
-            yield return token is null
-                ? $"--allow-origin * lets any web site open in a browser on this PC {watch}. Name the viewer page's origin instead, or set a --token."
-                : "--allow-origin * lets a page from any web site connect; only the token keeps them out.";
-        }
-
-        if (IsNetworkFolder(options.OutputDirectory))
-        {
-            yield return $"Recordings are saved on another computer ({options.OutputDirectory}): whoever can read that folder can watch them.";
-        }
-    }
-
-    /// <summary>A shared folder (\\server\share) or a drive letter mapped to one.</summary>
-    internal static bool IsNetworkFolder(string folder)
-    {
-        if (folder.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        if (folder.StartsWith(@"\\", StringComparison.Ordinal))
-        {
-            return !folder.StartsWith(@"\\?\", StringComparison.Ordinal) && !folder.StartsWith(@"\\.\", StringComparison.Ordinal);
-        }
-
-        try
-        {
-            return Path.GetPathRoot(folder) is { Length: > 0 } root && new DriveInfo(root).DriveType == DriveType.Network;
-        }
-        catch (ArgumentException)
-        {
-            return false;
-        }
-    }
-
-    private static string Describe(VideoMode mode) => mode == VideoMode.Jpeg ? "JPEG over WebSocket" : "H.264 over WebRTC";
-
     private static string Describe(ScreenLayout layout) => layout == ScreenLayout.Desktop ? "whole-desktop" : "separate-screens";
 
     private static void LogPipeline(VideoPipeline pipeline)
@@ -715,36 +626,6 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         }
     }
 
-    /// <summary>The connected audio devices, listed again at most every two seconds.</summary>
-    private IReadOnlyList<AudioDeviceInfo> ConnectedAudioDevices() =>
-        Listed(ref _audioDevices, ref _audioDevicesListedAt, AudioDevices.Enumerate, "audio devices");
-
-    /// <summary>The connected cameras, listed again at most every two seconds.</summary>
-    private IReadOnlyList<CameraDevice> ConnectedCameras() =>
-        Listed(ref _cameras, ref _camerasListedAt, _host.ListCameras, "cameras");
-
-    private IReadOnlyList<T> Listed<T>(ref IReadOnlyList<T> list, ref long? listedAt, Func<IReadOnlyList<T>> enumerate, string what)
-    {
-        lock (_deviceListLock)
-        {
-            long now = Environment.TickCount64;
-            if (listedAt is not { } at || now - at >= DeviceListMilliseconds)
-            {
-                try
-                {
-                    list = enumerate();
-                }
-                catch (Exception ex)
-                {
-                    Log.Debug($"Listing the {what} failed: {ex.Message}");
-                }
-
-                listedAt = now;
-            }
-
-            return list;
-        }
-    }
 
     /// <summary>
     /// Changes the H.264 bit rate of every stream (null: each works its own out) and the quality of
@@ -859,8 +740,13 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                     CheckRecording();
                     UpdateDemand();
                     BroadcastState();
-                    KeepAwake(_recorder.State != RecordingState.Stopped);
-                    UpdateTitle();
+                    _presence.KeepAwake(_recorder.State != RecordingState.Stopped);
+                    _presence.ShowTitle(ConsolePresence.Title(
+                        _recorder.State,
+                        _recorder.GetStatus().PauseReason,
+                        _server?.ViewerCount,
+                        _camera.Pipeline is { IsCapturing: true },
+                        _privacyControl.Describe()));
                 }
                 catch (Exception ex)
                 {
@@ -870,98 +756,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         }
         finally
         {
-            KeepAwake(false);
-        }
-    }
-
-    /// <summary>
-    /// While recording, keeps Windows from going to sleep, which would stop an unattended recording
-    /// part way. The screens may still turn off. Asked by this (long-lived) thread, as Windows
-    /// wants: the request belongs to the thread that made it.
-    /// </summary>
-    private void KeepAwake(bool awake)
-    {
-        if (awake == _keepingAwake)
-        {
-            return;
-        }
-
-        _keepingAwake = awake;
-        TerraFX.Interop.Windows.Windows.SetThreadExecutionState(awake ? ES.ES_CONTINUOUS | ES.ES_SYSTEM_REQUIRED : ES.ES_CONTINUOUS);
-        Log.Debug(awake ? "Keeping the PC awake while recording." : "The PC may sleep again.");
-    }
-
-    /// <summary>
-    /// The console window's title says what the capture client is doing, so that it shows even
-    /// when the window is minimised: "capture: recording · 2 watching · camera".
-    /// </summary>
-    private void UpdateTitle()
-    {
-        if (!_titleWorks)
-        {
-            return;
-        }
-
-        var parts = new List<string>
-        {
-            _recorder.State switch
-            {
-                RecordingState.Recording => "recording",
-                RecordingState.Paused => $"recording paused ({_recorder.GetStatus().PauseReason?.Label()})",
-                _ => "not recording",
-            },
-        };
-
-        if (_server is not null)
-        {
-            parts.Add($"{_server.ViewerCount} watching");
-        }
-
-        if (_camera.Pipeline is { IsCapturing: true })
-        {
-            parts.Add("camera on");
-        }
-
-        PrivacyInfo privacy = _privacyControl.Describe();
-        if (privacy.Redactions.Count is > 0 and int redacted)
-        {
-            parts.Add($"{redacted} redacted{(privacy.Audio.Describe() is { } sound ? $", {sound}" : string.Empty)}");
-        }
-
-        foreach (PausedScreen paused in privacy.Screens)
-        {
-            parts.Add($"screen {paused.Screen} paused");
-        }
-
-        if (privacy.Camera is not null)
-        {
-            parts.Add("camera paused");
-        }
-
-        if (privacy.Microphone is not null)
-        {
-            parts.Add("microphones paused");
-        }
-
-        if (privacy.Speakers is not null)
-        {
-            parts.Add("speakers paused");
-        }
-
-        string title = $"capture: {string.Join(" · ", parts)}";
-        if (title == _title)
-        {
-            return;
-        }
-
-        try
-        {
-            Console.Title = title;
-            _title = title;
-        }
-        catch (Exception ex) when (ex is IOException or PlatformNotSupportedException or InvalidOperationException)
-        {
-            _titleWorks = false; // no console window
+            _presence.KeepAwake(false);
         }
     }
 

@@ -72,18 +72,18 @@ public sealed class OptionsTests : IDisposable
     [Fact]
     public void Settings_that_widen_who_can_watch_are_warned_about()
     {
-        Assert.Empty(CaptureSession.ExposureWarnings(Load(), token: null));
+        Assert.Empty(StartupNotices.ExposureWarnings(Load(), token: null));
 
-        string lan = Assert.Single(CaptureSession.ExposureWarnings(Load("--bind", "0.0.0.0"), token: "made-up-token"));
+        string lan = Assert.Single(StartupNotices.ExposureWarnings(Load("--bind", "0.0.0.0"), token: "made-up-token"));
         Assert.Contains("anyone on the network who has the token can watch and control", lan);
-        Assert.Contains("can watch the capture.", Assert.Single(CaptureSession.ExposureWarnings(Load("--bind", "0.0.0.0", "--no-remote-control"), "made-up-token")));
+        Assert.Contains("can watch the capture.", Assert.Single(StartupNotices.ExposureWarnings(Load("--bind", "0.0.0.0", "--no-remote-control"), "made-up-token")));
 
-        Assert.Contains("any web site", Assert.Single(CaptureSession.ExposureWarnings(Load("--allow-origin", "*"), token: null)));
-        Assert.Contains("only the token", Assert.Single(CaptureSession.ExposureWarnings(Load("--allow-origin", "*"), token: "made-up-token")));
+        Assert.Contains("any web site", Assert.Single(StartupNotices.ExposureWarnings(Load("--allow-origin", "*"), token: null)));
+        Assert.Contains("only the token", Assert.Single(StartupNotices.ExposureWarnings(Load("--allow-origin", "*"), token: "made-up-token")));
 
         // Not listening at all: only where the recordings go matters.
-        Assert.Empty(CaptureSession.ExposureWarnings(Load("--bind", "0.0.0.0", "--allow-origin", "*", "--no-server"), token: null));
-        Assert.Contains("on another computer", Assert.Single(CaptureSession.ExposureWarnings(Load("--output-dir", @"\\fileserver\videos", "--no-server"), token: null)));
+        Assert.Empty(StartupNotices.ExposureWarnings(Load("--bind", "0.0.0.0", "--allow-origin", "*", "--no-server"), token: null));
+        Assert.Contains("on another computer", Assert.Single(StartupNotices.ExposureWarnings(Load("--output-dir", @"\\fileserver\videos", "--no-server"), token: null)));
     }
 
     [Theory]
@@ -93,7 +93,7 @@ public sealed class OptionsTests : IDisposable
     [InlineData(@"C:\videos", false)]
     public void Shared_folders_are_told_from_local_ones(string folder, bool shared)
     {
-        Assert.Equal(shared, CaptureSession.IsNetworkFolder(folder));
+        Assert.Equal(shared, StartupNotices.IsNetworkFolder(folder));
     }
 
     [Fact]

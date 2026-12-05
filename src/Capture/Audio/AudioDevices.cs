@@ -42,6 +42,9 @@ internal interface IAudioEndpoints
 
     /// <summary>Starts recording from a connected device. Throws if that cannot be done.</summary>
     IAudioSource Open(AudioDeviceInfo device, MediaClock clock);
+
+    /// <summary>The devices connected now: recording devices, then playback devices.</summary>
+    IReadOnlyList<AudioDeviceInfo> List();
 }
 
 /// <summary>
@@ -242,5 +245,7 @@ internal static unsafe class AudioDevices
 
         public IAudioSource Open(AudioDeviceInfo device, MediaClock clock) =>
             device.Kind == AudioDeviceKind.Input ? new RecordingDeviceSource(device, clock) : new LoopbackSource(device, clock);
+
+        public IReadOnlyList<AudioDeviceInfo> List() => AudioDevices.Enumerate();
     }
 }

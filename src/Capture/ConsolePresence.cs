@@ -1,0 +1,102 @@
+using Capture.Output;
+using TerraFX.Interop.Windows;
+
+namespace Capture;
+
+/// <summary>
+/// What the capture client does to this PC's desktop while it runs: the console window's title says
+/// what it is doing, so that it shows even when the window is minimised ("capture: recording · 2
+/// watching · camera on"), and Windows is kept from going to sleep while it records, which would
+/// stop an unattended recording part way (the screens may still turn off).
+/// <para>
+/// Threads: the session's update thread only. Windows wants that, too: a request to stay awake
+/// belongs to the (long-lived) thread that made it.
+/// </para>
+/// </summary>
+/// <param name="keepAwake">Asks Windows to stay awake, or lets it sleep again: <see cref="KeepSystemAwake"/>; null to do nothing.</param>
+/// <param name="showTitle">Shows the title: <see cref="SetConsoleTitle"/>; null to do nothing. It may throw when there is no console window.</param>
+internal sealed class ConsolePresence(Action<bool>? keepAwake, Action<string>? showTitle)
+{
+    private bool _keepingAwake;
+    private string? _title;
+    private bool _titleWorks = showTitle is not null;
+
+    /// <summary>Asks Windows, for this thread, to stay awake (but not to keep the screens on), or lets it sleep again.</summary>
+    public static void KeepSystemAwake(bool awake) =>
+        TerraFX.Interop.Windows.Windows.SetThreadExecutionState(awake ? ES.ES_CONTINUOUS | ES.ES_SYSTEM_REQUIRED : ES.ES_CONTINUOUS);
+
+    public static void SetConsoleTitle(string title) => Console.Title = title;
+
+    /// <summary>The title for what the capture client is doing now.</summary>
+    /// <param name="viewers">How many viewers watch; null without a server.</param>
+    public static string Title(RecordingState recording, PauseReason? pauseReason, int? viewers, bool cameraOn, PrivacyInfo privacy)
+    {
+        var parts = new List<string>
+        {
+            recording switch
+            {
+                RecordingState.Recording => "recording",
+                RecordingState.Paused => $"recording paused ({pauseReason?.Label()})",
+                _ => "not recording",
+            },
+        };
+
+        if (viewers is { } watching)
+        {
+            parts.Add($"{watching} watching");
+        }
+
+        if (cameraOn)
+        {
+            parts.Add("camera on");
+        }
+
+        if (privacy.Redactions.Count is > 0 and int redacted)
+        {
+            parts.Add($"{redacted} redacted{(privacy.Audio.Describe() is { } sound ? $", {sound}" : string.Empty)}");
+        }
+
+        parts.AddRange(privacy.Screens.Select(paused => $"screen {paused.Screen} paused"));
+        foreach ((PauseReason? reason, string what) in new[] { (privacy.Camera, "camera"), (privacy.Microphone, "microphones"), (privacy.Speakers, "speakers") })
+        {
+            if (reason is not null)
+            {
+                parts.Add($"{what} paused");
+            }
+        }
+
+        return $"capture: {string.Join(" · ", parts)}";
+    }
+
+    /// <summary>Keeps Windows awake (while recording), or lets it sleep again; asks only when that changes.</summary>
+    public void KeepAwake(bool awake)
+    {
+        if (awake == _keepingAwake || keepAwake is null)
+        {
+            return;
+        }
+
+        _keepingAwake = awake;
+        keepAwake(awake);
+        Log.Debug(awake ? "Keeping the PC awake while recording." : "The PC may sleep again.");
+    }
+
+    /// <summary>Shows <paramref name="title"/>, when it differs from the one shown. Without a console window, nothing is shown from then on.</summary>
+    public void ShowTitle(string title)
+    {
+        if (!_titleWorks || title == _title)
+        {
+            return;
+        }
+
+        try
+        {
+            showTitle!(title);
+            _title = title;
+        }
+        catch (Exception ex) when (ex is IOException or PlatformNotSupportedException or InvalidOperationException)
+        {
+            _titleWorks = false; // no console window
+        }
+    }
+}
