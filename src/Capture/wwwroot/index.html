@@ -24,7 +24,14 @@
       <div class="stage-head">
         <h2>Screens</h2>
         <span id="paused-badge" class="pill" data-state="paused" hidden>Streaming paused</span>
+        <span id="privacy-badge" class="pill" data-state="paused" hidden></span>
         <span class="spacer"></span>
+        <select id="redact-kind" aria-label="What the redaction hides" title="PCI and Sensitive also mute the sound while the redaction is there" disabled>
+          <option value="pci">PCI (card details) · mutes sound</option>
+          <option value="sensitive">Sensitive data · mutes sound</option>
+          <option value="display">Display only · sound on</option>
+        </select>
+        <button id="redact-draw" type="button" aria-pressed="false" title="Drag over a screen to mark an area, then press Redact. Esc stops." disabled>Redact an area</button>
         <button id="unmute" type="button" hidden>Turn sound on</button>
         <button id="mute" type="button" disabled>Mute</button>
         <button id="fullscreen" type="button" disabled>Full screen</button>
@@ -123,6 +130,26 @@
 
           <label for="jpeg-quality">JPEG quality</label>
           <input id="jpeg-quality" type="number" min="1" max="100" step="5" inputmode="numeric" title="1-100: higher is sharper and larger" disabled>
+        </div>
+      </section>
+
+      <section id="privacy" aria-labelledby="privacy-title">
+        <h2 id="privacy-title">Privacy</h2>
+        <p id="privacy-note" class="note" role="status">Connect to keep things out of the capture.</p>
+        <div class="settings">
+          <label for="privacy-reason">Pause for</label>
+          <select id="privacy-reason" title="Shown on the PAUSED card of a screen or the camera paused here" disabled>
+            <option value="manual">Manual</option>
+            <option value="pci">PCI (card details)</option>
+            <option value="privacy">Privacy</option>
+            <option value="break">Break</option>
+          </select>
+        </div>
+        <ul id="privacy-sources" class="privacy-list" aria-label="Pause on their own"></ul>
+        <p class="device-group" id="redactions-label">Redactions <span id="redactions-count"></span></p>
+        <ul id="redactions-list" class="privacy-list" aria-labelledby="redactions-label"></ul>
+        <div class="buttons">
+          <button id="redactions-clear" type="button" title="Stop every redaction made from here or by other viewers (not those set in the capture client's options)" disabled>Remove all</button>
         </div>
       </section>
 

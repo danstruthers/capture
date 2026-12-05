@@ -69,6 +69,8 @@ internal sealed unsafe class RecordingDeviceSource : IAudioSource
 
     public string Name { get; }
 
+    public AudioDeviceKind Kind => AudioDeviceKind.Input;
+
     public string Format { get; }
 
     /// <summary>A recording device delivers ~50 ms buffers shortly after they end.</summary>

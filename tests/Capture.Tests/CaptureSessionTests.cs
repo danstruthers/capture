@@ -228,6 +228,78 @@ public sealed class CaptureSessionTests : IDisposable
         WaitForFrames(machine.Screens);
     }
 
+    [FactNeeding(Needs.MediaFoundation)]
+    public void A_redaction_is_a_black_box_in_the_recording_and_the_rest_of_the_screen_is_as_it_was()
+    {
+        var machine = new FakeSessionHost(screens: 1);
+        using (CaptureSession session = Session(machine))
+        {
+            session.Redact(new RedactRequest(RedactAction.Add, Area: new DesktopRect(320, 0, 320, 180), Kind: RedactionKind.Display));
+            session.Start();
+            WaitForFrames(machine.Screens);
+        }
+
+        Mp4File file = Mp4File.Read(Path.Combine(_directory, "take.mp4"));
+        Assert.True(file.FirstFramePixel(480, 20).Blue < 30, $"the redaction is {file.FirstFramePixel(480, 20)}");
+        Assert.InRange(file.FirstFramePixel(160, 270).Blue, 100, 160); // the grey picture
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void Redactions_are_placed_on_the_screens_and_those_in_the_options_stay()
+    {
+        var machine = new FakeSessionHost(screens: 2); // screen 1 at 0,0 and screen 2 at 640,0, each 640x360
+        using CaptureSession session = Session(machine, "--redact", "2:0,320,640,40");
+
+        Redaction always = Assert.Single(session.GetState().Privacy.Redactions);
+        Assert.Equal((640, 320, 640, 40, true), (always.Left, always.Top, always.Width, always.Height, always.Fixed));
+
+        // On a screen, relative to it; a whole screen; and an area cut to the screens.
+        session.Redact(new RedactRequest(RedactAction.Add, Area: new DesktopRect(10, 10, 50, 50), Screen: 2, Kind: RedactionKind.Pci));
+        session.Redact(new RedactRequest(RedactAction.Add, Screen: 1, Kind: RedactionKind.Display));
+        session.Redact(new RedactRequest(RedactAction.Add, Area: new DesktopRect(1200, -100, 500, 200), Kind: RedactionKind.Display));
+        PrivacyInfo privacy = session.GetState().Privacy;
+        Assert.Equal(
+            [new DesktopRect(640, 320, 640, 40), new DesktopRect(650, 10, 50, 50), new DesktopRect(0, 0, 640, 360), new DesktopRect(1200, 0, 80, 100)],
+            privacy.Redactions.Select(redaction => redaction.Area));
+        Assert.True(privacy.MutingAudio);
+
+        Assert.Throws<RefusedException>(() => session.Redact(new RedactRequest(RedactAction.Add, Screen: 3, Kind: RedactionKind.Pci)));
+        Assert.Throws<RefusedException>(() => session.Redact(new RedactRequest(RedactAction.Add, Area: new DesktopRect(5000, 0, 100, 100), Kind: RedactionKind.Pci)));
+        Assert.Throws<RefusedException>(() => session.Redact(new RedactRequest(RedactAction.Remove, always.Id)));
+        Assert.Throws<RefusedException>(() => session.Redact(new RedactRequest(RedactAction.Remove, 99)));
+
+        session.Redact(new RedactRequest(RedactAction.Clear));
+        Assert.Equal([always], session.GetState().Privacy.Redactions);
+        Assert.False(session.GetState().Privacy.MutingAudio);
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void One_screen_can_be_paused_while_the_other_is_captured()
+    {
+        var machine = new FakeSessionHost(screens: 2);
+        using CaptureSession session = Session(machine);
+        session.Start();
+        WaitForFrames(machine.Screens);
+        FakeScreen first = machine.Screens.Single(screen => screen.Id == "screen1");
+        FakeScreen second = machine.Screens.Single(screen => screen.Id == "screen2");
+
+        session.Execute(new CommandRequest(CommandTarget.Screen, CommandAction.Pause, PauseReason.Pci, Screen: 2));
+        Assert.Equal([new PausedScreen(2, PauseReason.Pci)], session.GetState().Privacy.Screens);
+
+        // Screen 2 shows the PAUSED card and is not read at all; screen 1 goes on.
+        Thread.Sleep(200);
+        int reads = second.Captures;
+        WaitForFrames([first]);
+        Assert.Equal(reads, second.Captures);
+
+        Assert.Throws<RefusedException>(() => session.Execute(new CommandRequest(CommandTarget.Screen, CommandAction.Pause, Screen: 3)));
+        Assert.Throws<RefusedException>(() => session.Execute(new CommandRequest(CommandTarget.Microphone, CommandAction.Pause))); // --no-audio
+
+        session.Execute(new CommandRequest(CommandTarget.Screen, CommandAction.Resume, Screen: 2));
+        Assert.Empty(session.GetState().Privacy.Screens);
+        WaitForFrames([second]);
+    }
+
     /// <summary>A session on the stand-in machine: no server, no audio, recording from the start to the test's folder at 15 fps.</summary>
     private CaptureSession Session(FakeSessionHost machine, params string[] extra)
     {

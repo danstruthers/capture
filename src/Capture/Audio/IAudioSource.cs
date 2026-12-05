@@ -6,6 +6,9 @@ internal interface IAudioSource : IDisposable
     /// <summary>The device's name.</summary>
     string Name { get; }
 
+    /// <summary>A recording device (a microphone), or a playback device recorded as what it plays (speakers).</summary>
+    AudioDeviceKind Kind { get; }
+
     /// <summary>The format the device delivers, for display: "48000 Hz, 2 ch, 32-bit float".</summary>
     string Format { get; }
 

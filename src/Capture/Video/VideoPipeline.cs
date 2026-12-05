@@ -91,6 +91,9 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private readonly IFrameSource _capturer;
     private readonly PauseTimeline? _pauses;
     private readonly PauseCard _card;
+    private readonly Privacy? _privacy;
+    private readonly RedactionMask? _mask;   // a screen stream's: the redactions and paused screens over it (a camera has none)
+    private readonly Action<IntPtr>? _paint; // paints _mask over a copied picture
     private readonly VideoConverter _converter;
     private readonly BlockingCollection<(ComPtr<IMFSample> Sample, long Timestamp)> _h264Queue = new(boundedCapacity: 2);
     private readonly ManualResetEventSlim _demand = new(false);
@@ -154,11 +157,31 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// hardware encoder is always the real one.
     /// </param>
     /// <param name="pauses">When the recording is paused: then the stream shows the PAUSED card instead of the picture.</param>
-    public VideoPipeline(IFrameSource source, int fps, VideoSettings settings, MediaClock clock, Func<H264EncoderConfig, EncoderPreference, H264Encoder>? createEncoder = null, PauseTimeline? pauses = null)
+    /// <param name="privacy">
+    /// What else to keep out of the stream: for a screen stream (an <see cref="IScreenSource"/>),
+    /// the redactions and the screens paused on their own; for the camera, whether it is paused.
+    /// </param>
+    public VideoPipeline(
+        IFrameSource source,
+        int fps,
+        VideoSettings settings,
+        MediaClock clock,
+        Func<H264EncoderConfig, EncoderPreference, H264Encoder>? createEncoder = null,
+        PauseTimeline? pauses = null,
+        Privacy? privacy = null)
     {
         _settings = settings;
         _clock = clock;
         _pauses = pauses;
+        _privacy = privacy;
+        if (privacy is not null && source is IScreenSource screen)
+        {
+            _mask = new RedactionMask(
+                new DesktopRect(screen.Area.Left, screen.Area.Top, source.Width, source.Height),
+                [.. screen.Area.Displays.Select(display => (display.Number, new DesktopRect(display.Left, display.Top, display.Width, display.Height)))]);
+            _paint = pixels => _mask.Paint((byte*)pixels);
+        }
+
         _createEncoder = createEncoder ?? H264Encoders.Create;
         _capturer = source;
         _frameRate = fps;
@@ -474,17 +497,25 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 long started = Stopwatch.GetTimestamp();
                 bool hasPicture;
                 bool changed;
-                if (_pauses?.At(now) is { } reason)
+
+                // What is kept out of the picture as it is taken; a change means the picture has to be sent again.
+                ScreenPrivacy? screens = _mask is not null ? _privacy!.Screens : null;
+                bool redactionsChanged = screens is not null && _mask!.Update(screens);
+                PauseReason? paused = _pauses?.At(now)
+                    ?? (screens is not null ? _mask!.PausedFor(screens) : null)
+                    ?? (_capturer.Kind == SourceKind.Camera ? _privacy?.Camera : null);
+                if (paused is { } reason)
                 {
-                    // Paused: the card, never the picture. The source is not even asked for one.
-                    changed = _card.Show(reason, _capturer);
+                    // Paused (the recording, or this stream on its own): the card, never the picture. The
+                    // source is not even asked for one.
+                    changed = _card.Show(reason, _capturer, _mask);
                     hasPicture = true;
                 }
                 else
                 {
                     bool captured = _capturer.Capture(out string? problem);
                     hasPicture = _capturer.HasPicture;
-                    changed = _card.Hide() | _capturer.Changed; // after the card, the picture has to be sent again
+                    changed = _card.Hide() | _capturer.Changed | redactionsChanged; // after the card, the picture has to be sent again
                     _captureProblem = captured ? null : problem ?? "it cannot be captured right now";
                     if (captured != !unavailable)
                     {
@@ -604,11 +635,19 @@ internal sealed unsafe class VideoPipeline : IDisposable
     }
 
     /// <summary>
-    /// A sample holding a copy of the picture just taken, or of the PAUSED card: the capturer
-    /// reuses its buffer for the next one.
+    /// A sample holding a copy of the picture just taken, with the redactions painted over it, or of
+    /// the PAUSED card (which has them already): the capturer reuses its buffer for the next one.
     /// </summary>
-    private IMFSample* CopyFrame(long timestamp, long duration) =>
-        Mf.CreateSample(new ReadOnlySpan<byte>((void*)(_card.Showing is null ? _capturer.Pixels : _card.Pixels), _capturer.SizeInBytes), timestamp, duration);
+    private IMFSample* CopyFrame(long timestamp, long duration)
+    {
+        if (_card.Showing is not null)
+        {
+            return Mf.CreateSample(new ReadOnlySpan<byte>((void*)_card.Pixels, _capturer.SizeInBytes), timestamp, duration);
+        }
+
+        Action<IntPtr>? paint = _mask is { IsEmpty: false } ? _paint : null;
+        return Mf.CreateSample(new ReadOnlySpan<byte>((void*)_capturer.Pixels, _capturer.SizeInBytes), timestamp, duration, paint);
+    }
 
     private void H264Loop()
     {

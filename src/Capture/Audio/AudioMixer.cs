@@ -21,6 +21,7 @@ internal sealed class AudioMixer : IDisposable
 {
     private readonly MediaClock _clock;
     private readonly PauseTimeline? _pauses;
+    private readonly Privacy? _privacy;
     private readonly ManualResetEventSlim _wake = new(false);
     private readonly HandlerGuard _handlers = new("The audio frame handler");
     private readonly Thread _thread;
@@ -36,10 +37,15 @@ internal sealed class AudioMixer : IDisposable
 
     /// <param name="devices">The devices to mix from; the mixer owns them from here on.</param>
     /// <param name="pauses">When the recording is paused: audio captured then is replaced by silence.</param>
-    public AudioMixer(MediaClock clock, AudioDeviceSupervisor devices, PauseTimeline? pauses = null)
+    /// <param name="privacy">
+    /// What else is kept out: audio captured while a redaction mutes the sound is silence too, and
+    /// so is the microphones' or the speakers' while they are paused on their own.
+    /// </param>
+    public AudioMixer(MediaClock clock, AudioDeviceSupervisor devices, PauseTimeline? pauses = null, Privacy? privacy = null)
     {
         _clock = clock;
         _pauses = pauses;
+        _privacy = privacy;
         Devices = devices;
         _thread = new Thread(MixLoop) { IsBackground = true, Name = "audio-mixer" };
         _thread.SetApartmentState(ApartmentState.MTA);
@@ -191,14 +197,18 @@ internal sealed class AudioMixer : IDisposable
             long start = _nextFrame * PcmFormat.FrameDuration;
             sum.Clear();
 
-            // Nothing said during a pause is kept, not even the part of a frame that runs into one.
-            bool paused = _pauses?.Overlaps(start, start + PcmFormat.FrameDuration) ?? false;
-            IReadOnlyList<IAudioSource> mixed = paused ? [] : open.Sources;
-            foreach (IAudioSource source in mixed)
+            // Nothing said during a pause, or while a redaction mutes the sound, is kept: not even the
+            // part of a frame that runs into one; nor what the microphones or the speakers recorded while
+            // they were paused on their own. The frame is still made, as silence where it has to be.
+            long end = start + PcmFormat.FrameDuration;
+            bool silenced = (_pauses?.Overlaps(start, end) ?? false) || (_privacy?.MutedDuring(start, end) ?? false);
+            bool microphones = !silenced && !(_privacy?.Microphone.Overlaps(start, end) ?? false);
+            bool speakers = !silenced && !(_privacy?.Speakers.Overlaps(start, end) ?? false);
+            foreach (IAudioSource source in open.Sources)
             {
-                if (source.Failure is not null)
+                if (source.Failure is not null || !(source.Kind == AudioDeviceKind.Input ? microphones : speakers))
                 {
-                    continue; // replaced at the next check
+                    continue; // paused, or failed (it is replaced at the next check)
                 }
 
                 // A source closed since the snapshot was taken still reads: its timeline is only memory.

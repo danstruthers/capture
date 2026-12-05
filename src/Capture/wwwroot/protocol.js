@@ -2,13 +2,13 @@
 // src/Capture/Output/ViewerProtocol.cs; README.md ("WebSocket protocol") describes both.
 //
 // Text messages are JSON:
-//   capture -> viewer   {"type":"state", version, remoteControl, layout, recording, streaming, video, sources, audio, camera}
+//   capture -> viewer   {"type":"state", version, remoteControl, layout, recording, streaming, video, sources, audio, camera, privacy}
 //                       {"type":"error","message":...,"request":<id of the refused request, if it had one>,
 //                        "code":<for an error that answers no request: "webrtc" or "invalid">}
 //                       {"type":"offer","session":n,"sdp":...,"sources":{"<mid>":"<stream id>",...}}
 //                       ICE candidates, each with the "session" of its offer
 //                       {"type":"close","session":n,"reason":...,"failed":true|false}
-//   viewer -> capture   select, command, configure and restart requests (built below), the WebRTC
+//   viewer -> capture   select, command, configure, redact and restart requests (built below), the WebRTC
 //                       answer and ICE candidates, each with the "session" of the offer they answer
 //
 // WebRTC sessions are numbered. Only the offer and the close start and end one, never the state:
@@ -24,6 +24,13 @@
 // The state's camera lists the cameras (devices), says which one is captured (selected: its id, or
 // null) and at what frame rate, separate from the screens'. The camera captured is one more of the
 // sources, with kind "camera", id "camera" and number 100.
+//
+// The state's privacy says what is kept out of the capture besides pausing the recording:
+// redactions (areas of the screens blacked out, in desktop pixels like the sources' left, top,
+// width and height; "fixed" ones are set in the capture client's options and cannot be removed),
+// the screens paused on their own (screens: [{screen, reason}]), and whether the camera, the
+// microphones or the speakers are paused on their own (the reason, or null). mutingAudio says a
+// redaction of kind pci or sensitive has the sound muted.
 //
 // Media arrives in one of two ways, chosen by the capture client's video mode, unless a window
 // chose its own ("video" in its select message, or ?video= in the address):
@@ -56,6 +63,9 @@ export const DEVICE_STATUS = Object.freeze({ idle: 'idle', starting: 'starting',
 
 /** recording.pauseReason, and the reason a pause command gives (PauseReason), with what the PAUSED card calls each. */
 export const PAUSE_REASON_LABEL = Object.freeze({ manual: 'Manual', pci: 'PCI', privacy: 'Privacy', break: 'Break' });
+
+/** privacy.redactions[].kind (RedactionKind): what a redaction hides, and what the page calls it. pci and sensitive mute the sound. */
+export const REDACTION_KIND_LABEL = Object.freeze({ pci: 'PCI', sensitive: 'Sensitive', display: 'Display only' });
 
 /** What the page's camera list and a configure request say for no camera (ConfigureRequest.NoCamera). */
 export const NO_CAMERA = 'none';
@@ -101,9 +111,21 @@ export function restartMessage(session) {
   return { type: 'restart', session };
 }
 
-/** Start, stop, pause or resume "recording" or "streaming"; pausing a recording can give a reason (PAUSE_REASON_LABEL). */
-export function commandMessage(target, action, reason) {
-  return reason ? { type: 'command', target, action, reason } : { type: 'command', target, action };
+/**
+ * Start, stop, pause or resume "recording" or "streaming"; pause or resume "screen" (with
+ * fields.screen, its number), "camera", "microphone" or "speakers". Pausing can give a reason
+ * (PAUSE_REASON_LABEL), but pausing streaming does not.
+ */
+export function commandMessage(target, action, reason, fields = {}) {
+  return reason ? { type: 'command', target, action, reason, ...fields } : { type: 'command', target, action, ...fields };
+}
+
+/**
+ * Redactions: "add" ({kind, left, top, width, height} in desktop pixels, or {kind, screen} for all
+ * of a screen), "update" ({redaction: id, ...what changes}), "remove" ({redaction: id}), "clear".
+ */
+export function redactMessage(action, fields = {}) {
+  return { type: 'redact', action, ...fields };
 }
 
 /**

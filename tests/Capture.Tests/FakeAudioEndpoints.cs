@@ -193,6 +193,8 @@ internal sealed class FakeAudioSource : IAudioSource
 
     public string Name => Device.Name;
 
+    public AudioDeviceKind Kind => Device.Kind;
+
     public string Format => "fake";
 
     public long Latency => 20 * 10_000;

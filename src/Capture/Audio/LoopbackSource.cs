@@ -56,6 +56,8 @@ internal sealed unsafe class LoopbackSource : IAudioSource
 
     public string Name => _device.Name;
 
+    public AudioDeviceKind Kind => AudioDeviceKind.Output;
+
     public string Format { get; private set; } = string.Empty;
 
     /// <summary>The stream is polled every 10 ms.</summary>

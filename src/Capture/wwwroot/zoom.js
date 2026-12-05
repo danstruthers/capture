@@ -6,7 +6,7 @@ export class Zoom {
   /**
    * @param {HTMLElement} view the element the picture fills; it takes the wheel and pointer events
    * @param {HTMLElement[]} targets the elements scaled and moved (the video and the canvas)
-   * @param {(scale: number) => void} onChange told the scale after every change
+   * @param {(scale: number, x: number, y: number) => void} onChange told the scale and offset after every change
    */
   constructor(view, targets, onChange) {
     this.view = view;
@@ -16,6 +16,7 @@ export class Zoom {
     this.x = 0;
     this.y = 0;
     this.drag = null;
+    this.panEnabled = true; // false while dragging over the picture means something else (drawing a redaction)
 
     view.addEventListener('wheel', (event) => this.onWheel(event), { passive: false });
     view.addEventListener('pointerdown', (event) => this.onPointerDown(event));
@@ -62,11 +63,11 @@ export class Zoom {
       target.style.transform = transform;
     }
     this.view.classList.toggle('zoomed', this.scale > 1);
-    this.onChange(this.scale);
+    this.onChange(this.scale, this.x, this.y);
   }
 
   onPointerDown(event) {
-    if (event.button !== 0 || this.scale === 1) {
+    if (event.button !== 0 || this.scale === 1 || !this.panEnabled) {
       return;
     }
     this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY };

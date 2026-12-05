@@ -34,7 +34,7 @@ internal enum VideoMode
 /// once a second), "error" (<see cref="ErrorMessage"/>), "offer" (<see cref="OfferMessage"/>),
 /// "close" (<see cref="CloseMessage"/>) and ICE candidates. From a viewer: "select"
 /// (<see cref="SelectRequest"/>), "command" (<see cref="CommandRequest"/>), "configure"
-/// (<see cref="ConfigureRequest"/>), "restart" (<see cref="RestartRequest"/>), and the WebRTC
+/// (<see cref="ConfigureRequest"/>), "redact" (<see cref="RedactRequest"/>), "restart" (<see cref="RestartRequest"/>), and the WebRTC
 /// answer and ICE candidates. JSON names are camelCase, and so are enum values ("h264").
 /// </para>
 /// <para>
@@ -123,7 +123,8 @@ internal sealed record StateMessage(
     VideoInfo Video,
     IReadOnlyList<SourceInfo> Sources,
     AudioInfo Audio,
-    CameraState Camera)
+    CameraState Camera,
+    PrivacyInfo Privacy)
 {
     [JsonPropertyOrder(-1)]
     public string Type => "state";
@@ -211,6 +212,24 @@ internal sealed record CameraState(string? Selected, int FrameRate, string? Mode
 
 /// <param name="Id">What to send as "camera" in a configure request to capture it.</param>
 internal sealed record CameraEntry(string Id, string Name, bool Selected);
+
+/// <summary>What is kept out of the capture apart from pausing the recording (see <see cref="Capture.Privacy"/>).</summary>
+/// <param name="Redactions">The areas of the screens blacked out, in desktop pixels (as the sources' left, top, width and height are); oldest first, so the one added last has the highest id.</param>
+/// <param name="Screens">The screens paused on their own, by number.</param>
+/// <param name="Camera">Why the camera is paused on its own; null if it is not.</param>
+/// <param name="Microphone">Why the recording devices are paused on their own; null if they are not.</param>
+/// <param name="Speakers">Why the playback devices are paused on their own; null if they are not.</param>
+/// <param name="MutingAudio">Whether a redaction (of kind pci or sensitive) has the sound muted.</param>
+internal sealed record PrivacyInfo(
+    IReadOnlyList<Redaction> Redactions,
+    IReadOnlyList<PausedScreen> Screens,
+    PauseReason? Camera,
+    PauseReason? Microphone,
+    PauseReason? Speakers,
+    bool MutingAudio)
+{
+    public static PrivacyInfo None { get; } = new([], [], null, null, null, false);
+}
 
 internal enum AudioDeviceStatus
 {
@@ -365,6 +384,18 @@ internal enum CommandTarget
 {
     Recording,
     Streaming,
+
+    /// <summary>One screen ("screen": its number), paused on its own.</summary>
+    Screen,
+
+    /// <summary>The camera, paused on its own.</summary>
+    Camera,
+
+    /// <summary>Every recording device being recorded, paused on its own.</summary>
+    Microphone,
+
+    /// <summary>Every playback device being recorded, paused on its own.</summary>
+    Speakers,
 }
 
 internal enum CommandAction
@@ -376,11 +407,15 @@ internal enum CommandAction
 }
 
 /// <summary>
-/// {"type":"command","target":"recording","action":"start"}; pausing a recording can say why:
-/// {"type":"command","target":"recording","action":"pause","reason":"pci"}.
+/// {"type":"command","target":"recording","action":"start"}; pausing can say why:
+/// {"type":"command","target":"recording","action":"pause","reason":"pci"}. Besides the recording
+/// and streaming, one screen, the camera, the microphones or the speakers can be paused and resumed
+/// on their own: {"type":"command","target":"screen","screen":2,"action":"pause","reason":"pci"},
+/// {"type":"command","target":"microphone","action":"pause"}.
 /// </summary>
-/// <param name="Reason">Why to pause the recording; null for <see cref="PauseReason.Manual"/>.</param>
-internal sealed record CommandRequest(CommandTarget Target, CommandAction Action, PauseReason? Reason = null)
+/// <param name="Reason">Why to pause; null for <see cref="PauseReason.Manual"/>.</param>
+/// <param name="Screen">For the target "screen": its number, as in the sources' screens.</param>
+internal sealed record CommandRequest(CommandTarget Target, CommandAction Action, PauseReason? Reason = null, int? Screen = null)
 {
     /// <summary>Throws <see cref="RefusedException"/> if the message is not a command this capture client knows.</summary>
     public static CommandRequest Parse(JsonElement message)
@@ -392,23 +427,145 @@ internal sealed record CommandRequest(CommandTarget Target, CommandAction Action
             throw new RefusedException($"'{action} {target}' is not a command this capture client knows.");
         }
 
-        if (!message.TryGetProperty("reason", out JsonElement given) || given.ValueKind == JsonValueKind.Null)
+        if (t is not (CommandTarget.Recording or CommandTarget.Streaming) && a is not (CommandAction.Pause or CommandAction.Resume))
         {
-            return new CommandRequest(t, a);
+            throw new RefusedException($"The {target} can only be paused and resumed.");
         }
 
-        if ((t, a) != (CommandTarget.Recording, CommandAction.Pause))
+        int? screen = null;
+        if (t == CommandTarget.Screen)
         {
-            throw new RefusedException("Only pausing a recording takes a reason.");
+            screen = message.TryGetProperty("screen", out JsonElement number) && number.ValueKind == JsonValueKind.Number && number.TryGetInt32(out int n) && n >= 1
+                ? n
+                : throw new RefusedException("Pausing a screen needs \"screen\": its number, as in the sources' screens.");
+        }
+
+        if (!message.TryGetProperty("reason", out JsonElement given) || given.ValueKind == JsonValueKind.Null)
+        {
+            return new CommandRequest(t, a, Screen: screen);
+        }
+
+        if (a != CommandAction.Pause || t == CommandTarget.Streaming)
+        {
+            throw new RefusedException("Only pausing takes a reason, and pausing streaming does not.");
         }
 
         string reasons = string.Join(", ", Enum.GetNames<PauseReason>().Select(name => name.ToLowerInvariant()));
         return given.ValueKind == JsonValueKind.String && ViewerProtocol.ParseName<PauseReason>(given.GetString()) is { } reason
-            ? new CommandRequest(t, a, reason)
+            ? new CommandRequest(t, a, reason, screen)
             : throw new RefusedException($"The reason for a pause has to be one of: {reasons}.");
     }
 
-    public override string ToString() => $"{Action.ToString().ToLowerInvariant()} {Target.ToString().ToLowerInvariant()}";
+    public override string ToString() =>
+        $"{Action.ToString().ToLowerInvariant()} {(Target == CommandTarget.Screen ? $"screen {Screen}" : Target.ToString().ToLowerInvariant())}{(Reason is { } reason ? $" ({reason.Label()})" : string.Empty)}";
+}
+
+internal enum RedactAction
+{
+    Add,
+    Update,
+    Remove,
+    Clear,
+}
+
+/// <summary>
+/// Blacks out an area of the screens, or stops:
+/// {"type":"redact","action":"add","kind":"pci","left":100,"top":80,"width":400,"height":120}.
+/// The area is in desktop pixels, as the sources' are; with "screen" (a screen's number) it is
+/// relative to that screen's top-left corner, and without left, top, width and height it is that
+/// whole screen. "kind" is what it hides: "pci" or "sensitive" mute the sound while it is there,
+/// "display" does not. "update" moves or resizes one, or changes its kind
+/// ({"type":"redact","action":"update","redaction":3,"left":...}); "remove" ends one
+/// ({"type":"redact","action":"remove","redaction":3}); "clear" ends them all, but for those set in
+/// the capture client's options. "redaction" is an id from the state's privacy.redactions.
+/// </summary>
+/// <param name="Redaction">The redaction to update or remove.</param>
+/// <param name="Area">The area as given: relative to <paramref name="Screen"/> when there is one. For update, null to leave it where it is (unless a screen is given).</param>
+/// <param name="Screen">The screen the area is on, or (without an area) the screen to cover.</param>
+/// <param name="Kind">For add, what it hides (required); for update, null to leave it.</param>
+internal sealed record RedactRequest(RedactAction Action, int? Redaction = null, DesktopRect? Area = null, int? Screen = null, RedactionKind? Kind = null)
+{
+    private static readonly string[] AreaFields = ["left", "top", "width", "height"];
+
+    /// <summary>Throws <see cref="RefusedException"/> if the message is not a redact request this capture client knows.</summary>
+    public static RedactRequest Parse(JsonElement message)
+    {
+        string? action = ViewerProtocol.GetString(message, "action");
+        if (ViewerProtocol.ParseName<RedactAction>(action) is not { } a)
+        {
+            throw new RefusedException("redact: action has to be add, update, remove or clear.");
+        }
+
+        int? redaction = WholeNumber(message, "redaction", "redact: redaction has to be the id of one of the state's privacy.redactions.");
+        int? screen = WholeNumber(message, "screen", "redact: screen has to be a screen's number, as in the sources' screens.");
+        RedactionKind? kind = null;
+        if (message.TryGetProperty("kind", out JsonElement kindValue) && kindValue.ValueKind != JsonValueKind.Null)
+        {
+            kind = (kindValue.ValueKind == JsonValueKind.String ? ViewerProtocol.ParseName<RedactionKind>(kindValue.GetString()) : null)
+                ?? throw new RefusedException("redact: kind has to be pci, sensitive or display.");
+        }
+
+        DesktopRect? area = ParseArea(message);
+        bool placed = area is not null || screen is not null;
+        return a switch
+        {
+            RedactAction.Add when !placed => throw new RefusedException("redact: add needs the area (left, top, width and height, in desktop pixels), a screen, or both."),
+            RedactAction.Add when kind is null => throw new RefusedException("redact: add needs the kind: pci or sensitive (which mute the sound), or display."),
+            RedactAction.Add => new RedactRequest(a, null, area, screen, kind),
+            RedactAction.Update when redaction is null => throw new RefusedException("redact: update needs the redaction's id."),
+            RedactAction.Update when !placed && kind is null => throw new RefusedException("redact: update needs a new area, a screen or a kind."),
+            RedactAction.Update => new RedactRequest(a, redaction, area, screen, kind),
+            RedactAction.Remove when redaction is null => throw new RefusedException("redact: remove needs the redaction's id."),
+            RedactAction.Remove => new RedactRequest(a, redaction),
+            _ => new RedactRequest(a),
+        };
+    }
+
+    private static int? WholeNumber(JsonElement message, string name, string refusal) =>
+        !message.TryGetProperty(name, out JsonElement value) || value.ValueKind == JsonValueKind.Null ? null
+            : value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number) ? number
+            : throw new RefusedException(refusal);
+
+    /// <summary>The area, if the message gives one: all four of left, top, width and height, whole numbers, the size at least 1.</summary>
+    private static DesktopRect? ParseArea(JsonElement message)
+    {
+        int given = AreaFields.Count(field => message.TryGetProperty(field, out JsonElement value) && value.ValueKind != JsonValueKind.Null);
+        if (given == 0)
+        {
+            return null;
+        }
+
+        int[] values = new int[AreaFields.Length];
+        for (int i = 0; i < AreaFields.Length; i++)
+        {
+            values[i] = message.TryGetProperty(AreaFields[i], out JsonElement value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number)
+                ? number
+                : throw new RefusedException("redact: the area needs left, top, width and height, each a whole number of pixels.");
+        }
+
+        return values[2] > 0 && values[3] > 0
+            ? new DesktopRect(values[0], values[1], values[2], values[3])
+            : throw new RefusedException("redact: width and height have to be more than 0.");
+    }
+
+    public override string ToString()
+    {
+        string where = (Area, Screen) switch
+        {
+            (null, null) => string.Empty,
+            (null, { } screen) => $" all of screen {screen}",
+            ({ } area, null) => $" {area}",
+            ({ } area, { } screen) => $" {area} on screen {screen}",
+        };
+        string kind = Kind is { } k ? $" ({k.ToString().ToLowerInvariant()})" : string.Empty;
+        return Action switch
+        {
+            RedactAction.Add => $"redact{where}{kind}",
+            RedactAction.Update => $"redaction {Redaction}:{where}{kind}",
+            RedactAction.Remove => $"stop redaction {Redaction}",
+            _ => "stop every redaction",
+        };
+    }
 }
 
 /// <summary>

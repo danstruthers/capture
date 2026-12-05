@@ -49,6 +49,8 @@ internal sealed class Options
                 (o, name, value) => o.Layout = ParseEnum<ScreenLayout>(name, value)),
             List("--screens", "<list>", "Which screens to capture, e.g. 1,3, or all (default: all). --list-devices shows the numbers.",
                 (o, name, value) => o.ParseScreens(name, value), o => o.Screens.Clear()),
+            List("--redact", "<area>", "Always black out this part of the screens, in every recording and for every viewer, without muting the sound (repeatable; viewers cannot remove it): left,top,width,height in desktop pixels; screen:left,top,width,height on that screen; or a screen's number for all of it. E.g. 1:0,1040,1920,40.",
+                (o, name, value) => o.Redact.Add(ParseRedaction(name, value)), o => o.Redact.Clear()),
         ]),
         ("Video",
         [
@@ -157,6 +159,9 @@ internal sealed class Options
 
     /// <summary>Screen numbers to capture; empty means all.</summary>
     public List<int> Screens { get; } = [];
+
+    /// <summary>The areas always blacked out (--redact), as given.</summary>
+    public List<RedactionPlace> Redact { get; } = [];
 
     public int Fps { get; private set; } = 30;
 
@@ -504,6 +509,18 @@ internal sealed class Options
         }
 
         return value;
+    }
+
+    private static RedactionPlace ParseRedaction(string name, string text)
+    {
+        try
+        {
+            return RedactionPlace.Parse(text);
+        }
+        catch (FormatException ex)
+        {
+            throw new ArgumentException($"{name} must be left,top,width,height, screen:left,top,width,height or a screen number ({ex.Message}; got '{text}').", ex);
+        }
     }
 
     private static double ParseDouble(string name, string text, double min, double max)

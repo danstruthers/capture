@@ -149,11 +149,18 @@ public sealed class ViewerProtocolTests
             Sources: [new SourceInfo("screen1", 1, SourceKind.Screen, "Screen 1", [1], true, 0, 0, 2560, 1440, 2560, 1440, 30, 7741, true, 1, "GDI", "Microsoft H264 Encoder MFT", false, "the PC is locked or showing a secure prompt", "DELL U2720Q")],
             Audio: new AudioInfo(true, "microphone", ["default-input"], 8000,
                 [new AudioDeviceEntry("default-input", AudioDeviceKind.Input, "Default recording device", "Microphone", false, true, true, AudioDeviceStatus.Capturing, null, "48000 Hz, 1 ch")]),
-            Camera: new CameraState(@"\\?\usb#cam", 30, "NV12 1920x1080 at 30 fps", null, [new CameraEntry(@"\\?\usb#cam", "USB Live Camera", true)]));
+            Camera: new CameraState(@"\\?\usb#cam", 30, "NV12 1920x1080 at 30 fps", null, [new CameraEntry(@"\\?\usb#cam", "USB Live Camera", true)]),
+            Privacy: new PrivacyInfo(
+                [new Redaction(1, RedactionKind.Display, 0, 1040, 1920, 40, Fixed: true), new Redaction(2, RedactionKind.Pci, 100, 80, 400, 120)],
+                [new PausedScreen(2, PauseReason.Privacy)],
+                Camera: null,
+                Microphone: PauseReason.Break,
+                Speakers: null,
+                MutingAudio: true));
 
         JsonElement json = Json(ViewerProtocol.Serialize(state));
 
-        Assert.Equal(["type", "version", "remoteControl", "layout", "recording", "streaming", "video", "sources", "audio", "camera"], json.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["type", "version", "remoteControl", "layout", "recording", "streaming", "video", "sources", "audio", "camera", "privacy"], json.EnumerateObject().Select(p => p.Name));
         Assert.Equal("state", json.GetProperty("type").GetString());
         Assert.Equal(AppVersion.Text, json.GetProperty("version").GetString());
         Assert.Equal("separate", json.GetProperty("layout").GetString());
@@ -179,6 +186,15 @@ public sealed class ViewerProtocolTests
         JsonElement camera = json.GetProperty("camera");
         Assert.Equal(["devices", "frameRate", "mode", "problem", "selected"], camera.EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal(["id", "name", "selected"], camera.GetProperty("devices")[0].EnumerateObject().Select(p => p.Name).Order());
+
+        JsonElement privacy = json.GetProperty("privacy");
+        Assert.Equal(["camera", "microphone", "mutingAudio", "redactions", "screens", "speakers"], privacy.EnumerateObject().Select(p => p.Name).Order());
+        JsonElement redaction = privacy.GetProperty("redactions")[1];
+        Assert.Equal(["fixed", "height", "id", "kind", "left", "mutesAudio", "top", "width"], redaction.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(("pci", true, false), (redaction.GetProperty("kind").GetString(), redaction.GetProperty("mutesAudio").GetBoolean(), redaction.GetProperty("fixed").GetBoolean()));
+        Assert.False(privacy.GetProperty("redactions")[0].GetProperty("mutesAudio").GetBoolean());
+        Assert.Equal((2, "privacy"), (privacy.GetProperty("screens")[0].GetProperty("screen").GetInt32(), privacy.GetProperty("screens")[0].GetProperty("reason").GetString()));
+        Assert.Equal(("break", JsonValueKind.Null), (privacy.GetProperty("microphone").GetString(), privacy.GetProperty("speakers").ValueKind));
     }
 
     [Fact]
@@ -192,6 +208,67 @@ public sealed class ViewerProtocolTests
         Assert.Equal(ConfigureRequest.NoCamera, ConfigureRequest.Parse(Json("""{"camera":"none"}""")).Camera);
         Assert.Equal(ConfigureRequest.NoCamera, ConfigureRequest.Parse(Json("""{"camera":false}""")).Camera);
         Assert.Equal(ConfigureRequest.NoCamera, ConfigureRequest.Parse(Json("""{"camera":null}""")).Camera);
+    }
+
+    [Fact]
+    public void A_screen_the_camera_the_microphones_or_the_speakers_can_be_paused_on_their_own()
+    {
+        Assert.Equal(
+            new CommandRequest(CommandTarget.Screen, CommandAction.Pause, PauseReason.Pci, Screen: 2),
+            CommandRequest.Parse(Json("""{"type":"command","target":"screen","screen":2,"action":"pause","reason":"pci"}""")));
+        Assert.Equal(
+            new CommandRequest(CommandTarget.Screen, CommandAction.Resume, Screen: 2),
+            CommandRequest.Parse(Json("""{"type":"command","target":"screen","screen":2,"action":"resume"}""")));
+        Assert.Equal(new CommandRequest(CommandTarget.Camera, CommandAction.Pause), CommandRequest.Parse(Json("""{"type":"command","target":"camera","action":"pause"}""")));
+        Assert.Equal(
+            new CommandRequest(CommandTarget.Microphone, CommandAction.Pause, PauseReason.Privacy),
+            CommandRequest.Parse(Json("""{"type":"command","target":"microphone","action":"pause","reason":"privacy"}""")));
+        Assert.Equal(new CommandRequest(CommandTarget.Speakers, CommandAction.Resume), CommandRequest.Parse(Json("""{"type":"command","target":"speakers","action":"resume"}""")));
+
+        // Only pause and resume, and a screen needs its number.
+        Assert.Throws<RefusedException>(() => CommandRequest.Parse(Json("""{"type":"command","target":"camera","action":"stop"}""")));
+        Assert.Throws<RefusedException>(() => CommandRequest.Parse(Json("""{"type":"command","target":"screen","action":"pause"}""")));
+        Assert.Throws<RefusedException>(() => CommandRequest.Parse(Json("""{"type":"command","target":"screen","screen":0,"action":"pause"}""")));
+        Assert.Throws<RefusedException>(() => CommandRequest.Parse(Json("""{"type":"command","target":"speakers","action":"resume","reason":"pci"}""")));
+    }
+
+    [Fact]
+    public void A_redact_request_places_an_area_of_a_kind()
+    {
+        Assert.Equal(
+            new RedactRequest(RedactAction.Add, Area: new DesktopRect(100, 80, 400, 120), Kind: RedactionKind.Pci),
+            RedactRequest.Parse(Json("""{"type":"redact","action":"add","kind":"pci","left":100,"top":80,"width":400,"height":120,"id":7}""")));
+
+        // On a screen: relative to it, or all of it.
+        Assert.Equal(
+            new RedactRequest(RedactAction.Add, Area: new DesktopRect(0, 0, 50, 50), Screen: 2, Kind: RedactionKind.Display),
+            RedactRequest.Parse(Json("""{"type":"redact","action":"add","kind":"display","screen":2,"left":0,"top":0,"width":50,"height":50}""")));
+        Assert.Equal(
+            new RedactRequest(RedactAction.Add, Screen: 1, Kind: RedactionKind.Sensitive),
+            RedactRequest.Parse(Json("""{"type":"redact","action":"add","kind":"sensitive","screen":1}""")));
+
+        Assert.Equal(
+            new RedactRequest(RedactAction.Update, 3, new DesktopRect(-1920, 0, 10, 10)),
+            RedactRequest.Parse(Json("""{"type":"redact","action":"update","redaction":3,"left":-1920,"top":0,"width":10,"height":10}""")));
+        Assert.Equal(new RedactRequest(RedactAction.Update, 3, Kind: RedactionKind.Display), RedactRequest.Parse(Json("""{"type":"redact","action":"update","redaction":3,"kind":"display"}""")));
+        Assert.Equal(new RedactRequest(RedactAction.Remove, 3), RedactRequest.Parse(Json("""{"type":"redact","action":"remove","redaction":3}""")));
+        Assert.Equal(new RedactRequest(RedactAction.Clear), RedactRequest.Parse(Json("""{"type":"redact","action":"clear"}""")));
+
+        string[] refused =
+        [
+            """{"type":"redact","action":"add","left":1,"top":1,"width":10,"height":10}""",           // no kind
+            """{"type":"redact","action":"add","kind":"pci"}""",                                       // nowhere
+            """{"type":"redact","action":"add","kind":"pci","left":1,"top":1,"width":10}""",           // no height
+            """{"type":"redact","action":"add","kind":"pci","left":1,"top":1,"width":0,"height":10}""",
+            """{"type":"redact","action":"add","kind":"pci","left":1.5,"top":1,"width":10,"height":10}""",
+            """{"type":"redact","action":"add","kind":"secret","screen":1}""",
+            """{"type":"redact","action":"update","left":1,"top":1,"width":10,"height":10}""",         // which one?
+            """{"type":"redact","action":"update","redaction":3}""",                                   // to what?
+            """{"type":"redact","action":"remove"}""",
+            """{"type":"redact","action":"remove","redaction":"3"}""",
+            """{"type":"redact","action":"hide"}""",
+        ];
+        Assert.All(refused, json => Assert.Throws<RefusedException>(() => RedactRequest.Parse(Json(json))));
     }
 
     [Fact]

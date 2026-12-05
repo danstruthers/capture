@@ -40,6 +40,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private readonly SessionHost _host;
     private readonly MediaClock _clock;
     private readonly PauseTimeline _pauses; // the recorder's pauses, which every stream and the audio follow
+    private readonly Privacy _privacy; // redactions, and screens, camera and audio paused on their own, which the streams and the audio follow
     private volatile VideoSettings _videoSettings; // replaced as a whole under _layoutLock (SetEncoding)
     private readonly AudioMixer? _audio;
     private readonly Mp4Recorder _recorder;
@@ -83,6 +84,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         _options = options;
         _clock = new MediaClock();
         _pauses = new PauseTimeline(_clock);
+        _privacy = new Privacy(_clock);
         _host = host ?? SessionHost.Real;
         _frameRate = options.Fps;
         _camera = new CameraStream(options.CameraFps, CreateCameraPipeline, () => _host.ListCameras(), Publish, () => _started);
@@ -91,6 +93,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         _videoSettings = options.ToVideoSettings();
 
         _displays = screens;
+        PlaceFixedRedactions();
         VideoPipeline[] pipelines = CreateScreenPipelines(_layout, _displays);
 
         try
@@ -98,7 +101,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             if (options.Audio)
             {
                 var supervisor = new AudioDeviceSupervisor(_clock, _host.AudioEndpoints, audioSelection);
-                _audio = new AudioMixer(_clock, supervisor, _pauses);
+                _audio = new AudioMixer(_clock, supervisor, _pauses, _privacy);
                 Log.Info($"Audio: {DescribeAudioSelection(supervisor)} -> 16-bit PCM, {PcmFormat.SampleRate} Hz, mono ({StreamFormat.SampleRate} Hz for viewers)");
             }
             else
@@ -249,25 +252,226 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             Video: new VideoInfo(_server?.Mode ?? _options.VideoMode, _frameRate, _videoSettings.JpegQuality, _videoSettings.BitrateBps / 1000),
             Sources: [.. _pipelines.Select(pipeline => SessionState.Source(pipeline, _server?.ViewersOf(pipeline.Id) ?? 0))],
             Audio: _audio is null ? AudioInfo.Off : SessionState.Audio(_audio.Devices, ConnectedAudioDevices()),
-            Camera: _camera.Describe(ConnectedCameras()));
+            Camera: _camera.Describe(ConnectedCameras()),
+            Privacy: DescribePrivacy());
 
     public void Execute(CommandRequest command)
     {
         RefuseIfShuttingDown();
+        PauseReason reason = command.Reason ?? PauseReason.Manual;
+        bool pause = command.Action == CommandAction.Pause;
         switch (command.Target, command.Action)
         {
             case (CommandTarget.Recording, CommandAction.Start): _recorder.Start(); break;
             case (CommandTarget.Recording, CommandAction.Stop): _recorder.Stop(); break;
-            case (CommandTarget.Recording, CommandAction.Pause): _recorder.Pause(command.Reason ?? PauseReason.Manual); break;
+            case (CommandTarget.Recording, CommandAction.Pause): _recorder.Pause(reason); break;
             case (CommandTarget.Recording, CommandAction.Resume): _recorder.Resume(); break;
             case (CommandTarget.Streaming, CommandAction.Start): Server().StartStreaming(); break;
             case (CommandTarget.Streaming, CommandAction.Stop): Server().StopStreaming(); break;
             case (CommandTarget.Streaming, CommandAction.Pause): Server().PauseStreaming(); break;
             case (CommandTarget.Streaming, CommandAction.Resume): Server().ResumeStreaming(); break;
+            case (CommandTarget.Screen, _): PauseScreen(command.Screen!.Value, pause ? reason : null); break;
+            case (CommandTarget.Camera, _): PauseCamera(pause ? reason : null); break;
+            case (CommandTarget.Microphone, _): PauseAudio(_privacy.Microphone, "the microphones", pause ? reason : null); break;
+            case (CommandTarget.Speakers, _): PauseAudio(_privacy.Speakers, "the speakers", pause ? reason : null); break;
         }
     }
 
     public (string Folder, IReadOnlyList<RecordedFile> Files) GetRecordings() => (_recorder.Folder, _recorder.GetFiles());
+
+    /// <summary>
+    /// Blacks out an area of the screens from now on, moves one, changes its kind, or stops. An area
+    /// is cut to the screens being captured. Every screen's stream, recorded or watched, shows the
+    /// redactions from its next picture; while a redaction of a kind that mutes the sound is there,
+    /// the audio is silence (and is still recorded, as silence). Redactions set in the options
+    /// (--redact) cannot be changed or removed.
+    /// </summary>
+    public void Redact(RedactRequest request)
+    {
+        RefuseIfShuttingDown();
+        bool wasMuting = _privacy.MutingAudio;
+        try
+        {
+            switch (request.Action)
+            {
+                case RedactAction.Add:
+                    Redaction added = _privacy.Add(Place(new RedactionPlace(request.Area, request.Screen)), request.Kind!.Value);
+                    Log.Info($"Redacting {added.Area} (redaction {added.Id}, {Describe(added.Kind)}).");
+                    break;
+
+                case RedactAction.Update:
+                    int id = request.Redaction!.Value;
+                    DesktopRect? area = request.Area is not null || request.Screen is not null ? Place(new RedactionPlace(request.Area, request.Screen)) : null;
+                    Redaction updated = _privacy.Update(id, area, request.Kind) ?? throw NoSuchRedaction(id);
+                    Log.Info($"Redaction {id} is now {updated.Area} ({Describe(updated.Kind)}).");
+                    break;
+
+                case RedactAction.Remove:
+                    if (!_privacy.Remove(request.Redaction!.Value))
+                    {
+                        throw NoSuchRedaction(request.Redaction.Value);
+                    }
+
+                    Log.Info($"Stopped redaction {request.Redaction}; {Count(_privacy.Screens.Redactions.Count, "redaction")} left.");
+                    break;
+
+                default:
+                    int cleared = _privacy.Clear();
+                    Log.Info(cleared == 0 ? "No redaction to stop." : $"Stopped {Count(cleared, "redaction")}.");
+                    break;
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new RefusedException(ex.Message, ex); // one set in the options
+        }
+
+        bool muting = _privacy.MutingAudio;
+        if (muting != wasMuting)
+        {
+            Log.Info(muting ? "The sound is muted while card details or other sensitive data are redacted." : "The sound is back: no redaction mutes it now.");
+        }
+
+        OnStateChanged();
+    }
+
+    private static RefusedException NoSuchRedaction(int id) => new($"There is no redaction {id} (any more).");
+
+    private static string Count(int count, string what) => count == 1 ? $"1 {what}" : $"{count} {what}s";
+
+    private static string Describe(RedactionKind kind) => kind switch
+    {
+        RedactionKind.Pci => "card details: the sound is muted",
+        RedactionKind.Sensitive => "sensitive data: the sound is muted",
+        _ => "on screen only",
+    };
+
+    private PrivacyInfo DescribePrivacy()
+    {
+        ScreenPrivacy screens = _privacy.Screens;
+        return new PrivacyInfo(
+            screens.Redactions,
+            screens.PausedScreens,
+            _privacy.Camera,
+            _privacy.Microphone.Current,
+            _privacy.Speakers.Current,
+            screens.Redactions.Any(redaction => redaction.MutesAudio));
+    }
+
+    /// <summary>
+    /// Where a redaction goes on the desktop, cut to the screens being captured. Refused if a screen
+    /// it names is not captured, or if less than <see cref="Privacy.MinSize"/> pixels of it each way
+    /// are on the screens: it would hide nothing.
+    /// </summary>
+    private DesktopRect Place(RedactionPlace place) =>
+        TryPlace(place, out DesktopRect area, out string? problem) ? area : throw new RefusedException(problem);
+
+    private bool TryPlace(RedactionPlace place, out DesktopRect area, [System.Diagnostics.CodeAnalysis.NotNullWhen(false)] out string? problem)
+    {
+        IReadOnlyList<DisplayInfo> displays = _displays;
+        DesktopRect bounds;
+        DesktopRect wanted;
+        if (place.Screen is { } number)
+        {
+            DisplayInfo? display = displays.FirstOrDefault(d => d.Number == number);
+            if (display is null)
+            {
+                area = default;
+                problem = $"Screen {number} is not being captured (screens: {string.Join(", ", displays.Select(d => d.Number))}).";
+                return false;
+            }
+
+            bounds = new DesktopRect(display.Left, display.Top, display.Width, display.Height);
+            wanted = place.Area?.Offset(display.Left, display.Top) ?? bounds;
+        }
+        else
+        {
+            int left = displays.Min(d => d.Left);
+            int top = displays.Min(d => d.Top);
+            bounds = new DesktopRect(left, top, displays.Max(d => d.Right) - left, displays.Max(d => d.Bottom) - top);
+            wanted = place.Area!.Value;
+        }
+
+        area = wanted.Intersect(bounds);
+        if (area.Width < Privacy.MinSize || area.Height < Privacy.MinSize)
+        {
+            problem = $"The area to redact ({place}) has to cover at least {Privacy.MinSize}x{Privacy.MinSize} pixels of the screens being captured ({bounds}).";
+            return false;
+        }
+
+        problem = null;
+        return true;
+    }
+
+    /// <summary>
+    /// Puts the redactions set in the options (--redact) where they belong on the screens as they
+    /// are now: at the start, and whenever the screens change.
+    /// </summary>
+    private void PlaceFixedRedactions()
+    {
+        var areas = new List<DesktopRect>();
+        foreach (RedactionPlace place in _options.Redact)
+        {
+            if (TryPlace(place, out DesktopRect area, out string? problem))
+            {
+                areas.Add(area);
+            }
+            else
+            {
+                Log.Warn($"--redact {place}: {problem} It is left out until it fits.");
+            }
+        }
+
+        _privacy.SetFixed(areas);
+        if (areas.Count > 0)
+        {
+            Log.Info($"Always redacted: {string.Join("; ", areas)}.");
+        }
+    }
+
+    private void PauseScreen(int number, PauseReason? reason)
+    {
+        if (reason is not null && !_displays.Any(display => display.Number == number))
+        {
+            throw new RefusedException($"Screen {number} is not being captured (screens: {string.Join(", ", _displays.Select(d => d.Number))}).");
+        }
+
+        _privacy.PauseScreen(number, reason);
+        Log.Info(reason is { } r ? $"Screen {number} is paused ({r.Label()}): it shows the PAUSED card and is not captured." : $"Screen {number} is captured again.");
+        OnStateChanged();
+    }
+
+    private void PauseCamera(PauseReason? reason)
+    {
+        _privacy.PauseCamera(reason);
+        Log.Info(reason is { } r ? $"The camera is paused ({r.Label()}): it shows the PAUSED card and is not captured." : "The camera is captured again.");
+        OnStateChanged();
+    }
+
+    /// <summary>Pauses the microphones or the speakers on their own (the audio goes on, as silence from them), or resumes them.</summary>
+    private void PauseAudio(PauseTimeline pauses, string what, PauseReason? reason)
+    {
+        if (_audio is null)
+        {
+            throw new RefusedException("Audio is turned off on the capture client (--no-audio).");
+        }
+
+        if (reason is { } r)
+        {
+            if (pauses.Current != r)
+            {
+                pauses.Begin(r);
+                Log.Info($"{char.ToUpperInvariant(what[0])}{what[1..]} are paused ({r.Label()}): silence from them is recorded.");
+            }
+        }
+        else if (pauses.Current is not null)
+        {
+            pauses.End();
+            Log.Info($"{char.ToUpperInvariant(what[0])}{what[1..]} are recorded again.");
+        }
+
+        OnStateChanged();
+    }
 
     /// <summary>
     /// Applies the settings of a "configure" request. Their values were checked when it was read;
@@ -413,6 +617,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
             _layout = layout;
             _displays = displays;
+            PlaceFixedRedactions(); // those given on a screen move with it
             foreach (VideoPipeline pipeline in created)
             {
                 Wire(pipeline);
@@ -575,7 +780,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             foreach (CaptureArea area in areas)
             {
                 IScreenSource capturer = _host.OpenScreen(area, _options.DrawCursor, _options.Capture);
-                created.Add(new VideoPipeline(capturer, _frameRate, _videoSettings, _clock, _host.CreateEncoder, _pauses));
+                created.Add(new VideoPipeline(capturer, _frameRate, _videoSettings, _clock, _host.CreateEncoder, _pauses, _privacy));
             }
         }
         catch
@@ -612,7 +817,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         // The camera has its own limit (--camera-max-height), not the screens'.
         VideoSettings settings = _videoSettings with { MaxWidth = null, MaxHeight = _options.CameraMaxHeight };
         ICameraSource capturer = _host.OpenCamera(device, fps, VideoPipeline.MaxOutputSize(settings), modes);
-        var pipeline = new VideoPipeline(capturer, fps, settings, _clock, _host.CreateEncoder, _pauses);
+        var pipeline = new VideoPipeline(capturer, fps, settings, _clock, _host.CreateEncoder, _pauses, _privacy);
         Log.Info("Video: the camera");
         LogPipeline(pipeline);
         if (capturer.Mode.Fps + 0.1 < fps)
@@ -882,6 +1087,32 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         if (_camera.Pipeline is { IsCapturing: true })
         {
             parts.Add("camera on");
+        }
+
+        ScreenPrivacy privacy = _privacy.Screens;
+        if (privacy.Redactions.Count is > 0 and int redacted)
+        {
+            parts.Add($"{redacted} redacted{(_privacy.MutingAudio ? ", sound muted" : string.Empty)}");
+        }
+
+        foreach (PausedScreen paused in privacy.PausedScreens)
+        {
+            parts.Add($"screen {paused.Screen} paused");
+        }
+
+        if (_privacy.Camera is not null)
+        {
+            parts.Add("camera paused");
+        }
+
+        if (_privacy.Microphone.Current is not null)
+        {
+            parts.Add("microphones paused");
+        }
+
+        if (_privacy.Speakers.Current is not null)
+        {
+            parts.Add("speakers paused");
         }
 
         string title = $"capture: {string.Join(" · ", parts)}";

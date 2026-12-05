@@ -14,8 +14,9 @@ import { describeCodec, EMPTY, formatBitRate, formatBytes, formatCount, formatDu
 import { PcmPlayer } from './pcm-player.js';
 import {
   addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, DEVICE_KIND, DEVICE_STATUS, isDefaultDeviceEntry, LAYOUT, NO_CAMERA, parseMediaMessage, PAUSE_REASON_LABEL, PAUSED, pcmSamples,
-  PICTURE_MESSAGE, recordingsAddress, restartMessage, selectMessage, SOURCE_KIND, STOPPED, VIDEO_MODE,
+  PICTURE_MESSAGE, recordingsAddress, redactMessage, REDACTION_KIND_LABEL, restartMessage, selectMessage, SOURCE_KIND, STOPPED, VIDEO_MODE,
 } from './protocol.js';
+import { MIN_REDACTION_SIZE, RedactionLayer } from './redaction.js';
 import { Zoom } from './zoom.js';
 
 /** Where to connect when the page was not served by a capture client (opened as a file). */
@@ -47,6 +48,9 @@ const el = {
   placeholderTitle: byId('placeholder-title'),
   placeholderText: byId('placeholder-text'),
   pausedBadge: byId('paused-badge'),
+  privacyBadge: byId('privacy-badge'),
+  redactKind: byId('redact-kind'),
+  redactDraw: byId('redact-draw'),
   unmute: byId('unmute'),
   mute: byId('mute'),
   fullscreen: byId('fullscreen'),
@@ -80,6 +84,7 @@ const el = {
     streaming: { state: byId('streaming-state'), detail: byId('streaming-detail'), start: byId('streaming-start'), pause: byId('streaming-pause'), stop: byId('streaming-stop') },
   },
   recordings: { box: byId('recordings'), count: byId('recordings-count'), list: byId('recordings-list') },
+  privacy: { note: byId('privacy-note'), reason: byId('privacy-reason'), sources: byId('privacy-sources'), list: byId('redactions-list'), count: byId('redactions-count'), clear: byId('redactions-clear') },
 };
 
 /** The current connection, or null. Handlers compare against it to ignore events from an old one. */
@@ -360,8 +365,11 @@ class Tile {
     this.receiving = false;
     this.waitingSince = performance.now();
 
-    this.zoom = new Zoom(this.view, [this.video, this.canvas], (scale) => {
+    // Redactions are drawn and changed over the screens (not the camera) in the window with the controls.
+    this.layer = role.hasControls && source.kind !== SOURCE_KIND.camera ? new RedactionLayer(this.view, redactionHandlers) : null;
+    this.zoom = new Zoom(this.view, [this.video, this.canvas], (scale, x, y) => {
       this.zoomButton.textContent = `${Math.round(scale * 100)}%`;
+      this.layer?.setZoom(scale, x, y);
     });
     this.zoomButton.addEventListener('click', () => this.zoom.reset());
     this.fullscreenButton.addEventListener('click', () => toggleFullscreen(this.element));
@@ -382,6 +390,7 @@ class Tile {
     const name = source.monitor ? `${source.name} – ${source.monitor}` : source.name;
     this.name.textContent = source.primary ? `${name} (primary)` : name;
     this.view.style.setProperty('--aspect', `${source.videoWidth} / ${source.videoHeight}`);
+    this.layer?.setArea({ left: source.left, top: source.top, width: source.width, height: source.height }, source.videoWidth / source.videoHeight);
     this.setProblem(source.problem ? sentence(source.problem) : '');
   }
 
@@ -460,6 +469,7 @@ class Tile {
   destroy() {
     this.attach(null);
     this.zoom.dispose();
+    this.layer?.dispose();
     this.element.remove();
   }
 }
@@ -515,6 +525,8 @@ function render() {
   showControls(state);
   renderAudioDevices(state);
   renderCamera(state);
+  renderPrivacy(state);
+  renderRedactions();
   renderStatus();
   el.pausedBadge.hidden = state?.streaming.state !== PAUSED;
 }
@@ -1117,6 +1129,13 @@ function applyState(s, state) {
   if (s.cameraPending && (s.cameraPending.value === camera || performance.now() > s.cameraPending.until)) {
     s.cameraPending = null;
   }
+  const redactions = state.privacy?.redactions.length ?? 0;
+  if (previous && (previous.privacy?.redactions.length ?? 0) !== redactions) {
+    log(redactions ? `Redactions: ${redactions}` : 'Nothing is redacted');
+  }
+  if (!!previous?.privacy?.mutingAudio !== !!state.privacy?.mutingAudio) {
+    log(state.privacy?.mutingAudio ? 'The sound is muted: card details or other sensitive data are redacted' : 'The sound is back', state.privacy?.mutingAudio ? 'error' : 'good');
+  }
 
 
   // The WebRTC session is started and ended by the capture client's offer and close messages, not
@@ -1535,16 +1554,311 @@ function clearControlError() {
   }
 }
 
-function sendCommand(target, action, reason) {
+function sendCommand(target, action, reason, fields = {}) {
   clearControlError();
-  log(`Request: ${action} ${target}${reason ? ` (${reason})` : ''}`);
-  sendRequest(commandMessage(target, action, reason));
+  log(`Request: ${action} ${target}${fields.screen ? ` ${fields.screen}` : ''}${reason ? ` (${reason})` : ''}`);
+  sendRequest(commandMessage(target, action, reason, fields));
 }
 
 function configure(setting, value) {
   clearControlError();
   log(`Request: ${setting} = ${value}`);
   sendRequest(configureMessage({ [setting]: value }));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Privacy: redactions drawn over the screens, and screens, the camera and the sound paused on
+// their own
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * This window's part in redacting. The redactions themselves are the capture client's
+ * (state.privacy.redactions); these are what the person is doing to them.
+ */
+const redacting = {
+  drawing: false,  // dragging over a screen draws a new box
+  draft: null,     // the box drawn, not yet sent: {left, top, width, height} in desktop pixels
+  selected: null,  // the id of the redaction clicked
+  moved: null,     // {id, rect, dragging, until}: shown in place of the state's while it is moved, and until the state has it
+};
+
+/** Whether this window may change redactions and pauses. */
+function canControlPrivacy(state) {
+  return role.hasControls && !!state?.remoteControl;
+}
+
+function redactionById(state, id) {
+  return state?.privacy?.redactions.find((redaction) => redaction.id === id) ?? null;
+}
+
+function sameRect(a, b) {
+  return a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height;
+}
+
+function describeRect(rect) {
+  return `${rect.width} × ${rect.height} at ${rect.left}, ${rect.top}`;
+}
+
+/** What each tile's layer draws: the capture client's redactions (one being moved where it is being moved to), then the box being drawn. */
+function redactionBoxes(state) {
+  const boxes = (state?.privacy?.redactions ?? []).map((redaction) => ({
+    key: String(redaction.id),
+    rect: redacting.moved?.id === redaction.id ? redacting.moved.rect : redaction,
+    kind: redaction.kind,
+    label: redaction.fixed ? 'Always' : REDACTION_KIND_LABEL[redaction.kind] ?? redaction.kind,
+    fixed: redaction.fixed,
+    selected: redacting.selected === redaction.id,
+    draft: false,
+  }));
+  if (redacting.draft) {
+    const kind = el.redactKind.value;
+    boxes.push({ key: 'draft', rect: redacting.draft, kind, label: REDACTION_KIND_LABEL[kind] ?? kind, fixed: false, selected: true, draft: true });
+  }
+  return boxes;
+}
+
+/** Draws the redactions over every screen tile, and the draw button. */
+function renderRedactions() {
+  const state = session?.state ?? null;
+  const editable = canControlPrivacy(state);
+  if (!editable) {
+    redacting.drawing = false;
+    redacting.draft = null;
+  }
+  if (redacting.selected !== null && !redactionById(state, redacting.selected)) {
+    redacting.selected = null; // removed, here or elsewhere
+  }
+  const moved = redacting.moved;
+  if (moved && !moved.dragging) {
+    const redaction = redactionById(state, moved.id);
+    if (!redaction || sameRect(redaction, moved.rect) || performance.now() > moved.until) {
+      redacting.moved = null; // the state has it (or it was refused)
+    }
+  }
+
+  const boxes = redactionBoxes(state);
+  for (const tile of tiles.values()) {
+    if (tile.layer) {
+      tile.layer.render(boxes, editable, redacting.drawing);
+      tile.zoom.panEnabled = !redacting.drawing;
+    }
+  }
+  el.redactDraw.hidden = !role.hasControls;
+  el.redactKind.hidden = !role.hasControls;
+  el.redactDraw.disabled = !editable;
+  el.redactKind.disabled = !editable;
+  el.redactDraw.setAttribute('aria-pressed', String(redacting.drawing));
+  el.redactDraw.textContent = redacting.drawing ? 'Done redacting' : 'Redact an area';
+}
+
+/** What the layers report: see RedactionLayer. */
+const redactionHandlers = {
+  draw(rect) {
+    redacting.draft = rect;
+    redacting.selected = null;
+    renderRedactions();
+  },
+  change(key, rect) {
+    if (key === 'draft') {
+      redacting.draft = rect;
+    } else {
+      redacting.moved = { id: Number(key), rect, dragging: true, until: 0 };
+    }
+    renderRedactions();
+  },
+  done(key) {
+    if (key === 'draft') {
+      const draft = redacting.draft;
+      if (draft && (draft.width < MIN_REDACTION_SIZE || draft.height < MIN_REDACTION_SIZE)) {
+        redacting.draft = null; // a click, not a box
+      }
+    } else if (redacting.moved?.id === Number(key)) {
+      const moved = redacting.moved;
+      moved.dragging = false;
+      moved.until = performance.now() + 3000;
+      const redaction = redactionById(session?.state, moved.id);
+      if (redaction && !sameRect(redaction, moved.rect) && moved.rect.width >= MIN_REDACTION_SIZE && moved.rect.height >= MIN_REDACTION_SIZE) {
+        const { left, top, width, height } = moved.rect;
+        sendRedact('update', { redaction: moved.id, left, top, width, height }, `move redaction ${moved.id} to ${describeRect(moved.rect)}`);
+      } else {
+        redacting.moved = null;
+      }
+    }
+    renderRedactions();
+  },
+  select(key) {
+    const id = key === null || key === 'draft' ? null : Number(key);
+    redacting.selected = id !== null && redactionById(session?.state, id)?.fixed ? null : id;
+    renderRedactions();
+  },
+  remove(key) {
+    if (key === 'draft') {
+      redacting.draft = null;
+      renderRedactions();
+    } else {
+      removeRedaction(Number(key));
+    }
+  },
+  apply: applyDraft,
+  cancel() {
+    redacting.draft = null;
+    renderRedactions();
+  },
+  rectOf(key) {
+    if (key === 'draft') {
+      return redacting.draft;
+    }
+    const id = Number(key);
+    return redacting.moved?.id === id ? redacting.moved.rect : redactionById(session?.state, id);
+  },
+};
+
+function sendRedact(action, fields, description) {
+  clearControlError();
+  log(`Request: ${description}`);
+  sendRequest(redactMessage(action, fields));
+}
+
+/** Sends the box drawn: from the capture client's next picture on, it is blacked out. */
+function applyDraft() {
+  const draft = redacting.draft;
+  if (!draft) {
+    return;
+  }
+  const kind = el.redactKind.value;
+  sendRedact('add', { kind, ...draft }, `redact ${describeRect(draft)} (${REDACTION_KIND_LABEL[kind]})`);
+  redacting.draft = null;
+  renderRedactions();
+}
+
+function removeRedaction(id) {
+  sendRedact('remove', { redaction: id }, `stop redaction ${id}`);
+  if (redacting.selected === id) {
+    redacting.selected = null;
+  }
+  renderRedactions();
+}
+
+/** The screens the capture client captures, by number, from its sources. */
+function screenNumbers(state) {
+  const numbers = new Set((state?.sources ?? []).filter((source) => source.kind !== SOURCE_KIND.camera).flatMap((source) => source.screens));
+  return [...numbers].sort((a, b) => a - b);
+}
+
+/** One row of the Privacy list: a name, how it is, and buttons. */
+function privacyRow(name, detail, paused, buttons) {
+  const item = document.createElement('li');
+  item.dataset.paused = paused;
+  const text = document.createElement('span');
+  text.className = 'privacy-name';
+  text.textContent = name;
+  const how = document.createElement('span');
+  how.className = 'privacy-detail';
+  how.textContent = detail;
+  const group = document.createElement('span');
+  group.className = 'privacy-buttons';
+  group.append(...buttons);
+  item.append(text, how, group);
+  return item;
+}
+
+function privacyButton(text, title, enabled, onClick) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = text;
+  button.title = title;
+  button.disabled = !enabled;
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+/** A pause/resume button for something paused on its own: a screen, the camera, the microphones, the speakers. */
+function pauseButton(target, what, reason, enabled, fields = {}) {
+  return reason
+    ? privacyButton('Resume', `Capture ${what} again`, enabled, () => sendCommand(target, 'resume', undefined, fields))
+    : privacyButton('Pause', `Stop capturing ${what} until resumed; the rest goes on`, enabled, () => sendCommand(target, 'pause', el.privacy.reason.value, fields));
+}
+
+function pausedText(reason, running) {
+  return reason ? `Paused (${PAUSE_REASON_LABEL[reason] ?? reason})` : running;
+}
+
+let privacyKey = '';
+
+/** The Privacy section: what can be paused on its own, the redactions, and the badge over the screens. */
+function renderPrivacy(state) {
+  const enabled = canControlPrivacy(state);
+  const privacy = state?.privacy ?? null;
+  el.privacy.reason.disabled = !enabled;
+  el.privacy.note.textContent = !state ? 'Connect to keep things out of the capture.'
+    : !state.remoteControl ? 'Remote control is turned off on the capture client.'
+    : privacy?.mutingAudio ? 'The sound is muted while card details or other sensitive data are redacted.'
+    : 'Redact an area over the screens, or pause a screen, the camera or the sound on its own.';
+
+  // The badge over the screens: whatever is kept out right now.
+  const badge = [];
+  if (privacy?.mutingAudio) {
+    badge.push('Sound muted');
+  }
+  for (const paused of privacy?.screens ?? []) {
+    badge.push(`Screen ${paused.screen} paused`);
+  }
+  if (privacy?.camera) {
+    badge.push('Camera paused');
+  }
+  if (privacy?.microphone) {
+    badge.push('Microphones paused');
+  }
+  if (privacy?.speakers) {
+    badge.push('Speakers paused');
+  }
+  el.privacyBadge.hidden = badge.length === 0;
+  el.privacyBadge.textContent = badge.join(' · ');
+
+  const key = JSON.stringify([enabled, privacy, screenNumbers(state), state?.camera?.selected ?? null, state?.audio.enabled ?? false]);
+  if (key === privacyKey) {
+    return;
+  }
+  privacyKey = key;
+
+  const rows = [];
+  if (state) {
+    for (const number of screenNumbers(state)) {
+      const reason = privacy?.screens.find((paused) => paused.screen === number)?.reason ?? null;
+      rows.push(privacyRow(`Screen ${number}`, pausedText(reason, 'Captured'), !!reason, [
+        pauseButton('screen', `screen ${number}`, reason, enabled, { screen: number }),
+        privacyButton('Redact all', `Black out all of screen ${number}, as ${el.redactKind.selectedOptions[0]?.text ?? 'chosen above the screens'}`, enabled,
+          () => sendRedact('add', { kind: el.redactKind.value, screen: number }, `redact all of screen ${number} (${REDACTION_KIND_LABEL[el.redactKind.value]})`)),
+      ]));
+    }
+    if (state.camera?.selected || privacy?.camera) {
+      rows.push(privacyRow('Camera', pausedText(privacy?.camera, 'Captured'), !!privacy?.camera, [pauseButton('camera', 'the camera', privacy?.camera, enabled)]));
+    }
+    if (state.audio.enabled) {
+      rows.push(privacyRow('Microphones', pausedText(privacy?.microphone, 'Recorded'), !!privacy?.microphone, [pauseButton('microphone', 'the microphones', privacy?.microphone, enabled)]));
+      rows.push(privacyRow('Speakers', pausedText(privacy?.speakers, 'Recorded'), !!privacy?.speakers, [pauseButton('speakers', 'the speakers', privacy?.speakers, enabled)]));
+    }
+  }
+  el.privacy.sources.replaceChildren(...rows);
+
+  const redactions = privacy?.redactions ?? [];
+  el.privacy.count.textContent = redactions.length ? `(${redactions.length})` : '';
+  const items = redactions.map((redaction) => {
+    const label = redaction.fixed ? 'Always' : REDACTION_KIND_LABEL[redaction.kind] ?? redaction.kind;
+    const detail = `${describeRect(redaction)}${redaction.mutesAudio ? ' · sound muted' : ''}`;
+    const remove = privacyButton('Remove', redaction.fixed ? 'Set in the capture client\'s options: it cannot be removed from here' : 'Stop redacting this area', enabled && !redaction.fixed, () => removeRedaction(redaction.id));
+    const item = privacyRow(label, detail, false, [remove]);
+    item.dataset.id = redaction.id;
+    return item;
+  });
+  if (items.length === 0) {
+    const item = document.createElement('li');
+    item.className = 'privacy-empty';
+    item.textContent = 'None.';
+    items.push(item);
+  }
+  el.privacy.list.replaceChildren(...items);
+  el.privacy.clear.disabled = !enabled || !redactions.some((redaction) => !redaction.fixed);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2211,6 +2525,44 @@ el.control.recording.reason.addEventListener('change', () => {
   if (session?.state?.recording.state === PAUSED) {
     sendCommand('recording', 'pause', el.control.recording.reason.value);
   }
+});
+
+el.redactDraw.addEventListener('click', () => {
+  redacting.drawing = !redacting.drawing;
+  if (!redacting.drawing) {
+    redacting.draft = null;
+  }
+  renderRedactions();
+});
+el.redactKind.addEventListener('change', () => {
+  privacyKey = ''; // the Redact all buttons say which kind
+  render();
+});
+el.privacy.clear.addEventListener('click', () => sendRedact('clear', {}, 'stop every redaction'));
+
+// Esc forgets the box drawn, then the selection, then stops drawing; Enter sends the box; Delete
+// removes the redaction selected.
+document.addEventListener('keydown', (event) => {
+  if (event.target.closest?.('input, select, textarea') || !role.hasControls) {
+    return;
+  }
+  if (event.key === 'Escape' && (redacting.draft || redacting.selected !== null || redacting.drawing)) {
+    if (redacting.draft) {
+      redacting.draft = null;
+    } else if (redacting.selected !== null) {
+      redacting.selected = null;
+    } else {
+      redacting.drawing = false;
+    }
+  } else if (event.key === 'Enter' && redacting.draft && !event.target.closest?.('button')) {
+    applyDraft();
+  } else if ((event.key === 'Delete' || event.key === 'Backspace') && redacting.selected !== null) {
+    removeRedaction(redacting.selected);
+  } else {
+    return;
+  }
+  event.preventDefault();
+  renderRedactions();
 });
 
 el.camera.addEventListener('change', () => chooseCamera(el.camera.value));

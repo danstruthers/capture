@@ -263,7 +263,7 @@ internal sealed class ViewerConnection
             {
                 HandleSelect(SelectRequest.Parse(root));
             }
-            else if (type is "command" or "configure")
+            else if (type is "command" or "configure" or "redact")
             {
                 HandleControl(type, root);
             }
@@ -510,8 +510,8 @@ internal sealed class ViewerConnection
     }
 
     /// <summary>
-    /// Runs a "command" or "configure" request. The viewer always hears back about a request that
-    /// did not work: with the reason when it was refused, otherwise with what went wrong.
+    /// Runs a "command", "configure" or "redact" request. The viewer always hears back about a
+    /// request that did not work: with the reason when it was refused, otherwise with what went wrong.
     /// </summary>
     private void HandleControl(string type, JsonElement root)
     {
@@ -529,6 +529,12 @@ internal sealed class ViewerConnection
                 CommandRequest command = CommandRequest.Parse(root);
                 Log.Info($"Remote control from {Name}: {command}");
                 _server.Control.Execute(command);
+            }
+            else if (type == "redact")
+            {
+                RedactRequest redact = RedactRequest.Parse(root);
+                Log.Info($"Remote control from {Name}: {redact}");
+                _server.Control.Redact(redact);
             }
             else
             {

@@ -20,9 +20,11 @@ public sealed class AudioMixerTests : IDisposable
     /// <summary>A mixer for the selection, running, with its frames going to <see cref="_frames"/>.</summary>
     private AudioMixer StartMixing(params string[] selection) => StartMixing(null, selection);
 
-    private AudioMixer StartMixing(PauseTimeline? pauses, params string[] selection)
+    private AudioMixer StartMixing(PauseTimeline? pauses, params string[] selection) => StartMixing(pauses, null, selection);
+
+    private AudioMixer StartMixing(PauseTimeline? pauses, Privacy? privacy, params string[] selection)
     {
-        _mixer = new AudioMixer(_clock, new AudioDeviceSupervisor(_clock, _endpoints, selection, checkInterval: Timeout.InfiniteTimeSpan), pauses);
+        _mixer = new AudioMixer(_clock, new AudioDeviceSupervisor(_clock, _endpoints, selection, checkInterval: Timeout.InfiniteTimeSpan), pauses, privacy);
         _mixer.FrameMixed += _frames.Add;
         _mixer.Start();
         _mixer.SetActive(true);
@@ -158,5 +160,60 @@ public sealed class AudioMixerTests : IDisposable
 
         Assert.True(_frames.TryTake(out AudioFrame? latest, TimeSpan.FromSeconds(2)), "no audio frames");
         Assert.All(latest!.Samples, sample => Assert.Equal(1200, sample));
+    }
+
+    [Fact]
+    public void A_redaction_of_card_details_mutes_the_sound_and_one_of_the_display_only_does_not()
+    {
+        _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true).Level = 1000;
+        var privacy = new Privacy(_clock);
+        AudioMixer mixer = StartMixing(null, privacy, "mic");
+        Assert.True(mixer.Devices.WaitUntilSettled(TimeSpan.FromSeconds(5)), "the device is still opening");
+
+        privacy.Add(new DesktopRect(0, 0, 100, 100), RedactionKind.Display);
+        Assert.All(FramesFromNow(5), frame => Assert.All(frame.Samples, sample => Assert.Equal(1000, sample)));
+
+        Redaction pci = privacy.Add(new DesktopRect(0, 0, 100, 100), RedactionKind.Pci);
+        Assert.All(FramesFromNow(5), frame => Assert.All(frame.Samples, sample => Assert.Equal(0, sample)));
+
+        privacy.Remove(pci.Id);
+        Assert.All(FramesFromNow(5), frame => Assert.All(frame.Samples, sample => Assert.Equal(1000, sample)));
+    }
+
+    [Fact]
+    public void The_microphones_and_the_speakers_are_paused_each_on_their_own()
+    {
+        _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true).Level = 1000;
+        _endpoints.Add("speakers", AudioDeviceKind.Output, isDefault: true).Level = 200;
+        var privacy = new Privacy(_clock);
+        AudioMixer mixer = StartMixing(null, privacy, "mic", "speakers");
+        Assert.True(mixer.Devices.WaitUntilSettled(TimeSpan.FromSeconds(5)), "devices are still opening");
+        Assert.All(FramesFromNow(3), frame => Assert.All(frame.Samples, sample => Assert.Equal(1200, sample)));
+
+        privacy.Microphone.Begin(PauseReason.Pci);
+        Assert.All(FramesFromNow(5), frame => Assert.All(frame.Samples, sample => Assert.Equal(200, sample)));
+
+        privacy.Speakers.Begin(PauseReason.Privacy);
+        Assert.All(FramesFromNow(5), frame => Assert.All(frame.Samples, sample => Assert.Equal(0, sample)));
+
+        privacy.Microphone.End();
+        Assert.All(FramesFromNow(5), frame => Assert.All(frame.Samples, sample => Assert.Equal(1000, sample)));
+    }
+
+    /// <summary>The next frames that begin after now (the mixer runs a little behind real time).</summary>
+    private List<AudioFrame> FramesFromNow(int count)
+    {
+        long now = _clock.Now;
+        var frames = new List<AudioFrame>();
+        while (frames.Count < count)
+        {
+            Assert.True(_frames.TryTake(out AudioFrame? frame, TimeSpan.FromSeconds(2)), "no audio frames");
+            if (frame!.Timestamp >= now)
+            {
+                frames.Add(frame);
+            }
+        }
+
+        return frames;
     }
 }

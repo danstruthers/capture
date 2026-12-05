@@ -142,11 +142,14 @@ internal sealed class FakeRemoteControl : IRemoteControl
         new VideoInfo(VideoMode.H264, 30, 60),
         [],
         AudioInfo.Off,
-        new CameraState(null, 30, null, null, []));
+        new CameraState(null, 30, null, null, []),
+        PrivacyInfo.None);
 
     public void Execute(CommandRequest command) => Handle(command);
 
     public void Configure(ConfigureRequest settings) => Handle(settings);
+
+    public void Redact(RedactRequest request) => Handle(request);
 
     /// <summary>What <see cref="GetRecordings"/> gives.</summary>
     public (string Folder, IReadOnlyList<RecordedFile> Files) Recordings { get; set; } = (@"C:\Videos\Capture", []);

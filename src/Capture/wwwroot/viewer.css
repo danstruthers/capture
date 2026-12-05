@@ -388,6 +388,165 @@ main {
   pointer-events: none;
 }
 
+
+/* Redactions over a screen: drawn, selected, moved and resized here; blacked out by the capture client. */
+
+.tile-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.tile-overlay.drawing {
+  cursor: crosshair;
+  pointer-events: auto;
+}
+
+.tile-picture {
+  position: absolute;
+}
+
+.redaction {
+  position: absolute;
+  box-sizing: border-box;
+  outline: 1px dashed rgb(255 255 255 / 0.35);
+  outline-offset: -1px;
+  pointer-events: none;
+}
+
+.tile-overlay.editable .redaction:not([data-fixed="true"]) {
+  cursor: move;
+  pointer-events: auto;
+}
+
+.tile-overlay.editable .redaction:not([data-fixed="true"]):hover,
+.redaction[data-selected="true"] {
+  outline: 2px solid var(--accent);
+}
+
+/* The box being drawn: what it covers shows through, blurred, until it is sent. */
+.redaction[data-draft="true"] {
+  outline: 2px dashed var(--warn);
+  background: rgb(255 255 255 / 0.15);
+  backdrop-filter: blur(6px);
+}
+
+.redaction[data-fixed="true"] {
+  outline-color: rgb(255 255 255 / 0.2);
+}
+
+.redaction-label {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgb(0 0 0 / 0.7);
+  color: #fff;
+  font-size: 11px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.redaction-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: none;
+  padding: 4px;
+  line-height: 0;
+}
+
+.tile-overlay.editable .redaction:not([data-fixed="true"]):hover .redaction-remove,
+.tile-overlay.editable .redaction[data-selected="true"] .redaction-remove {
+  display: block;
+}
+
+.redaction-handle {
+  position: absolute;
+  display: none;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border: 1px solid #fff;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.tile-overlay.editable .redaction[data-selected="true"]:not([data-fixed="true"]) .redaction-handle {
+  display: block;
+}
+
+.redaction-handle[data-edge="nw"] { top: 0; left: 0; cursor: nwse-resize; }
+.redaction-handle[data-edge="n"] { top: 0; left: 50%; cursor: ns-resize; }
+.redaction-handle[data-edge="ne"] { top: 0; left: 100%; cursor: nesw-resize; }
+.redaction-handle[data-edge="e"] { top: 50%; left: 100%; cursor: ew-resize; }
+.redaction-handle[data-edge="se"] { top: 100%; left: 100%; cursor: nwse-resize; }
+.redaction-handle[data-edge="s"] { top: 100%; left: 50%; cursor: ns-resize; }
+.redaction-handle[data-edge="sw"] { top: 100%; left: 0; cursor: nesw-resize; }
+.redaction-handle[data-edge="w"] { top: 50%; left: 0; cursor: ew-resize; }
+
+.redaction-actions {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  display: flex;
+  gap: 6px;
+}
+
+.redaction-actions button {
+  padding: 2px 10px;
+  font-size: 12px;
+}
+
+/* The Privacy section: what can be paused on its own, and the redactions. */
+
+.privacy-list {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.privacy-list li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.privacy-name {
+  font-weight: 600;
+}
+
+.privacy-detail {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.privacy-list li[data-paused="true"] .privacy-detail {
+  color: var(--warn);
+}
+
+.privacy-buttons {
+  display: flex;
+  gap: 6px;
+}
+
+.privacy-buttons button {
+  padding: 2px 9px;
+  font-size: 12px;
+}
+
+.privacy-empty {
+  color: var(--text-muted);
+}
+
 /* A screen in a window of its own: the screen and nothing else. */
 
 body.popout .bar,
@@ -621,6 +780,7 @@ a.recording-name {
   color: var(--text-muted);
 }
 
+.stage-head select,
 .settings select,
 .settings input {
   width: 100%;
@@ -633,6 +793,7 @@ a.recording-name {
   font: inherit;
 }
 
+.stage-head select:disabled,
 .settings select:disabled,
 .settings input:disabled {
   opacity: 0.5;
@@ -806,4 +967,16 @@ a.recording-name {
 
 .log li[data-kind="good"] {
   color: var(--good);
+}
+
+.stage-head select {
+  width: auto;
+  padding: 4px 8px;
+}
+
+/* Drawing redactions: the button stays pressed. */
+#redact-draw[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
 }

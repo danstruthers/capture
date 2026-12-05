@@ -26,6 +26,9 @@ internal interface IRemoteControl
     /// <summary>Throws <see cref="RefusedException"/> likewise.</summary>
     void Configure(ConfigureRequest settings);
 
+    /// <summary>Throws <see cref="RefusedException"/> likewise.</summary>
+    void Redact(RedactRequest request);
+
     /// <summary>The folder recordings go to, and the files this run has recorded (never anything else in the folder).</summary>
     (string Folder, IReadOnlyList<RecordedFile> Files) GetRecordings();
 }

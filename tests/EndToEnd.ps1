@@ -422,6 +422,67 @@ try {
     Get-Js "document.querySelector('.tile[data-source=`"$first`"] .tile-view').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))" | Out-Null
     Assert-That 'double-click resets the zoom' ((Get-Js "document.querySelector('.tile[data-source=`"$first`"] .tile-zoom').textContent") -eq '100%')
 
+    Write-Host 'Privacy: redactions and pausing on their own'
+    $tile = ".tile[data-source=`"$first`"]"
+    # Where a part of the first screen's picture is on the page, as fractions of the picture.
+    function Get-PicturePoint([double]$fx, [double]$fy) {
+        $point = Get-Js "(() => { const r = document.querySelector('$tile .tile-picture').getBoundingClientRect(); return [r.left + r.width * $fx, r.top + r.height * $fy].join(' '); })()"
+        return [double[]]($point -split ' ')
+    }
+    function Invoke-Drag([double[]]$from, [double[]]$to) {
+        Invoke-DevTools 'Input.dispatchMouseEvent' @{ type = 'mousePressed'; x = $from[0]; y = $from[1]; button = 'left'; buttons = 1; clickCount = 1 } | Out-Null
+        for ($step = 1; $step -le 5; $step++) {
+            $x = $from[0] + ($to[0] - $from[0]) * $step / 5
+            $y = $from[1] + ($to[1] - $from[1]) * $step / 5
+            Invoke-DevTools 'Input.dispatchMouseEvent' @{ type = 'mouseMoved'; x = $x; y = $y; button = 'left'; buttons = 1 } | Out-Null
+        }
+        Invoke-DevTools 'Input.dispatchMouseEvent' @{ type = 'mouseReleased'; x = $to[0]; y = $to[1]; button = 'left'; buttons = 0; clickCount = 1 } | Out-Null
+    }
+    $source = "$state.sources.find(s => s.id === '$first')"
+    $redaction = "$state.privacy.redactions.find(r => !r.fixed)"
+
+    Set-Field 'redact-kind' 'pci'
+    Invoke-Click '#redact-draw'
+    Invoke-Drag (Get-PicturePoint 0.2 0.2) (Get-PicturePoint 0.5 0.45)
+    Assert-That 'dragging over a screen draws a box, not yet sent' ((Get-Js "!!document.querySelector('$tile .redaction[data-draft=`"true`"]') && $state.privacy.redactions.length === 0") -eq $true)
+    Invoke-Click ".tile[data-source='$first'] .redaction-apply"
+    Assert-Eventually 'Redact sends it: a PCI redaction, which mutes the sound' "$state.privacy.redactions.length === 1 && $redaction.kind === 'pci' && $state.privacy.mutingAudio"
+    $placed = "Math.abs($redaction.left - ($source.left + $source.width * 0.2)) < $source.width * 0.03 && Math.abs($redaction.width - $source.width * 0.3) < $source.width * 0.03"
+    Assert-That 'where it was drawn, in desktop pixels' ((Get-Js $placed) -eq $true) (Get-Js "JSON.stringify($redaction)")
+    # A tenth of the way into the box, above "REDACTED": black in the video itself.
+    $inBox = "(() => { const v = document.querySelector('$tile video'); const s = $source, r = $redaction; const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; " +
+             "const g = c.getContext('2d'); g.drawImage(v, 0, 0); const x = (r.left + r.width * 0.1 - s.left) / s.width * c.width, y = (r.top + r.height * 0.1 - s.top) / s.height * c.height; " +
+             "const d = g.getImageData(Math.round(x), Math.round(y), 1, 1).data; return d[0] + d[1] + d[2]; })()"
+    Assert-Eventually 'the video shows the area blacked out' "$inBox < 60" 10
+
+    $before = [int](Get-Js "$redaction.left")
+    Invoke-Drag (Get-PicturePoint 0.25 0.25) (Get-PicturePoint 0.3 0.25)
+    Assert-Eventually 'dragging it moves it' "$redaction.left > $before + $source.width * 0.03"
+    Invoke-Click ".tile[data-source='$first'] .redaction[data-selected='true'] .redaction-remove"
+    Assert-Eventually 'its bin removes it, and the sound is back' "$state.privacy.redactions.length === 0 && !$state.privacy.mutingAudio"
+    Invoke-Click '#redact-draw'
+    Assert-That 'Done redacting stops drawing' ((Get-Js "document.getElementById('redact-draw').getAttribute('aria-pressed')") -eq 'false')
+
+    $screen = [int](Get-Js "$source.screens[0]")
+    $row = "[...document.querySelectorAll('#privacy-sources li')].find(li => li.querySelector('.privacy-name').textContent === 'Screen $screen')"
+    Set-Field 'privacy-reason' 'privacy'
+    Get-Js "$row.querySelector('button').click()" | Out-Null
+    Assert-Eventually "screen $screen pauses on its own" "$state.privacy.screens.some(p => p.screen === $screen && p.reason === 'privacy') && $state.recording.state !== 'paused'"
+    Get-Js "$row.querySelector('button').click()" | Out-Null
+    Assert-Eventually 'and resumes' "$state.privacy.screens.length === 0"
+    Set-Field 'redact-kind' 'display'
+    Get-Js "$row.querySelectorAll('button')[1].click()" | Out-Null
+    Assert-Eventually "Redact all covers screen $screen, with the sound left on" "$state.privacy.redactions.length === 1 && $redaction.width === $source.width && !$state.privacy.mutingAudio"
+    Invoke-Click '#redactions-clear'
+    Assert-Eventually 'Remove all removes it' "$state.privacy.redactions.length === 0"
+    if ($hasAudio) {
+        $microphones = "[...document.querySelectorAll('#privacy-sources li')].find(li => li.querySelector('.privacy-name').textContent === 'Microphones')"
+        Get-Js "$microphones.querySelector('button').click()" | Out-Null
+        Assert-Eventually 'the microphones pause on their own' "$state.privacy.microphone === 'privacy' && $state.privacy.speakers === null"
+        Get-Js "$microphones.querySelector('button').click()" | Out-Null
+        Assert-Eventually 'and resume' "$state.privacy.microphone === null"
+    }
+
     Write-Host 'Pop-out window'
     Invoke-Click ".tile[data-source='$first'] .tile-popout"
     Assert-Eventually "$first leaves the main window" "$stats.popouts.includes('$first') && !$stats.tiles.includes('$first')" 5

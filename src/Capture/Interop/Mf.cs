@@ -283,16 +283,27 @@ internal static unsafe class Mf
         return sample;
     }
 
-    /// <summary>Creates a sample holding a copy of <paramref name="data"/>.</summary>
-    public static IMFSample* CreateSample(ReadOnlySpan<byte> data, long time, long duration)
+    /// <summary>
+    /// Creates a sample holding a copy of <paramref name="data"/>; <paramref name="retouch"/>, if
+    /// given, is then handed the copy (its first byte) to change it in place.
+    /// </summary>
+    public static IMFSample* CreateSample(ReadOnlySpan<byte> data, long time, long duration, Action<IntPtr>? retouch = null)
     {
         IMFMediaBuffer* buffer = CreateBuffer(data.Length);
         try
         {
             byte* pointer = null;
             Check(buffer->Lock(&pointer, null, null), "IMFMediaBuffer.Lock");
-            data.CopyTo(new Span<byte>(pointer, data.Length));
-            buffer->Unlock();
+            try
+            {
+                data.CopyTo(new Span<byte>(pointer, data.Length));
+                retouch?.Invoke((IntPtr)pointer);
+            }
+            finally
+            {
+                buffer->Unlock();
+            }
+
             Check(buffer->SetCurrentLength((uint)data.Length), "IMFMediaBuffer.SetCurrentLength");
 
             IMFSample* sample = CreateSample(buffer);
