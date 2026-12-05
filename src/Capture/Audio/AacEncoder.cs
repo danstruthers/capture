@@ -32,11 +32,12 @@ internal sealed unsafe class AacEncoder : IDisposable
     public AacEncoder()
     {
         _transform = Mf.CreateTransform(AacEncoderClsid, "AAC encoder");
-        IMFMediaType* aac = Mf.CreateMediaType();
+        IMFMediaType* aac = null;
         IMFMediaType* pcm = null;
         try
         {
             // The Microsoft AAC encoder wants its output type before its input type.
+            aac = Mf.CreateMediaType();
             Mf.Check(Mf.SetGuid(aac, MF_MT_MAJOR_TYPE, MFMediaType_Audio), "Set MF_MT_MAJOR_TYPE");
             Mf.Check(Mf.SetGuid(aac, MF_MT_SUBTYPE, MFAudioFormat.MFAudioFormat_AAC), "Set MF_MT_SUBTYPE");
             Mf.Check(Mf.SetUInt32(aac, MF_MT_AUDIO_BITS_PER_SAMPLE, 16), "Set MF_MT_AUDIO_BITS_PER_SAMPLE");

@@ -1069,7 +1069,8 @@ function applyState(s, state) {
   if (!previous || previous.streaming.state !== streaming) {
     log(`Streaming is ${streaming}`);
   }
-  if (!previous || previous.video.mode !== state.video.mode) {
+  if (!previous || videoMode(previous) !== mode) {
+    // What this window uses: the capture client's mode changing does not change a window that chose its own.
     log(`Video method: ${mode === VIDEO_MODE.jpeg ? 'JPEG pictures over the WebSocket' : 'H.264 over WebRTC'}`);
   }
   if (sourcesChanged) {
@@ -1201,11 +1202,12 @@ function updateRecordings(state) {
   const key = JSON.stringify([url, state.recording.saved, state.recording.files]);
   if (key !== recordings.key) {
     recordings.key = key;
-    fetchRecordings(url);
+    fetchRecordings(url, key);
   }
 }
 
-async function fetchRecordings(url) {
+/** Fetches the list for <key>, and shows it unless a newer one has been asked for meanwhile. */
+async function fetchRecordings(url, key) {
   let list = null;
   let problem = null;
   try {
@@ -1218,7 +1220,8 @@ async function fetchRecordings(url) {
   } catch (error) {
     problem = `The list of recorded files cannot be fetched: ${error.message}`;
   }
-  if (session?.url === url) {
+  // Two fetches can come back in either order: only the latest one asked for is shown.
+  if (session?.url === url && recordings.key === key) {
     showRecordings(url, list, problem);
   }
 }
@@ -2018,6 +2021,9 @@ async function acceptOffer(s, offer) {
 
   try {
     await peer.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
+    if (s.rtc.peer !== peer) {
+      return; // closed meanwhile (the connection failed, or this page disconnected): its tracks are no use
+    }
 
     // Each transceiver's mid says which stream its track carries; the tracks exist from here on and
     // start delivering pictures once the connection is up.
@@ -2025,7 +2031,7 @@ async function acceptOffer(s, offer) {
       const track = transceiver.receiver.track;
       if (track.kind === 'audio') {
         if (role.playsAudio) {
-          playAudio(track);
+          playAudio(track, s.rtc);
         }
       } else if (sourceByMid.has(transceiver.mid)) {
         const id = sourceByMid.get(transceiver.mid);
@@ -2070,8 +2076,8 @@ function closePeer(s) {
   renderStatus(); // the sound it was for has gone
 }
 
-async function playAudio(track) {
-  const rtc = session?.rtc;
+/** Plays a WebRTC session's audio track; <rtc> is that session's state, which notes when the browser blocks the sound. */
+async function playAudio(track, rtc) {
   el.webrtcAudio.srcObject = new MediaStream([track]);
   el.webrtcAudio.muted = muted;
   try {

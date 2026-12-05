@@ -216,9 +216,15 @@ internal sealed unsafe class H264Encoder : IDisposable
                     }
                 }
 
-                if (drain && _failure is null && _transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).SUCCEEDED)
+                // End of stream first, as for the synchronous encoder: Media Foundation asks for it
+                // before a drain, and an encoder may hold its last frames until it has it.
+                if (drain && _failure is null)
                 {
-                    _drainComplete.Wait(TimeSpan.FromSeconds(1));
+                    _transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+                    if (_transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).SUCCEEDED)
+                    {
+                        _drainComplete.Wait(TimeSpan.FromSeconds(1));
+                    }
                 }
 
                 _disposed = true;
