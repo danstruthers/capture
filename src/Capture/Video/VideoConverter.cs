@@ -33,7 +33,7 @@ internal sealed unsafe class VideoConverter : IDisposable
             {
                 try
                 {
-                    Mf.Check(Mf.SetUInt32(attributes, MF_XVP_DISABLE_FRC, 1), "Set MF_XVP_DISABLE_FRC");
+                    Mf.Set(attributes, MF_XVP_DISABLE_FRC, 1);
                 }
                 finally
                 {
@@ -45,10 +45,10 @@ internal sealed unsafe class VideoConverter : IDisposable
             try
             {
                 // A positive stride tells the processor the rows are top-down, as the capturer produces them.
-                Mf.Check(Mf.SetUInt32(inputType, MF_MT_DEFAULT_STRIDE, (uint)(inputWidth * 4)), "Set MF_MT_DEFAULT_STRIDE");
-                Mf.Check(Mf.SetUInt32(inputType, MF_MT_ALL_SAMPLES_INDEPENDENT, 1), "Set MF_MT_ALL_SAMPLES_INDEPENDENT");
-                Mf.Check(Mf.SetUInt32(inputType, MF_MT_FIXED_SIZE_SAMPLES, 1), "Set MF_MT_FIXED_SIZE_SAMPLES");
-                Mf.Check(Mf.SetUInt32(inputType, MF_MT_SAMPLE_SIZE, (uint)(inputWidth * inputHeight * 4)), "Set MF_MT_SAMPLE_SIZE");
+                Mf.Set(inputType, MF_MT_DEFAULT_STRIDE, (uint)(inputWidth * 4));
+                Mf.Set(inputType, MF_MT_ALL_SAMPLES_INDEPENDENT, 1);
+                Mf.Set(inputType, MF_MT_FIXED_SIZE_SAMPLES, 1);
+                Mf.Set(inputType, MF_MT_SAMPLE_SIZE, (uint)(inputWidth * inputHeight * 4));
                 Mf.Check(_processor->SetInputType(0, inputType, 0), "Video processor SetInputType(RGB32)");
             }
             finally
@@ -61,7 +61,7 @@ internal sealed unsafe class VideoConverter : IDisposable
             {
                 if (rgbOutput)
                 {
-                    Mf.Check(Mf.SetUInt32(outputType, MF_MT_DEFAULT_STRIDE, (uint)(outputWidth * 4)), "Set MF_MT_DEFAULT_STRIDE");
+                    Mf.Set(outputType, MF_MT_DEFAULT_STRIDE, (uint)(outputWidth * 4));
                 }
                 else
                 {
@@ -80,8 +80,7 @@ internal sealed unsafe class VideoConverter : IDisposable
             int minimumSize = rgbOutput ? outputWidth * outputHeight * 4 : outputWidth * outputHeight * 3 / 2;
             _outputBufferSize = Math.Max((int)info.cbSize, minimumSize);
 
-            Mf.Check(_processor->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0), "Video processor begin streaming");
-            Mf.Check(_processor->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0), "Video processor start of stream");
+            Mf.StartStreaming(_processor, "Video processor");
         }
         catch
         {
@@ -104,17 +103,7 @@ internal sealed unsafe class VideoConverter : IDisposable
     {
         Mf.Check(_processor->ProcessInput(0, input, 0), "Video processor ProcessInput");
 
-        IMFMediaBuffer* buffer = Mf.CreateBuffer(_outputBufferSize);
-        IMFSample* output;
-        try
-        {
-            output = Mf.CreateSample(buffer);
-        }
-        finally
-        {
-            Com.Release(buffer);
-        }
-
+        IMFSample* output = Mf.CreateOutputSample(_outputBufferSize);
         try
         {
             Mf.Check(Mf.ProcessOutput(_processor, output, out _), "Video processor ProcessOutput");

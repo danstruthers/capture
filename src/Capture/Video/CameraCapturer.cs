@@ -486,15 +486,15 @@ internal sealed unsafe class CameraCapturer : ICameraSource
             IMFMediaSource* source = null;
             try
             {
-                Mf.Check(Mf.SetGuid(attributes, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID), "Set MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE");
-                Mf.Check(Mf.SetString(attributes, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, device.Id), "Set MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK");
+                Mf.Set(attributes, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID);
+                Mf.Set(attributes, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, device.Id);
                 Mf.Check(MFCreateDeviceSource(attributes, &source), "MFCreateDeviceSource");
 
                 IMFAttributes* readerAttributes = Mf.CreateAttributes(1);
                 try
                 {
                     // Lets the reader decode MJPG and convert the camera's YUV to RGB32, at any size.
-                    Mf.Check(Mf.SetUInt32(readerAttributes, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1), "Set MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING");
+                    Mf.Set(readerAttributes, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1);
                     IMFSourceReader* reader = null;
                     Mf.Check(MFCreateSourceReaderFromMediaSource(source, readerAttributes, &reader), "MFCreateSourceReaderFromMediaSource");
                     return new CameraReader(source, reader);

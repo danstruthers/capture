@@ -47,8 +47,7 @@ internal sealed unsafe class AacEncoder : IDisposable
             Mf.Check(_transform->GetOutputStreamInfo(0, &info), "AAC encoder GetOutputStreamInfo");
             _outputSize = (int)Math.Max(info.cbSize, 8192);
 
-            Mf.Check(_transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0), "AAC encoder begin streaming");
-            Mf.Check(_transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0), "AAC encoder start of stream");
+            Mf.StartStreaming(_transform, "AAC encoder");
         }
         catch
         {
@@ -78,14 +77,14 @@ internal sealed unsafe class AacEncoder : IDisposable
         IMFMediaType* aac = Mf.CreateMediaType();
         try
         {
-            Mf.Check(Mf.SetGuid(aac, MF_MT_MAJOR_TYPE, MFMediaType_Audio), "Set MF_MT_MAJOR_TYPE");
-            Mf.Check(Mf.SetGuid(aac, MF_MT_SUBTYPE, MFAudioFormat.MFAudioFormat_AAC), "Set MF_MT_SUBTYPE");
-            Mf.Check(Mf.SetUInt32(aac, MF_MT_AUDIO_BITS_PER_SAMPLE, 16), "Set MF_MT_AUDIO_BITS_PER_SAMPLE");
-            Mf.Check(Mf.SetUInt32(aac, MF_MT_AUDIO_SAMPLES_PER_SECOND, PcmFormat.SampleRate), "Set MF_MT_AUDIO_SAMPLES_PER_SECOND");
-            Mf.Check(Mf.SetUInt32(aac, MF_MT_AUDIO_NUM_CHANNELS, PcmFormat.Channels), "Set MF_MT_AUDIO_NUM_CHANNELS");
-            Mf.Check(Mf.SetUInt32(aac, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, BytesPerSecond), "Set MF_MT_AUDIO_AVG_BYTES_PER_SECOND");
-            Mf.Check(Mf.SetUInt32(aac, MF_MT_AAC_PAYLOAD_TYPE, 0), "Set MF_MT_AAC_PAYLOAD_TYPE"); // raw frames
-            Mf.Check(Mf.SetUInt32(aac, MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, ProfileLevel), "Set MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION");
+            Mf.Set(aac, MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+            Mf.Set(aac, MF_MT_SUBTYPE, MFAudioFormat.MFAudioFormat_AAC);
+            Mf.Set(aac, MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+            Mf.Set(aac, MF_MT_AUDIO_SAMPLES_PER_SECOND, PcmFormat.SampleRate);
+            Mf.Set(aac, MF_MT_AUDIO_NUM_CHANNELS, PcmFormat.Channels);
+            Mf.Set(aac, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, BytesPerSecond);
+            Mf.Set(aac, MF_MT_AAC_PAYLOAD_TYPE, 0); // raw frames
+            Mf.Set(aac, MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, ProfileLevel);
             return aac;
         }
         catch
@@ -157,9 +156,7 @@ internal sealed unsafe class AacEncoder : IDisposable
     {
         while (true)
         {
-            IMFMediaBuffer* buffer = Mf.CreateBuffer(_outputSize);
-            IMFSample* output = Mf.CreateSample(buffer);
-            Com.Release(buffer);
+            IMFSample* output = Mf.CreateOutputSample(_outputSize);
             try
             {
                 HRESULT hr = Mf.ProcessOutput(_transform, output, out _);
@@ -169,28 +166,10 @@ internal sealed unsafe class AacEncoder : IDisposable
                 }
 
                 Mf.Check(hr, "AAC encoder ProcessOutput");
-                IMFMediaBuffer* contiguous = null;
-                Mf.Check(output->ConvertToContiguousBuffer(&contiguous), "AAC encoder output buffer");
-                try
+                byte[] data = Mf.Read(output, (bytes, length) => new ReadOnlySpan<byte>(bytes, length).ToArray());
+                if (data.Length > 0)
                 {
-                    byte* pointer = null;
-                    uint length = 0;
-                    Mf.Check(contiguous->Lock(&pointer, null, &length), "IMFMediaBuffer.Lock");
-                    try
-                    {
-                        if (length > 0)
-                        {
-                            frame(new ReadOnlySpan<byte>(pointer, (int)length).ToArray());
-                        }
-                    }
-                    finally
-                    {
-                        contiguous->Unlock();
-                    }
-                }
-                finally
-                {
-                    Com.Release(contiguous);
+                    frame(data);
                 }
             }
             finally

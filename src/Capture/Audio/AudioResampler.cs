@@ -37,8 +37,7 @@ internal sealed unsafe class AudioResampler : IDisposable
             int size = (int)Math.Max(blockAlign, outputBytesPerSecond / 4 / blockAlign * blockAlign);
             _outputBuffer = Mf.CreateBuffer(size);
 
-            Mf.Check(_transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0), "Resampler begin streaming");
-            Mf.Check(_transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0), "Resampler start of stream");
+            Mf.StartStreaming(_transform, "Resampler");
         }
         catch
         {

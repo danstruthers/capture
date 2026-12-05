@@ -47,31 +47,15 @@ internal sealed unsafe class JpegEncoder : IDisposable
         IMFSample* scaled = _scaler is null ? null : _scaler.Convert(frame, timestamp, 0);
         try
         {
-            IMFSample* picture = scaled is not null ? scaled : frame;
-            IMFMediaBuffer* buffer = null;
-            Mf.Check(picture->ConvertToContiguousBuffer(&buffer), "IMFSample.ConvertToContiguousBuffer");
-            try
+            // The bitmap wraps the frame's memory; nothing is copied before compression.
+            byte[] jpeg = Mf.Read(scaled is not null ? scaled : frame, (pixels, _) =>
             {
-                byte* pixels = null;
-                Mf.Check(buffer->Lock(&pixels, null, null), "IMFMediaBuffer.Lock");
-                try
-                {
-                    // The bitmap wraps the frame's memory; nothing is copied before compression.
-                    using var bitmap = new Bitmap(_width, _height, _width * 4, PixelFormat.Format32bppRgb, (IntPtr)pixels);
-                    _stream.SetLength(0);
-                    bitmap.Save(_stream, _codec, _parameters);
-                }
-                finally
-                {
-                    buffer->Unlock();
-                }
-            }
-            finally
-            {
-                Com.Release(buffer);
-            }
-
-            return new JpegFrame { Data = _stream.ToArray(), Timestamp = timestamp };
+                using var bitmap = new Bitmap(_width, _height, _width * 4, PixelFormat.Format32bppRgb, (IntPtr)pixels);
+                _stream.SetLength(0);
+                bitmap.Save(_stream, _codec, _parameters);
+                return _stream.ToArray();
+            });
+            return new JpegFrame { Data = jpeg, Timestamp = timestamp };
         }
         finally
         {

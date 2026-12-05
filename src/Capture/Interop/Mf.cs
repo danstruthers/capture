@@ -1,20 +1,22 @@
+using System.Runtime.CompilerServices;
 using TerraFX.Interop.Windows;
 using static TerraFX.Interop.Windows.MF;
 using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Interop;
 
+/// <summary>A Media Foundation call that failed: "Set MF_MT_SUBTYPE failed: ..."; its <see cref="Exception.HResult"/> is the call's.</summary>
 internal sealed class MfException : Exception
 {
     public MfException(string operation, HRESULT code)
         : base($"{operation} failed: {HResults.Describe(code)}.")
     {
-        Code = code;
         HResult = code;
     }
-
-    public HRESULT Code { get; }
 }
+
+/// <summary>Reads a sample's bytes where they are (<see cref="Mf.Read"/>): valid only during the call.</summary>
+internal unsafe delegate T SampleReader<T>(byte* data, int length);
 
 /// <summary>
 /// Small helpers over Media Foundation, as TerraFX.Interop.Windows declares it: error checks,
@@ -81,6 +83,22 @@ internal static unsafe class Mf
         Check(MFCreateAttributes(&attributes, (uint)initialSize), "MFCreateAttributes");
         return attributes;
     }
+
+    /// <summary>Sets a UINT32 attribute; throws <see cref="MfException"/> ("Set MF_MT_...", named after the key as written) if it cannot.</summary>
+    public static void Set<T>(T* attributes, Guid key, uint value, [CallerArgumentExpression(nameof(key))] string name = "")
+        where T : unmanaged, IMFAttributes.Interface => Check(SetUInt32(attributes, key, value), $"Set {name}");
+
+    /// <summary>Sets a GUID attribute; throws <see cref="MfException"/> if it cannot.</summary>
+    public static void Set<T>(T* attributes, Guid key, Guid value, [CallerArgumentExpression(nameof(key))] string name = "")
+        where T : unmanaged, IMFAttributes.Interface => Check(SetGuid(attributes, key, value), $"Set {name}");
+
+    /// <summary>Sets a string attribute; throws <see cref="MfException"/> if it cannot.</summary>
+    public static void Set<T>(T* attributes, Guid key, string value, [CallerArgumentExpression(nameof(key))] string name = "")
+        where T : unmanaged, IMFAttributes.Interface => Check(SetString(attributes, key, value), $"Set {name}");
+
+    /// <summary>Sets a blob attribute; throws <see cref="MfException"/> if it cannot.</summary>
+    public static void Set<T>(T* attributes, Guid key, ReadOnlySpan<byte> value, [CallerArgumentExpression(nameof(key))] string name = "")
+        where T : unmanaged, IMFAttributes.Interface => Check(SetBlob(attributes, key, value), $"Set {name}");
 
     public static HRESULT SetUInt32<T>(T* attributes, Guid key, uint value)
         where T : unmanaged, IMFAttributes.Interface =>
@@ -208,12 +226,12 @@ internal static unsafe class Mf
         IMFMediaType* type = CreateMediaType();
         try
         {
-            Check(SetGuid(type, MF_MT_MAJOR_TYPE, MFMediaType_Video), "Set MF_MT_MAJOR_TYPE");
-            Check(SetGuid(type, MF_MT_SUBTYPE, subtype), "Set MF_MT_SUBTYPE");
+            Set(type, MF_MT_MAJOR_TYPE, MFMediaType_Video);
+            Set(type, MF_MT_SUBTYPE, subtype);
             Check(SetSize(type, MF_MT_FRAME_SIZE, width, height), "Set MF_MT_FRAME_SIZE");
             Check(SetRatio(type, MF_MT_FRAME_RATE, fps, 1), "Set MF_MT_FRAME_RATE");
             Check(SetRatio(type, MF_MT_PIXEL_ASPECT_RATIO, 1, 1), "Set MF_MT_PIXEL_ASPECT_RATIO");
-            Check(SetUInt32(type, MF_MT_INTERLACE_MODE, (uint)MFVideoInterlaceMode.MFVideoInterlace_Progressive), "Set MF_MT_INTERLACE_MODE");
+            Set(type, MF_MT_INTERLACE_MODE, (uint)MFVideoInterlaceMode.MFVideoInterlace_Progressive);
             return type;
         }
         catch
@@ -251,14 +269,14 @@ internal static unsafe class Mf
         IMFMediaType* type = CreateMediaType();
         try
         {
-            Check(SetGuid(type, MF_MT_MAJOR_TYPE, MFMediaType_Audio), "Set MF_MT_MAJOR_TYPE");
-            Check(SetGuid(type, MF_MT_SUBTYPE, MFAudioFormat.MFAudioFormat_PCM), "Set MF_MT_SUBTYPE");
-            Check(SetUInt32(type, MF_MT_AUDIO_NUM_CHANNELS, (uint)channels), "Set MF_MT_AUDIO_NUM_CHANNELS");
-            Check(SetUInt32(type, MF_MT_AUDIO_SAMPLES_PER_SECOND, (uint)sampleRate), "Set MF_MT_AUDIO_SAMPLES_PER_SECOND");
-            Check(SetUInt32(type, MF_MT_AUDIO_BITS_PER_SAMPLE, 16), "Set MF_MT_AUDIO_BITS_PER_SAMPLE");
-            Check(SetUInt32(type, MF_MT_AUDIO_BLOCK_ALIGNMENT, blockAlign), "Set MF_MT_AUDIO_BLOCK_ALIGNMENT");
-            Check(SetUInt32(type, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, (uint)sampleRate * blockAlign), "Set MF_MT_AUDIO_AVG_BYTES_PER_SECOND");
-            Check(SetUInt32(type, MF_MT_ALL_SAMPLES_INDEPENDENT, 1), "Set MF_MT_ALL_SAMPLES_INDEPENDENT");
+            Set(type, MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+            Set(type, MF_MT_SUBTYPE, MFAudioFormat.MFAudioFormat_PCM);
+            Set(type, MF_MT_AUDIO_NUM_CHANNELS, (uint)channels);
+            Set(type, MF_MT_AUDIO_SAMPLES_PER_SECOND, (uint)sampleRate);
+            Set(type, MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+            Set(type, MF_MT_AUDIO_BLOCK_ALIGNMENT, blockAlign);
+            Set(type, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, (uint)sampleRate * blockAlign);
+            Set(type, MF_MT_ALL_SAMPLES_INDEPENDENT, 1);
             return type;
         }
         catch
@@ -275,6 +293,48 @@ internal static unsafe class Mf
         IMFMediaBuffer* buffer = null;
         Check(MFCreateAlignedMemoryBuffer((uint)size, Align64, &buffer), "MFCreateAlignedMemoryBuffer");
         return buffer;
+    }
+
+    /// <summary>An empty sample with a buffer of its own of <paramref name="size"/> bytes, for a transform to write its output into.</summary>
+    public static IMFSample* CreateOutputSample(int size)
+    {
+        IMFMediaBuffer* buffer = CreateBuffer(size);
+        try
+        {
+            return CreateSample(buffer);
+        }
+        finally
+        {
+            Com.Release(buffer);
+        }
+    }
+
+    /// <summary>
+    /// Reads a sample's data where it is: hands <paramref name="read"/> its bytes as one block
+    /// (copied together first if the sample holds several buffers), valid only during the call.
+    /// </summary>
+    public static T Read<T>(IMFSample* sample, SampleReader<T> read)
+    {
+        IMFMediaBuffer* buffer = null;
+        Check(sample->ConvertToContiguousBuffer(&buffer), "IMFSample.ConvertToContiguousBuffer");
+        try
+        {
+            byte* data = null;
+            uint length = 0;
+            Check(buffer->Lock(&data, null, &length), "IMFMediaBuffer.Lock");
+            try
+            {
+                return read(data, (int)length);
+            }
+            finally
+            {
+                buffer->Unlock();
+            }
+        }
+        finally
+        {
+            Com.Release(buffer);
+        }
     }
 
     /// <summary>A sample holding <paramref name="buffer"/>, which it takes a reference of its own to.</summary>
@@ -324,6 +384,13 @@ internal static unsafe class Mf
         {
             Com.Release(buffer);
         }
+    }
+
+    /// <summary>Tells a transform whose types are set that samples are about to come; <paramref name="name"/> names it in errors.</summary>
+    public static void StartStreaming(IMFTransform* transform, string name)
+    {
+        Check(transform->ProcessMessage(MFT_MESSAGE_TYPE.MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0), $"{name} begin streaming");
+        Check(transform->ProcessMessage(MFT_MESSAGE_TYPE.MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0), $"{name} start of stream");
     }
 
     /// <summary>

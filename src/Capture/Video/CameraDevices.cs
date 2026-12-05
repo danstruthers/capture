@@ -40,7 +40,7 @@ internal static unsafe partial class CameraDevices
         IMFAttributes* attributes = Mf.CreateAttributes(1);
         try
         {
-            Mf.Check(Mf.SetGuid(attributes, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID), "Set MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE");
+            Mf.Set(attributes, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID);
             IMFActivate** activates = null;
             uint count = 0;
             Mf.Check(MFEnumDeviceSources(attributes, &activates, &count), "MFEnumDeviceSources");

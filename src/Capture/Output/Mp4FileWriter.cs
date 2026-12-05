@@ -66,7 +66,7 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
                     $"Create {path}");
 
                 // The input is live: never let the writer hold the capture threads back to pace them.
-                Mf.Check(Mf.SetUInt32(attributes, MF_SINK_WRITER_DISABLE_THROTTLING, 1), "Set MF_SINK_WRITER_DISABLE_THROTTLING");
+                Mf.Set(attributes, MF_SINK_WRITER_DISABLE_THROTTLING, 1);
 
                 Mf.Check(MFCreateSinkWriterFromURL(url, file, attributes, &writer), $"Create the MP4 writer for {path}");
             }
@@ -100,7 +100,7 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
         {
             if (isKeyFrame)
             {
-                Mf.Check(Mf.SetUInt32(sample, MFSampleExtension_CleanPoint, 1), "Mark key frame");
+                Mf.Set(sample, MFSampleExtension_CleanPoint, 1);
             }
 
             Mf.Check(_writer->WriteSample(_videoStream, sample), "Write video sample");
@@ -177,7 +177,7 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
         IMFMediaType* type = video.CreateMediaType();
         try
         {
-            Mf.Check(Mf.SetBlob(type, MF_MT_MPEG_SEQUENCE_HEADER, sequenceHeader), "Set MF_MT_MPEG_SEQUENCE_HEADER");
+            Mf.Set(type, MF_MT_MPEG_SEQUENCE_HEADER, sequenceHeader);
             Mf.SetYuvColorInfo(type, video.Bt709);
 
             uint stream = 0;

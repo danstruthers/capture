@@ -87,24 +87,24 @@ internal sealed unsafe class LoopbackSource : IAudioSource
         try
         {
             outputType = Mf.CreatePcmType(PcmFormat.SampleRate, PcmFormat.Channels);
-            Mf.Check(Mf.SetGuid(inputType, MF_MT_MAJOR_TYPE, MFMediaType_Audio), "Set MF_MT_MAJOR_TYPE");
-            Mf.Check(Mf.SetGuid(inputType, MF_MT_SUBTYPE, format.IsFloat ? MFAudioFormat.MFAudioFormat_Float : MFAudioFormat.MFAudioFormat_PCM), "Set MF_MT_SUBTYPE");
-            Mf.Check(Mf.SetUInt32(inputType, MF_MT_AUDIO_NUM_CHANNELS, (uint)format.Channels), "Set MF_MT_AUDIO_NUM_CHANNELS");
-            Mf.Check(Mf.SetUInt32(inputType, MF_MT_AUDIO_SAMPLES_PER_SECOND, (uint)format.SampleRate), "Set MF_MT_AUDIO_SAMPLES_PER_SECOND");
-            Mf.Check(Mf.SetUInt32(inputType, MF_MT_AUDIO_BITS_PER_SAMPLE, (uint)format.BitsPerSample), "Set MF_MT_AUDIO_BITS_PER_SAMPLE");
-            Mf.Check(Mf.SetUInt32(inputType, MF_MT_AUDIO_BLOCK_ALIGNMENT, (uint)format.BlockAlign), "Set MF_MT_AUDIO_BLOCK_ALIGNMENT");
-            Mf.Check(Mf.SetUInt32(inputType, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, (uint)(format.SampleRate * format.BlockAlign)), "Set MF_MT_AUDIO_AVG_BYTES_PER_SECOND");
-            Mf.Check(Mf.SetUInt32(inputType, MF_MT_ALL_SAMPLES_INDEPENDENT, 1), "Set MF_MT_ALL_SAMPLES_INDEPENDENT");
+            Mf.Set(inputType, MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+            Mf.Set(inputType, MF_MT_SUBTYPE, format.IsFloat ? MFAudioFormat.MFAudioFormat_Float : MFAudioFormat.MFAudioFormat_PCM);
+            Mf.Set(inputType, MF_MT_AUDIO_NUM_CHANNELS, (uint)format.Channels);
+            Mf.Set(inputType, MF_MT_AUDIO_SAMPLES_PER_SECOND, (uint)format.SampleRate);
+            Mf.Set(inputType, MF_MT_AUDIO_BITS_PER_SAMPLE, (uint)format.BitsPerSample);
+            Mf.Set(inputType, MF_MT_AUDIO_BLOCK_ALIGNMENT, (uint)format.BlockAlign);
+            Mf.Set(inputType, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, (uint)(format.SampleRate * format.BlockAlign));
+            Mf.Set(inputType, MF_MT_ALL_SAMPLES_INDEPENDENT, 1);
 
             if (format.ValidBitsPerSample != format.BitsPerSample)
             {
-                Mf.Check(Mf.SetUInt32(inputType, MF_MT_AUDIO_VALID_BITS_PER_SAMPLE, (uint)format.ValidBitsPerSample), "Set MF_MT_AUDIO_VALID_BITS_PER_SAMPLE");
+                Mf.Set(inputType, MF_MT_AUDIO_VALID_BITS_PER_SAMPLE, (uint)format.ValidBitsPerSample);
             }
 
             if (format.ChannelMask != 0)
             {
                 // Tells the resampler which speaker each channel is, so surround layouts fold down to mono sensibly.
-                Mf.Check(Mf.SetUInt32(inputType, MF_MT_AUDIO_CHANNEL_MASK, (uint)format.ChannelMask), "Set MF_MT_AUDIO_CHANNEL_MASK");
+                Mf.Set(inputType, MF_MT_AUDIO_CHANNEL_MASK, (uint)format.ChannelMask);
             }
 
             return new AudioResampler(inputType, outputType);

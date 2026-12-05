@@ -48,8 +48,8 @@ internal sealed record H264EncoderConfig(int Width, int Height, int Fps, int Bit
         IMFMediaType* type = Mf.CreateVideoType(MFVideoFormat.MFVideoFormat_H264, Width, Height, Fps);
         try
         {
-            Mf.Check(Mf.SetUInt32(type, MF_MT_AVG_BITRATE, (uint)BitrateBps), "Set MF_MT_AVG_BITRATE");
-            Mf.Check(Mf.SetUInt32(type, MF_MT_MPEG2_PROFILE, (uint)Profile), "Set MF_MT_MPEG2_PROFILE");
+            Mf.Set(type, MF_MT_AVG_BITRATE, (uint)BitrateBps);
+            Mf.Set(type, MF_MT_MPEG2_PROFILE, (uint)Profile);
             return type;
         }
         catch
@@ -162,8 +162,7 @@ internal sealed unsafe class H264Encoder : IDisposable
 
             ReadSequenceHeaderFromOutputType();
 
-            Mf.Check(_transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0), "Encoder begin streaming");
-            Mf.Check(_transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0), "Encoder start of stream");
+            Mf.StartStreaming(_transform, "Encoder");
 
             if (_isAsync)
             {
@@ -368,7 +367,7 @@ internal sealed unsafe class H264Encoder : IDisposable
             bool isAsync = Mf.GetUInt32(attributes, MF_TRANSFORM_ASYNC, out uint value).SUCCEEDED && value != 0;
             if (isAsync)
             {
-                Mf.Check(Mf.SetUInt32(attributes, MF_TRANSFORM_ASYNC_UNLOCK, 1), "Unlock asynchronous encoder");
+                Mf.Set(attributes, MF_TRANSFORM_ASYNC_UNLOCK, 1);
             }
 
             Mf.SetUInt32(attributes, MF_LOW_LATENCY, 1);
@@ -747,40 +746,21 @@ internal sealed unsafe class H264Encoder : IDisposable
         long timestamp = sample->GetSampleTime(&sampleTime).FAILED ? _lastTimestamp + _config.FrameDuration : sampleTime;
         long duration = sample->GetSampleDuration(&sampleDuration).FAILED || sampleDuration <= 0 ? _config.FrameDuration : sampleDuration;
 
-        IMFMediaBuffer* buffer = null;
-        Mf.Check(sample->ConvertToContiguousBuffer(&buffer), "IMFSample.ConvertToContiguousBuffer");
-        try
+        // Parameter sets on their own are remembered, and there is nothing to show yet.
+        if (Mf.Read(sample, (data, length) => _parameterSets.Complete(new ReadOnlySpan<byte>(data, length))) is not { } unit)
         {
-            byte* pointer = null;
-            uint length = 0;
-            Mf.Check(buffer->Lock(&pointer, null, &length), "IMFMediaBuffer.Lock");
-            try
-            {
-                // Parameter sets on their own are remembered, and there is nothing to show yet.
-                if (_parameterSets.Complete(new ReadOnlySpan<byte>(pointer, (int)length)) is not { } unit)
-                {
-                    return null;
-                }
+            return null;
+        }
 
-                _lastTimestamp = timestamp;
-                return new EncodedVideoFrame
-                {
-                    Data = unit.Data,
-                    Timestamp = timestamp,
-                    Duration = duration,
-                    IsKeyFrame = unit.IsKeyFrame,
-                    SequenceHeader = unit.IsKeyFrame ? _parameterSets.SequenceHeader : null,
-                };
-            }
-            finally
-            {
-                buffer->Unlock();
-            }
-        }
-        finally
+        _lastTimestamp = timestamp;
+        return new EncodedVideoFrame
         {
-            Com.Release(buffer);
-        }
+            Data = unit.Data,
+            Timestamp = timestamp,
+            Duration = duration,
+            IsKeyFrame = unit.IsKeyFrame,
+            SequenceHeader = unit.IsKeyFrame ? _parameterSets.SequenceHeader : null,
+        };
     }
 
     private void Deliver(List<EncodedVideoFrame>? frames)
@@ -804,29 +784,12 @@ internal sealed unsafe class H264Encoder : IDisposable
 
     private IMFSample* CreateTestFrame(int index)
     {
+        // NV12: a different grey each frame, no colour.
         int lumaSize = _config.Width * _config.Height;
-        int size = lumaSize * 3 / 2;
-
-        IMFMediaBuffer* buffer = Mf.CreateBuffer(size);
-        try
-        {
-            byte* pointer = null;
-            Mf.Check(buffer->Lock(&pointer, null, null), "IMFMediaBuffer.Lock");
-            var pixels = new Span<byte>(pointer, size);
-            pixels[..lumaSize].Fill((byte)(64 + index * 16 % 128)); // a different grey each frame
-            pixels[lumaSize..].Fill(128);
-            buffer->Unlock();
-            Mf.Check(buffer->SetCurrentLength((uint)size), "IMFMediaBuffer.SetCurrentLength");
-
-            IMFSample* sample = Mf.CreateSample(buffer);
-            sample->SetSampleTime(index * _config.FrameDuration);
-            sample->SetSampleDuration(_config.FrameDuration);
-            return sample;
-        }
-        finally
-        {
-            Com.Release(buffer);
-        }
+        byte[] pixels = new byte[lumaSize * 3 / 2];
+        pixels.AsSpan(0, lumaSize).Fill((byte)(64 + index * 16 % 128));
+        pixels.AsSpan(lumaSize).Fill(128);
+        return Mf.CreateSample(pixels, index * _config.FrameDuration, _config.FrameDuration);
     }
 
     /// <param name="releaseActivate">Whether to release the activation object too: when this encoder owns it and was built.</param>
