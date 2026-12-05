@@ -67,10 +67,19 @@ function lookOf(redaction) {
   return redaction.video === REDACTION_VIDEO.blur ? REDACTION_VIDEO.blur : redaction.color ?? 'black';
 }
 
-/** "PCI · blur · garbled": what a redaction (or a style) is, for people. */
+/** "PCI · blur · garbled": what a redaction (or a style) is, for people. One a privacy rule keeps over a window says so. */
 function describeStyle(redaction) {
   const sound = { mute: 'muted', garble: 'garbled' }[redaction.audio];
-  return [redaction.fixed ? 'Always' : REDACTION_KIND_LABEL[redaction.kind] ?? redaction.kind, lookOf(redaction), sound].filter(Boolean).join(' · ');
+  const kind = REDACTION_KIND_LABEL[redaction.kind] ?? redaction.kind;
+  const what = redaction.rule ? `${kind} (rule)` : redaction.fixed ? 'Always' : kind;
+  return [what, lookOf(redaction), sound].filter(Boolean).join(' · ');
+}
+
+/** Why a redaction cannot be changed from here: where it comes from. */
+function fixedBecause(redaction) {
+  return redaction.rule
+    ? `Kept over a window by the privacy rule "${redaction.rule}": it cannot be changed from here`
+    : 'Set in the capture client\'s options: it cannot be removed from here';
 }
 
 /** What each tile's layer draws: the capture client's redactions (one being moved where it is being moved to), then the box being drawn. */
@@ -82,6 +91,7 @@ function redactionBoxes(state) {
     look: lookOf(redaction),
     label: describeStyle(redaction),
     fixed: redaction.fixed,
+    fixedBecause: redaction.fixed ? fixedBecause(redaction) : null,
     selected: redacting.selected === redaction.id,
     draft: false,
   }));
@@ -346,7 +356,7 @@ export function renderPrivacy(state) {
   const items = redactions.map((redaction) => {
     const [label, ...how] = describeStyle(redaction).split(' · ');
     const detail = [...how, describeRect(redaction)].join(' · ');
-    const remove = privacyButton('Remove', redaction.fixed ? 'Set in the capture client\'s options: it cannot be removed from here' : 'Stop redacting this area', enabled && !redaction.fixed, () => removeRedaction(redaction.id));
+    const remove = privacyButton('Remove', redaction.fixed ? fixedBecause(redaction) : 'Stop redacting this area', enabled && !redaction.fixed, () => removeRedaction(redaction.id));
     const item = privacyRow(label, detail, false, [remove]);
     item.dataset.id = redaction.id;
     return item;

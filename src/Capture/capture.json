@@ -56,6 +56,10 @@
   // (manual, pci, privacy or break). None unless set.
   // "pauseKey": "Ctrl+Alt+P/pci",
 
+  // Rules that keep windows out of the capture by themselves: pause the recording while a window is
+  // in the foreground, or cover every such window wherever it is. See Privacy rules in the README.
+  // "privacyRule": ["redact:pci/blur; window=*Payment*", "pause:pci; process=keepass.exe"],
+
   // Also write the log to this file (added to its end, with dates and full error details).
   // "logFile": "%LOCALAPPDATA%\\capture\\capture.log",
 

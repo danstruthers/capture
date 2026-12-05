@@ -119,7 +119,10 @@ internal readonly record struct RedactionLook(RedactionVideo Video = RedactionVi
 
 /// <summary>An area of the screens hidden, blank or blurred with "REDACTED" across it, in everything captured while it is there.</summary>
 /// <param name="Id">Names it in later requests: counts up from 1, and is never used again while the capture client runs.</param>
-/// <param name="Fixed">Set in the options (--redact): there all the time, and nobody can move or remove it.</param>
+/// <param name="Fixed">
+/// Set in the options (--redact), there all the time, or by a privacy rule (<see cref="Rule"/>),
+/// there while the window it covers is: either way, nobody can move or remove it.
+/// </param>
 /// <param name="Color">For a blank one, its colour (a blurred one keeps it, unused, for when it is made blank).</param>
 internal sealed record Redaction(
     int Id,
@@ -133,6 +136,17 @@ internal sealed record Redaction(
     RedactionColor Color = RedactionColor.Black,
     RedactionAudio Audio = RedactionAudio.None)
 {
+    /// <summary>The privacy rule that keeps it over a window (--privacy-rule), as written; null for every other redaction.</summary>
+    public string? Rule { get; init; }
+
+    /// <summary>For a rule's redaction, the window it covers, which it follows as the window moves.</summary>
+    [JsonIgnore]
+    public nint Window { get; init; }
+
+    /// <summary>Whether it was set in the options (--redact).</summary>
+    [JsonIgnore]
+    public bool FromOptions => Fixed && Rule is null;
+
     [JsonIgnore]
     public DesktopRect Area => new(Left, Top, Width, Height);
 
@@ -296,7 +310,7 @@ internal sealed class Privacy
         }
     }
 
-    /// <summary>Stops every redaction but those set in the options; returns how many it stopped.</summary>
+    /// <summary>Stops every redaction but those set in the options and those kept by privacy rules; returns how many it stopped.</summary>
     public int Clear()
     {
         lock (_lock)
@@ -321,7 +335,7 @@ internal sealed class Privacy
     {
         lock (_lock)
         {
-            Redaction[] old = [.. _screens.Redactions.Where(redaction => redaction.Fixed)];
+            Redaction[] old = [.. _screens.Redactions.Where(redaction => redaction.FromOptions)];
             if (old.Select(redaction => (redaction.Area, redaction.Look)).SequenceEqual(areas))
             {
                 return;
@@ -334,7 +348,54 @@ internal sealed class Privacy
                     ? old[i] with { Left = area.Left, Top = area.Top, Width = area.Width, Height = area.Height, Video = look.Video, Color = look.Color }
                     : new Redaction(_nextId++, RedactionKind.Display, area.Left, area.Top, area.Width, area.Height, Fixed: true, Video: look.Video, Color: look.Color);
             })];
-            Publish([.. fixedOnes, .. _screens.Redactions.Where(redaction => !redaction.Fixed)], _screens.PausedScreens);
+            Publish([.. fixedOnes, .. _screens.Redactions.Where(redaction => !redaction.FromOptions)], _screens.PausedScreens);
+        }
+    }
+
+    /// <summary>
+    /// Puts the privacy rules' redactions where the rules want them now: one over each window a
+    /// redact rule matches, cut to the screens (<paramref name="wanted"/>, each at least
+    /// <see cref="MinSize"/> pixels each way). One that covers the same window for the same rule as
+    /// before keeps its id, and moves with the window. Returns the redactions that began and those
+    /// that ended.
+    /// </summary>
+    public (IReadOnlyList<Redaction> Began, IReadOnlyList<Redaction> Ended) SetRuled(IReadOnlyList<RuleRedaction> wanted)
+    {
+        lock (_lock)
+        {
+            Redaction[] old = [.. _screens.Redactions.Where(redaction => redaction.Rule is not null)];
+            var began = new List<Redaction>();
+            Redaction[] next =
+            [
+                .. wanted.Select(rule =>
+                {
+                    DesktopRect area = rule.Area;
+                    CheckSize(area);
+                    if (old.FirstOrDefault(redaction => redaction.Rule == rule.Rule.Text && redaction.Window == rule.Window) is { } kept)
+                    {
+                        return kept with { Left = area.Left, Top = area.Top, Width = area.Width, Height = area.Height };
+                    }
+
+                    var added = new Redaction(_nextId++, rule.Rule.Kind, area.Left, area.Top, area.Width, area.Height, Fixed: true, rule.Rule.Look.Video, rule.Rule.Look.Color, rule.Rule.Kind.AudioFor(null))
+                    {
+                        Rule = rule.Rule.Text,
+                        Window = rule.Window,
+                    };
+                    began.Add(added);
+                    return added;
+                }),
+            ];
+
+            if (next.SequenceEqual(old))
+            {
+                return ([], []);
+            }
+
+            Redaction[] ended = [.. old.Where(redaction => !next.Any(kept => kept.Id == redaction.Id))];
+            Publish(
+                [.. _screens.Redactions.Where(redaction => redaction.FromOptions), .. next, .. _screens.Redactions.Where(redaction => !redaction.Fixed)],
+                _screens.PausedScreens);
+            return (began, ended);
         }
     }
 
@@ -419,7 +480,9 @@ internal sealed class Privacy
     {
         if (redaction.Fixed)
         {
-            throw new InvalidOperationException($"Redaction {redaction.Id} is set in the capture client's options (--redact); it cannot be changed from here.");
+            throw new InvalidOperationException(redaction.Rule is { } rule
+                ? $"Redaction {redaction.Id} is kept over a window by the privacy rule \"{rule}\"; it cannot be changed from here."
+                : $"Redaction {redaction.Id} is set in the capture client's options (--redact); it cannot be changed from here.");
         }
     }
 

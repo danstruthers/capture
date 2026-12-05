@@ -59,6 +59,8 @@ internal sealed class Options
                 (o, name, value) => o.ParseScreens(name, value), o => o.Screens.Clear()),
             List("--redact", "<area>", "Always hide this part of the screens, in every recording and for every viewer, leaving the sound alone (repeatable; viewers cannot remove it): left,top,width,height in desktop pixels; screen:left,top,width,height on that screen; a screen's number for all of it; or all. Then optionally how: /black (the default), /white, /gray or /blur. E.g. 1:0,1040,1920,40/gray.",
                 (o, name, value) => o.Redact.Add(ParseRedaction(name, value)), o => o.Redact.Clear()),
+            List("--privacy-rule", "<rule>", "Keep windows out of the capture by themselves (repeatable): \"pause:<reason>; window=<title>; process=<program>\" pauses the recording while such a window is in the foreground; \"redact:<kind>/<look>; window=...; process=...\" covers every such window, following it, as a redaction viewers cannot remove. Give window=, process= or both; * and ? match any text and one character. E.g. \"redact:pci/blur; window=*Payment*\" or \"pause:pci; process=keepass.exe\". See Privacy rules in the README.",
+                (o, name, value) => o.PrivacyRules.Add(ParsePrivacyRule(name, value)), o => o.PrivacyRules.Clear()),
         ]),
         ("Video",
         [
@@ -181,6 +183,9 @@ internal sealed class Options
 
     /// <summary>The areas always hidden (--redact), as given: blank in a colour, or blurred.</summary>
     public List<FixedRedaction> Redact { get; } = [];
+
+    /// <summary>The privacy rules (--privacy-rule), in the order given: the first pause rule that matches decides the reason.</summary>
+    public List<PrivacyRule> PrivacyRules { get; } = [];
 
     public int Fps { get; private set; } = DefaultFps;
 
@@ -572,6 +577,18 @@ internal sealed class Options
         catch (FormatException ex)
         {
             throw new ArgumentException($"{name} must be left,top,width,height, screen:left,top,width,height, a screen number or all, then optionally /black, /white, /gray or /blur ({ex.Message}; got '{text}').", ex);
+        }
+    }
+
+    private static PrivacyRule ParsePrivacyRule(string name, string text)
+    {
+        try
+        {
+            return PrivacyRule.Parse(text);
+        }
+        catch (FormatException ex)
+        {
+            throw new ArgumentException($"{name} must be pause[:reason] or redact[:kind][/look], then window=<pattern> and/or process=<pattern>, separated by ; ({ex.Message}; got '{text}').", ex);
         }
     }
 

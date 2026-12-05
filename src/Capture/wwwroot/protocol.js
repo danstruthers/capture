@@ -29,8 +29,8 @@
 // The state's privacy says what is kept out of the capture besides pausing the recording:
 // redactions (areas of the screens hidden, in desktop pixels like the sources' left, top, width
 // and height, each with its kind, video "blank" (in color "black", "white" or "gray") or "blur",
-// and audio "none", "mute" or "garble"; "fixed" ones are set in the capture client's options and
-// cannot be removed), the screens paused on their own (screens: [{screen, reason}]), and whether
+// and audio "none", "mute" or "garble"; "fixed" ones are set in the capture client's options, or
+// kept over a window by a privacy rule (then "rule" says which), and cannot be removed), the screens paused on their own (screens: [{screen, reason}]), and whether
 // the camera, the microphones or the speakers are paused on their own (the reason, or null). audio
 // says what the redactions do to the sound now: "none", "mute" or "garble" (muting wins).
 //

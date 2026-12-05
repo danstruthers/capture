@@ -86,7 +86,7 @@ export class RedactionLayer {
 
   /**
    * Draws the boxes.
-   * @param {{key: string, rect: object, kind: string, look: string, label: string, fixed: boolean, selected: boolean, draft: boolean}[]} boxes
+   * @param {{key: string, rect: object, kind: string, look: string, label: string, fixed: boolean, fixedBecause?: string, selected: boolean, draft: boolean}[]} boxes
    * @param {boolean} editable whether this window may change redactions
    * @param {boolean} drawing whether dragging over the picture draws a new box
    */
@@ -119,7 +119,7 @@ export class RedactionLayer {
       element.dataset.fixed = box.fixed;
       element.dataset.selected = box.selected;
       element.querySelector('.redaction-label').textContent = box.label;
-      element.title = box.fixed ? 'Always redacted (set in the capture client\'s options)' : box.draft ? '' : 'Click to select; drag to move; drag a corner to resize';
+      element.title = box.fixed ? box.fixedBecause ?? 'Always redacted (set in the capture client\'s options)' : box.draft ? '' : 'Click to select; drag to move; drag a corner to resize';
       Object.assign(element.style, {
         left: `${((left - area.left) / area.width) * 100}%`,
         top: `${((top - area.top) / area.height) * 100}%`,

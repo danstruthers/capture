@@ -18,6 +18,7 @@ namespace Capture;
 /// <param name="CreateEncoder">An H.264 encoder for a stream; null for the usual choice of hardware or software.</param>
 /// <param name="KeepAwake">Keeps Windows awake, or lets it sleep again (<see cref="ConsolePresence.KeepSystemAwake"/>); null to leave it alone.</param>
 /// <param name="ShowTitle">Shows the console window's title (<see cref="ConsolePresence.SetConsoleTitle"/>); null to show nothing.</param>
+/// <param name="Windows">The desktop's windows, for the privacy rules (<see cref="DesktopWindows"/>); null when there are none to watch.</param>
 internal sealed record SessionHost(
     Func<IReadOnlyCollection<int>?, IReadOnlyList<DisplayInfo>> SelectDisplays,
     Func<CaptureArea, bool, CaptureMethod, IScreenSource> OpenScreen,
@@ -26,7 +27,8 @@ internal sealed record SessionHost(
     IAudioEndpoints AudioEndpoints,
     Func<H264EncoderConfig, EncoderPreference, H264Encoder>? CreateEncoder = null,
     Action<bool>? KeepAwake = null,
-    Action<string>? ShowTitle = null)
+    Action<string>? ShowTitle = null,
+    IWindowSource? Windows = null)
 {
     /// <summary>This machine's screens, cameras, audio devices and encoders, its console window, and its power settings.</summary>
     public static SessionHost Real { get; } = new(
@@ -36,5 +38,6 @@ internal sealed record SessionHost(
         CameraDevices.Enumerate,
         AudioDevices.System,
         KeepAwake: ConsolePresence.KeepSystemAwake,
-        ShowTitle: ConsolePresence.SetConsoleTitle);
+        ShowTitle: ConsolePresence.SetConsoleTitle,
+        Windows: DesktopWindows.Instance);
 }

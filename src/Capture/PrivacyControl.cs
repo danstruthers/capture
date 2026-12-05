@@ -83,7 +83,7 @@ internal sealed class PrivacyControl
                     Log.Info(cleared == 0 ? "No redaction to stop." : $"Stopped {Count(cleared, "redaction")}.");
                     if (cleared > 0)
                     {
-                        Note("redact", $"{Count(cleared, "redaction")} removed: every one but those set in the options");
+                        Note("redact", $"{Count(cleared, "redaction")} removed: every one but those set in the options and kept by privacy rules");
                     }
 
                     break;
@@ -94,19 +94,41 @@ internal sealed class PrivacyControl
             throw new RefusedException(ex.Message, ex); // one set in the options, or a sound its kind does not allow (Privacy throws these)
         }
 
-        RedactionAudio audio = _privacy.Audio;
-        if (audio != audioBefore)
+        NoteSoundChange(audioBefore);
+        Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// Puts the privacy rules' redactions over the windows they match now (<paramref name="wanted"/>),
+    /// cut to the screens being captured; a window that is not on them gets none. Logs, and writes
+    /// in the recordings' event logs, each one that begins (where) and ends; one that only follows
+    /// its window as it moves is not written down each time.
+    /// </summary>
+    public void ApplyRules(IReadOnlyList<RuleRedaction> wanted)
+    {
+        DesktopRect bounds = DesktopRect.Bounds(_displays().Select(display => display.Rect));
+        RuleRedaction[] onScreens = [.. wanted.Select(rule => rule with { Area = rule.Area.Intersect(bounds) }).Where(rule => Privacy.Hides(rule.Area))];
+        RedactionAudio audioBefore = _privacy.Audio;
+        int versionBefore = _privacy.Screens.Version;
+        (IReadOnlyList<Redaction> began, IReadOnlyList<Redaction> ended) = _privacy.SetRuled(onScreens);
+        foreach (Redaction redaction in began)
         {
-            Log.Info(audio switch
-            {
-                RedactionAudio.Mute => "The sound is muted while card details or other sensitive data are redacted.",
-                RedactionAudio.Garble => "The sound is garbled while card details or other sensitive data are redacted.",
-                _ => "The sound is back: no redaction mutes or garbles it now.",
-            });
-            Note("sound", audio.Describe() ?? "the sound back");
+            string title = onScreens.First(rule => rule.Window == redaction.Window).Title;
+            Log.Info($"Privacy rule \"{redaction.Rule}\": redacting the window \"{title}\" at {redaction.Area} (redaction {redaction.Id}: {redaction.Describe()}).");
+            Note("redact", $"redaction {redaction.Id} added over {redaction.Area} by the privacy rule \"{redaction.Rule}\", for the window \"{title}\": {redaction.Describe()}", redaction: redaction);
         }
 
-        Changed?.Invoke();
+        foreach (Redaction redaction in ended)
+        {
+            Log.Info($"Privacy rule \"{redaction.Rule}\": redaction {redaction.Id} ended; its window has gone, or no longer matches.");
+            Note("redact", $"redaction {redaction.Id} removed: the window the privacy rule \"{redaction.Rule}\" kept it over has gone, or no longer matches", redaction: redaction);
+        }
+
+        NoteSoundChange(audioBefore);
+        if (_privacy.Screens.Version != versionBefore)
+        {
+            Changed?.Invoke();
+        }
     }
 
     /// <summary>Pauses a screen on its own (its streams show PAUSED over it), or with a null reason captures it again.</summary>
@@ -203,7 +225,8 @@ internal sealed class PrivacyControl
         PrivacyInfo now = Describe();
         foreach (Redaction redaction in now.Redactions)
         {
-            yield return new RecordingEvent(0, default, "redact", $"redaction {redaction.Id} over {redaction.Area}: {redaction.Describe()}") { Redaction = redaction };
+            string by = redaction.Rule is { } rule ? $" (the privacy rule \"{rule}\")" : string.Empty;
+            yield return new RecordingEvent(0, default, "redact", $"redaction {redaction.Id} over {redaction.Area}{by}: {redaction.Describe()}") { Redaction = redaction };
         }
 
         foreach (PausedScreen paused in now.Screens)
@@ -233,6 +256,24 @@ internal sealed class PrivacyControl
     /// <summary>Where a redaction goes on the desktop now (<see cref="RedactionPlace.TryResolve"/>); refused if it does not fit.</summary>
     private DesktopRect Place(RedactionPlace place) =>
         place.TryResolve(_displays(), out DesktopRect area, out string? problem) ? area : throw new RefusedException(problem);
+
+    /// <summary>Says when the redactions start or stop muting or garbling the sound.</summary>
+    private void NoteSoundChange(RedactionAudio before)
+    {
+        RedactionAudio audio = _privacy.Audio;
+        if (audio == before)
+        {
+            return;
+        }
+
+        Log.Info(audio switch
+        {
+            RedactionAudio.Mute => "The sound is muted while card details or other sensitive data are redacted.",
+            RedactionAudio.Garble => "The sound is garbled while card details or other sensitive data are redacted.",
+            _ => "The sound is back: no redaction mutes or garbles it now.",
+        });
+        Note("sound", audio.Describe() ?? "the sound back");
+    }
 
     private void Note(string type, string text, PauseReason? reason = null, int? screen = null, Redaction? redaction = null) =>
         _note(new RecordingEvent(0, default, type, text) { Reason = reason, Screen = screen, Redaction = redaction });

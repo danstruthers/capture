@@ -243,7 +243,7 @@ public sealed class ViewerProtocolTests
         JsonElement privacy = json.GetProperty("privacy");
         Assert.Equal(["audio", "camera", "microphone", "redactions", "screens", "speakers"], privacy.EnumerateObject().Select(p => p.Name).Order());
         JsonElement redaction = privacy.GetProperty("redactions")[1];
-        Assert.Equal(["audio", "color", "fixed", "height", "id", "kind", "left", "top", "video", "width"], redaction.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(["audio", "color", "fixed", "height", "id", "kind", "left", "rule", "top", "video", "width"], redaction.EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal(("pci", "blur", "garble", false), (redaction.GetProperty("kind").GetString(), redaction.GetProperty("video").GetString(), redaction.GetProperty("audio").GetString(), redaction.GetProperty("fixed").GetBoolean()));
         Assert.Equal(("none", "black", "mute"), (privacy.GetProperty("redactions")[0].GetProperty("audio").GetString(), privacy.GetProperty("redactions")[0].GetProperty("color").GetString(), privacy.GetProperty("audio").GetString()));
         Assert.Equal((2, "privacy"), (privacy.GetProperty("screens")[0].GetProperty("screen").GetInt32(), privacy.GetProperty("screens")[0].GetProperty("reason").GetString()));

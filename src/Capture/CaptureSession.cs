@@ -65,6 +65,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private ScreenLayout _layout;
     private IReadOnlyList<DisplayInfo> _displays;
     private StatusLine? _statusLine;
+    private PrivacyRuleWatcher? _privacyRules; // --privacy-rule
     private bool _started;
     private long _nextScreenCheck;
     private bool _screensDifferedOnce;
@@ -208,6 +209,18 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         else
         {
             Log.Info("Recording is off until a viewer starts it.");
+        }
+
+        if (_options.PrivacyRules.Count > 0)
+        {
+            if (_host.Windows is { } windows)
+            {
+                _privacyRules = new PrivacyRuleWatcher(_options.PrivacyRules, windows, _privacyControl, PauseForRule, ResumeForRule);
+            }
+            else
+            {
+                Log.Warn("The privacy rules cannot be applied here: there are no windows to watch.");
+            }
         }
 
         _changed.Set(); // the first update: switch on what is already needed
@@ -440,6 +453,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         _changed.Set();
         Threads.Stop(_updateThread, TimeSpan.FromSeconds(2), "shutting down without it");
 
+        _privacyRules?.Dispose();
         _statusLine?.Dispose();
 
         // Sources first, so the last frames reach the outputs before those are closed.
@@ -502,6 +516,29 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         Log.Info($"  {source.Name}: {source.Width}x{source.Height}{where} -> {config.Width}x{config.Height} @ {config.Fps} fps, " +
                  $"H.264 {config.Profile} {config.BitrateBps / 1000} kbit/s; {source.Method}; " +
                  $"{pipeline.EncoderName} ({(pipeline.EncoderIsHardware ? "hardware" : "software")})");
+    }
+
+    /// <summary>A pause rule's window came to the foreground: pauses the recording for its reason, if it is being recorded. Returns whether it did.</summary>
+    private bool PauseForRule(PauseReason reason)
+    {
+        if (_recorder.State != RecordingState.Recording)
+        {
+            return false;
+        }
+
+        Log.Info($"A privacy rule pauses the recording ({reason.Label()}): a window it names is in the foreground.");
+        Execute(new CommandRequest(CommandTarget.Recording, CommandAction.Pause, reason));
+        return true;
+    }
+
+    /// <summary>The window a pause rule paused the recording for left the foreground: resumes it, if it is still paused for that reason.</summary>
+    private void ResumeForRule(PauseReason reason)
+    {
+        if (_recorder.State == RecordingState.Paused && _recorder.GetStatus().PauseReason == reason)
+        {
+            Log.Info("The privacy rule's window is no longer in the foreground: recording again.");
+            Execute(new CommandRequest(CommandTarget.Recording, CommandAction.Resume));
+        }
     }
 
     private void RefuseIfShuttingDown()

@@ -45,8 +45,12 @@ internal sealed class FakeSessionHost
             AudioDevices,
             (config, _) => H264Encoders.CreateSoftware(config),
             KeepAwake: awake => AwakeRequests.Enqueue(awake),
-            ShowTitle: title => Titles.Enqueue(title));
+            ShowTitle: title => Titles.Enqueue(title),
+            Windows: Windows);
     }
+
+    /// <summary>The desktop's windows, for the privacy rules; a test says which there are.</summary>
+    public FakeWindows Windows { get; } = new();
 
     /// <summary>The stand-in audio devices, to which a test adds the ones it needs.</summary>
     public FakeAudioEndpoints AudioDevices { get; } = new();

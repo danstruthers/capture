@@ -24,6 +24,8 @@ and streams them to viewers. It serves its own web page for watching and remote 
   reading. Redactions of card details or other sensitive data also mute the sound, or garble it
   into a "wah-wah" that cannot be understood. Areas can be hidden always (`--redact`), every screen
   at once, and one screen, the camera, the microphones or the speakers can be paused on their own.
+  Rules can do it without anyone remembering to (`--privacy-rule`): cover every window of a
+  program or with a title, following it as it moves, or pause the recording while one is in front.
 - **Viewer**: shows each screen, and the camera, in its own tile; you choose which ones to watch,
   zoom each one with the mouse wheel, and pop any of them out into a window of its own.
 
@@ -98,6 +100,7 @@ lists the rest.
   "bind": "127.0.0.1",
   "port": 8081,
   "redact": ["1:0,1040,1920,40/gray"], // areas always hidden (black, white, gray or blur); see Privacy
+  "privacyRule": ["redact:pci/blur; window=*Payment*"], // windows kept out by themselves; see Privacy
   "token": "choose-a-long-secret" // viewers open http://host:8081/?token=…; see Security
 }
 ```
@@ -474,6 +477,29 @@ what was captured before it is not changed.
   (the default), `/white`, `/gray` or `/blur`. `--redact 1:0,1040,1920,40/gray` hides the bottom
   40 pixels of a 1080-pixel screen 1 in grey. An area on a screen that is not captured waits until
   it is.
+- **Privacy rules**: `--privacy-rule <rule>` (repeatable; `"privacyRule": [...]` in
+  `capture.json`) keeps windows out of the capture by themselves, so that nobody has to remember.
+  A rule is an action, then which windows it is for, separated by `;`:
+  - `redact:<kind>/<look>` covers every window it matches that can be seen (not minimized) with a
+    redaction of that kind and look, which follows the window as it moves and ends when the window
+    goes. The kind is `pci`, `sensitive` or `display` (the default) and decides the sound, as
+    above; the look is as for `--redact` (black by default). Viewers cannot move or remove it.
+  - `pause:<reason>` pauses the recording, for that reason (`privacy` by default), while a window
+    it matches is in the foreground, and resumes it when none is. It acts only on the recording it
+    finds being recorded, and resumes only a pause it made that is still in force for its reason:
+    a person who pauses or resumes in between is not overruled until the foreground window changes
+    again. While nothing is being recorded, a pause rule does nothing; to keep a window from live
+    viewers then, use a redact rule.
+  - `window=<pattern>` matches the window's title, `process=<pattern>` the file name of its
+    program (`.exe` may be left out); give either or both. `*` stands for any text and `?` for
+    one character, the whole title or name has to match, and letter case does not matter.
+
+  For example, `--privacy-rule "redact:pci/blur; window=*Payment*; process=chrome"` blurs any
+  Chrome window whose title has "Payment" in it, muting the sound while it is open, and
+  `--privacy-rule "pause:pci; process=keepass"` pauses the recording while KeePass is in front.
+  The windows are watched as they change (and looked at every second besides), and each redaction
+  or pause a rule makes is logged and written in the recordings' event logs, as asked for by that
+  rule. A window is covered only where it is on the screens being captured.
 - **A screen paused on its own** shows the PAUSED card, with the reason, while the others go on.
   With a stream per screen, its stream is not read at all. In the whole-desktop layout it is still
   read with the others, and a PAUSED box covers it in every recording and stream; if every screen
@@ -535,7 +561,7 @@ The parts of the state:
 | each of `sources` | `id` (`screen1`, `screen2`, …, `desktop` or `camera`), `number` (the screen number, 0 for the desktop, 100 for the camera), `kind` (`screen`, `desktop` or `camera`), `name`, `monitor` (for a screen, the name of the monitor showing it, when Windows has one), `screens`, `primary`, position and size on the desktop (`left`, `top`, `width`, `height`; for the camera 0, 0 and its picture size), the encoded size (`videoWidth`, `videoHeight`), `frameRate`, `bitrateKbps`, `capturing` (whether anything uses it), `viewers` (clients receiving it), `capture` (the capture method, for the camera its mode: `camera, NV12 1920x1080 at 30 fps`), `encoder`, `hardware`, and `problem` (why its pictures are missing, frozen or wrong: the PC is locked, a screen in HDR mode whose picture cannot be converted, a camera that stopped; null when they are fine) |
 | `camera` | `selected` (the id of the camera being captured, or null), `frameRate`, `mode` (how it runs, for display), `problem` (why it is not delivering pictures, or why the last one asked for could not be used), `devices` (each camera's `id`, `name` and whether it is `selected`) |
 | `audio` | `enabled`, `selected` (the ids being recorded), `source` (`microphone`, `desktop`, `both` or `none` when the selection is just default devices, otherwise `devices`), `sampleRate` (of the audio viewers get: 8000; recordings have 48000), `devices` |
-| `privacy` | `redactions` (each one's `id`, `kind` (`pci`, `sensitive` or `display`), `left`, `top`, `width`, `height` in desktop pixels, `video` (`blank` or `blur`), `color` (for a blank one: `black`, `white` or `gray`), `audio` (`none`, `mute` or `garble`), and `fixed` for those set with `--redact`; those first, then the others oldest first: the order they are painted in), `screens` (the screens paused on their own: `screen`, its number, and `reason`), `camera`, `microphone` and `speakers` (why each is paused on its own, or null), `audio` (what the redactions do to the sound now: `none`, `mute` or `garble`; muting wins). See Privacy. |
+| `privacy` | `redactions` (each one's `id`, `kind` (`pci`, `sensitive` or `display`), `left`, `top`, `width`, `height` in desktop pixels, `video` (`blank` or `blur`), `color` (for a blank one: `black`, `white` or `gray`), `audio` (`none`, `mute` or `garble`), `fixed` for those set with `--redact` or kept by a privacy rule, which cannot be changed, and `rule`, the privacy rule that keeps one over a window (null for the others); those set with `--redact` first, then the rules', then the others oldest first: the order they are painted in), `screens` (the screens paused on their own: `screen`, its number, and `reason`), `camera`, `microphone` and `speakers` (why each is paused on its own, or null), `audio` (what the redactions do to the sound now: `none`, `mute` or `garble`; muting wins). See Privacy. |
 
 Each entry of `audio.devices`:
 

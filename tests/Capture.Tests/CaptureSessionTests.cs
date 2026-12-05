@@ -394,6 +394,60 @@ public sealed class CaptureSessionTests : IDisposable
         Assert.Contains("\"pause-microphones\"", File.ReadAllText(RecordingJournal.PathFor(file)));
     }
 
+    [FactNeeding(Needs.MediaFoundation)]
+    public void Privacy_rules_cover_the_windows_they_match_and_pause_the_recording_while_one_is_in_the_foreground()
+    {
+        var machine = new FakeSessionHost(screens: 2);
+        WindowInfo payment = FakeWindows.Window(1, "Payment - Chrome", "chrome.exe", new DesktopRect(10, 10, 200, 100));
+        WindowInfo vault = FakeWindows.Window(2, "Passwords - KeePass", "KeePass.exe", new DesktopRect(300, 50, 200, 100), foreground: true);
+        using (CaptureSession session = Session(machine, "--privacy-rule", "redact:pci; window=*Payment*", "--privacy-rule", "pause:pci; process=keepass"))
+        {
+            session.Start();
+            WaitForFrames(machine.Screens);
+
+            machine.Windows.Show(payment);
+            Redaction covering = WaitFor(() => session.GetState().Privacy.Redactions.SingleOrDefault(), "the payment window was not covered");
+            Assert.Equal(("redact:pci; window=*Payment*", new DesktopRect(10, 10, 200, 100), RedactionAudio.Mute), (covering.Rule, covering.Area, covering.Audio));
+            Assert.Throws<RefusedException>(() => session.Redact(new RedactRequest(RedactAction.Remove, Redaction: covering.Id)));
+
+            // It follows the window, as the same redaction.
+            machine.Windows.Show(payment with { Rect = new DesktopRect(60, 20, 200, 100) });
+            Redaction moved = WaitFor(() => session.GetState().Privacy.Redactions.SingleOrDefault(redaction => redaction.Left == 60), "the redaction did not follow the window");
+            Assert.Equal(covering.Id, moved.Id);
+
+            // A window a pause rule names comes to the foreground, and goes.
+            machine.Windows.Show(payment, vault);
+            WaitFor(() => session.RecordingState == RecordingState.Paused ? "paused" : null, "the recording was not paused");
+            Assert.Equal(PauseReason.Pci, session.GetState().Recording.PauseReason);
+            machine.Windows.Show(payment);
+            WaitFor(() => session.RecordingState == RecordingState.Recording ? "recording" : null, "the recording was not resumed");
+
+            // Someone resumes a rule's pause by hand: the rule leaves it until the foreground changes again.
+            machine.Windows.Show(payment, vault);
+            WaitFor(() => session.RecordingState == RecordingState.Paused ? "paused" : null, "the recording was not paused again");
+            session.Execute(new CommandRequest(CommandTarget.Recording, CommandAction.Resume));
+            machine.Windows.Show(payment, vault with { Title = "Other passwords - KeePass" });
+            Thread.Sleep(500);
+            Assert.Equal(RecordingState.Recording, session.RecordingState);
+
+            machine.Windows.Show();
+            WaitFor(() => session.GetState().Privacy.Redactions.Count == 0 ? "gone" : null, "the redaction outlived its window");
+        }
+
+        string journal = File.ReadAllText(RecordingJournal.PathFor(Path.Combine(_directory, "take-screen1.mp4")));
+        Assert.Contains("by the privacy rule", journal);
+        Assert.Contains("the privacy rule \\\"pause:pci; process=keepass\\\"", journal); // who asked for the pause
+    }
+
+    /// <summary>Waits until <paramref name="find"/> gives something, and returns it.</summary>
+    private static T WaitFor<T>(Func<T?> find, string failure)
+        where T : class
+    {
+        T? found = null;
+        Assert.True(SpinWait.SpinUntil(() => (found = find()) is not null, Patience), failure);
+        return found!;
+    }
+
     /// <summary>A session on the stand-in machine: no server, no audio, recording from the start to the test's folder at 15 fps.</summary>
     private CaptureSession Session(FakeSessionHost machine, params string[] extra) => Session(machine, audio: null, extra);
 
