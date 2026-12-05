@@ -31,6 +31,8 @@ internal sealed class AudioMixer : IDisposable
     private bool _active;
     private long _nextFrame = -1;
 
+    private readonly SpeechGarbler _garbler = new(); // the mixer thread's (under _lock)
+    private bool _garbling;
     private long _framesProduced;
     private volatile bool _stopping;
     private bool _disposed;
@@ -39,7 +41,8 @@ internal sealed class AudioMixer : IDisposable
     /// <param name="pauses">When the recording is paused: audio captured then is replaced by silence.</param>
     /// <param name="privacy">
     /// What else is kept out: audio captured while a redaction mutes the sound is silence too, and
-    /// so is the microphones' or the speakers' while they are paused on their own.
+    /// so is the microphones' or the speakers' while they are paused on their own; while a
+    /// redaction garbles the sound, the mix is garbled (<see cref="SpeechGarbler"/>).
     /// </param>
     public AudioMixer(MediaClock clock, AudioDeviceSupervisor devices, PauseTimeline? pauses = null, Privacy? privacy = null)
     {
@@ -225,6 +228,18 @@ internal sealed class AudioMixer : IDisposable
                 samples[i] = (short)Math.Clamp(sum[i], short.MinValue, short.MaxValue);
             }
 
+            // While a redaction garbles the sound (and none mutes it), the mix is turned into a "wah-wah".
+            bool garbled = !silenced && (_privacy?.GarbledDuring(start, end) ?? false);
+            if (garbled)
+            {
+                _garbler.Process(samples);
+            }
+            else if (_garbling)
+            {
+                _garbler.Reset();
+            }
+
+            _garbling = garbled;
             var frame = new AudioFrame { Samples = samples, Timestamp = start };
             _nextFrame++;
             return frame;

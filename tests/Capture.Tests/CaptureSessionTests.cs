@@ -261,7 +261,7 @@ public sealed class CaptureSessionTests : IDisposable
         Assert.Equal(
             [new DesktopRect(640, 320, 640, 40), new DesktopRect(650, 10, 50, 50), new DesktopRect(0, 0, 640, 360), new DesktopRect(1200, 0, 80, 100)],
             privacy.Redactions.Select(redaction => redaction.Area));
-        Assert.True(privacy.MutingAudio);
+        Assert.Equal(RedactionAudio.Mute, privacy.Audio);
 
         Assert.Throws<RefusedException>(() => session.Redact(new RedactRequest(RedactAction.Add, Screen: 3, Kind: RedactionKind.Pci)));
         Assert.Throws<RefusedException>(() => session.Redact(new RedactRequest(RedactAction.Add, Area: new DesktopRect(5000, 0, 100, 100), Kind: RedactionKind.Pci)));
@@ -270,7 +270,27 @@ public sealed class CaptureSessionTests : IDisposable
 
         session.Redact(new RedactRequest(RedactAction.Clear));
         Assert.Equal([always], session.GetState().Privacy.Redactions);
-        Assert.False(session.GetState().Privacy.MutingAudio);
+        Assert.Equal(RedactionAudio.None, session.GetState().Privacy.Audio);
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void A_redaction_can_cover_every_screen_blurred_and_one_in_the_options_has_its_look()
+    {
+        var machine = new FakeSessionHost(screens: 2);
+        using CaptureSession session = Session(machine, "--redact", "1:0,0,100,20/white");
+        Assert.Equal((RedactionVideo.Blank, RedactionColor.White), (session.GetState().Privacy.Redactions[0].Video, session.GetState().Privacy.Redactions[0].Color));
+
+        session.Redact(new RedactRequest(RedactAction.Add, Screen: RedactionPlace.AllScreens, Kind: RedactionKind.Pci, Video: RedactionVideo.Blur, Audio: RedactionAudio.Garble));
+        Redaction all = session.GetState().Privacy.Redactions[1];
+        Assert.Equal((new DesktopRect(0, 0, 1280, 360), RedactionVideo.Blur, RedactionAudio.Garble), (all.Area, all.Video, all.Audio));
+        Assert.Equal(RedactionAudio.Garble, session.GetState().Privacy.Audio);
+
+        // A display redaction leaves the sound alone: asking it to garble is refused.
+        Assert.Throws<RefusedException>(() => session.Redact(new RedactRequest(RedactAction.Add, Screen: 1, Kind: RedactionKind.Display, Audio: RedactionAudio.Garble)));
+
+        // The streams go on, blurred.
+        session.Start();
+        WaitForFrames(machine.Screens);
     }
 
     [FactNeeding(Needs.MediaFoundation)]

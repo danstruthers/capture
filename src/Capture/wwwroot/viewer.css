@@ -425,11 +425,23 @@ main {
   outline: 2px solid var(--accent);
 }
 
-/* The box being drawn: what it covers shows through, blurred, until it is sent. */
+/* The box being drawn: what it covers shows through, tinted the colour it will be (or blurred), until it is sent. */
 .redaction[data-draft="true"] {
   outline: 2px dashed var(--warn);
-  background: rgb(255 255 255 / 0.15);
-  backdrop-filter: blur(6px);
+  background: rgb(0 0 0 / 0.45);
+}
+
+.redaction[data-draft="true"][data-look="white"] {
+  background: rgb(255 255 255 / 0.5);
+}
+
+.redaction[data-draft="true"][data-look="gray"] {
+  background: rgb(128 128 128 / 0.55);
+}
+
+.redaction[data-draft="true"][data-look="blur"] {
+  background: rgb(255 255 255 / 0.1);
+  backdrop-filter: blur(8px);
 }
 
 .redaction[data-fixed="true"] {

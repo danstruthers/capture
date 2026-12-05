@@ -216,4 +216,25 @@ public sealed class AudioMixerTests : IDisposable
 
         return frames;
     }
+
+    [Fact]
+    public void A_redaction_that_garbles_the_sound_garbles_it_and_one_that_mutes_it_wins()
+    {
+        _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true).Level = 1000;
+        var privacy = new Privacy(_clock);
+        AudioMixer mixer = StartMixing(null, privacy, "mic");
+        Assert.True(mixer.Devices.WaitUntilSettled(TimeSpan.FromSeconds(5)), "the device is still opening");
+
+        Redaction garbled = privacy.Add(new DesktopRect(0, 0, 100, 100), RedactionKind.Pci, new RedactionLook(RedactionVideo.Blur), RedactionAudio.Garble);
+        List<AudioFrame> wah = FramesFromNow(10);
+        short[] heard = [.. wah.Skip(5).SelectMany(frame => frame.Samples)];
+        Assert.DoesNotContain(heard, sample => sample == 1000); // the sound is replaced (a steady level is no voice: the garble of it is silence)
+
+        Redaction muted = privacy.Add(new DesktopRect(0, 0, 100, 100), RedactionKind.Sensitive);
+        Assert.All(FramesFromNow(5), frame => Assert.All(frame.Samples, sample => Assert.Equal(0, sample)));
+
+        privacy.Remove(muted.Id);
+        privacy.Remove(garbled.Id);
+        Assert.All(FramesFromNow(5), frame => Assert.All(frame.Samples, sample => Assert.Equal(1000, sample)));
+    }
 }

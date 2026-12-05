@@ -19,10 +19,11 @@ and streams them to viewers. It serves its own web page for watching and remote 
   frame rate, switch the screen layout and the video method, switch the camera on or off, choose
   which camera and set its frame rate, and see every audio device and choose which ones are
   recorded.
-- **Privacy**: black out areas of the screens (redactions), drawn with the mouse in the viewer or
-  sent by any client, in every recording and stream; redactions of card details or other sensitive
-  data mute the sound while they are there. Areas can be blacked out always (`--redact`), and one
-  screen, the camera, the microphones or the speakers can be paused on their own.
+- **Privacy**: hide areas of the screens (redactions), drawn with the mouse in the viewer or sent
+  by any client, in every recording and stream: blank (black, white or grey) or blurred beyond
+  reading. Redactions of card details or other sensitive data also mute the sound, or garble it
+  into a "wah-wah" that cannot be understood. Areas can be hidden always (`--redact`), every screen
+  at once, and one screen, the camera, the microphones or the speakers can be paused on their own.
 - **Viewer**: shows each screen, and the camera, in its own tile; you choose which ones to watch,
   zoom each one with the mouse wheel, and pop any of them out into a window of its own.
 
@@ -95,7 +96,7 @@ the program's own defaults apply until you change one.
   "stream": true,                // start streaming at launch
   "bind": "127.0.0.1",
   "port": 8081,
-  "redact": ["1:0,1040,1920,40"], // areas always blacked out; see Privacy
+  "redact": ["1:0,1040,1920,40/gray"], // areas always hidden (black, white, gray or blur); see Privacy
   "token": "choose-a-long-secret" // viewers open http://host:8081/?token=…; see Security
 }
 ```
@@ -167,17 +168,21 @@ messages, `zoom.js`, `redaction.js`, `pcm-player.js` and `format.js` the parts t
   encoder, whose video begins with a key frame; a recording carries on, in a new part only if the
   new encoder's stream headers differ (as a new frame rate's do). The panel always shows the
   capture client's actual state.
-- **Redacting**: choose what the redaction hides above the screens (**PCI** or **Sensitive**, which
-  mute the sound while it is there, or **Display only**), press **Redact an area**, and drag over a
-  screen. The box shows blurred until you press **Redact** (or Enter); **Cancel** (or Esc) forgets
-  it. From then on the area is blacked out, with "REDACTED" across it, in the recording and for
-  every viewer. Click a redaction to select it: drag it to move it, drag a corner or edge to resize
-  it, and its bin (or Delete) removes it. Wheel zoom still works while drawing, for precise boxes;
-  **Done redacting** (or Esc) stops drawing. Every viewer sees every redaction.
+- **Redacting**: above the screens, choose what the redaction hides (**PCI** or **Sensitive**, which
+  also mute or garble the sound while it is there, or **Display only**), how it looks (**Black**,
+  **White**, **Gray** or **Blur**) and what it does to the sound (**Mute** or **Garble**), press
+  **Redact an area**, and drag over a screen. The box shows tinted (or blurred) until you press
+  **Redact** (or Enter); **Cancel** (or Esc) forgets it. From then on the area is hidden, with
+  "REDACTED" across it, in the recording and for every viewer. Click a redaction to select it: drag
+  it to move it, drag a corner or edge to resize it, and its bin (or Delete) removes it. Wheel zoom
+  still works while drawing, for precise boxes; **Done redacting** (or Esc) stops drawing. Every
+  viewer sees every redaction.
 - **Privacy**: pause one screen, the camera, the microphones or the speakers on their own, for the
-  reason chosen there; **Redact all** blacks out a whole screen; and the list of redactions, each
-  with **Remove** (not those set with `--redact`), and **Remove all**. A badge over the screens
-  says when the sound is muted or something is paused.
+  reason chosen there; **Redact all** hides a whole screen and **Redact everything** every screen,
+  as chosen above the screens (Blur with Garble sound is a pause that keeps going: a picture and a
+  voice, but nothing that can be read or understood); and the list of redactions, each with
+  **Remove** (not those set with `--redact`), and **Remove all**. A badge over the screens says
+  when the sound is muted or garbled, or something is paused.
 - **Recorded files**: under Recording, the files this run of the capture client has recorded,
   newest first, each finished one a link that downloads it. Only those files are listed, never
   anything else in the folder, and only to a window that may control the capture.
@@ -379,23 +384,44 @@ Besides pausing the whole recording, things can be kept out of the capture one a
 of these applies to everything captured while it is on, in every recording and for every viewer;
 what was captured before it is not changed.
 
-- **Redactions** black out areas of the screens: a box with "REDACTED" across it (and `PCI` or
+- **Redactions** hide areas of the screens: a box with "REDACTED" across it (and `PCI` or
   `Sensitive` under it) is painted into each picture before it is encoded, so the area never
   reaches a file or a viewer. There can be any number. An area is in desktop pixels (the primary
   screen's top-left corner is 0,0, as `capture --list-devices` and the sources' `left` and `top`
-  show), so it stays put when the layout changes; one over two screens covers both. A redaction
-  has a kind:
-  - `pci`: payment card details being collected or shown. The sound is muted while it is there.
-  - `sensitive`: other sensitive data being collected or shown. The sound is muted too.
-  - `display`: only what is on the screen. The sound stays on.
+  show), so it stays put when the layout changes; one over two screens covers both, and one can
+  cover every screen at once. A redaction has a kind:
+  - `pci`: payment card details being collected or shown. The sound is muted (or garbled) while
+    it is there.
+  - `sensitive`: other sensitive data being collected or shown. The sound is muted (or garbled) too.
+  - `display`: only what is on the screen. The sound is left alone.
 
-  Muted sound is still recorded, as silence, so the files keep their length and stay in step.
-- **Always redacted**: `--redact <area>` (repeatable; `"redact": [...]` in `capture.json`) blacks
-  an area out from the start to the end, without muting the sound, and viewers cannot move or
-  remove it. The area is `left,top,width,height` in desktop pixels, `screen:left,top,width,height`
+  How it looks:
+  - **blank**, in black, white or 50% grey, with its text in the colour that stands out (white on
+    black, black on white and on grey). Nothing of what is under it is kept: the one for card
+    details.
+  - **blur**: the picture is averaged over blocks larger than a word's letters (32 pixels, more on
+    tall screens), each average rounded to steps of 16, then smoothed between the blocks; the text
+    is written over a darker band. Unlike a Gaussian blur, which can be undone well enough to read
+    text again (for a card number, by blurring every guess the same way and comparing), this
+    keeps one rounded colour per block and nothing else. The blocks belong to the picture, so
+    moving the box shows nothing new. A letter typed under it can still change its block's colour
+    by a step now and then: keep card details under a blank one.
+
+  What it does to the sound (`pci` and `sensitive` only):
+  - **mute**: silence.
+  - **garble**: a muted horn's "wah-wah" that follows the voice's loudness and pitch, so it still
+    sounds like someone talking, but is made afresh rather than filtered: nothing of the speech's
+    own sound is in it, so there are no words to make out. Muting wins while both are on.
+
+  Muted or garbled sound is still recorded, so the files keep their length and stay in step.
+- **Always redacted**: `--redact <area>` (repeatable; `"redact": [...]` in `capture.json`) hides
+  an area from the start to the end, leaving the sound alone, and viewers cannot move or remove
+  it. The area is `left,top,width,height` in desktop pixels, `screen:left,top,width,height`
   relative to that screen's top-left corner (it moves with the screen if the screens are
-  rearranged), or a screen's number for all of it: `--redact 1:0,1040,1920,40` hides the bottom
-  40 pixels of a 1080-pixel screen 1. An area on a screen that is not captured waits until it is.
+  rearranged), a screen's number for all of it, or `all`; then optionally how it looks: `/black`
+  (the default), `/white`, `/gray` or `/blur`. `--redact 1:0,1040,1920,40/gray` hides the bottom
+  40 pixels of a 1080-pixel screen 1 in grey. An area on a screen that is not captured waits until
+  it is.
 - **A screen paused on its own** shows the PAUSED card, with the reason, and is not read at all,
   while the others go on. In the whole-desktop layout, its part of the desktop is covered with a
   PAUSED box instead (and if every screen in it is paused, the stream shows the card).
@@ -452,7 +478,7 @@ The parts of the state:
 | each of `sources` | `id` (`screen1`, `screen2`, …, `desktop` or `camera`), `number` (the screen number, 0 for the desktop, 100 for the camera), `kind` (`screen`, `desktop` or `camera`), `name`, `monitor` (for a screen, the name of the monitor showing it, when Windows has one), `screens`, `primary`, position and size on the desktop (`left`, `top`, `width`, `height`; for the camera 0, 0 and its picture size), the encoded size (`videoWidth`, `videoHeight`), `frameRate`, `bitrateKbps`, `capturing` (whether anything uses it), `viewers` (clients receiving it), `capture` (the capture method, for the camera its mode: `camera, NV12 1920x1080 at 30 fps`), `encoder`, `hardware`, and `problem` (why its pictures are missing, frozen or wrong: the PC is locked, a screen in HDR mode whose picture cannot be converted, a camera that stopped; null when they are fine) |
 | `camera` | `selected` (the id of the camera being captured, or null), `frameRate`, `mode` (how it runs, for display), `problem` (why it is not delivering pictures, or why the last one asked for could not be used), `devices` (each camera's `id`, `name` and whether it is `selected`) |
 | `audio` | `enabled`, `selected` (the ids being recorded), `source` (`microphone`, `desktop`, `both` or `none` when the selection is just default devices, otherwise `devices`), `sampleRate` (of the audio viewers get: 8000; recordings have 48000), `devices` |
-| `privacy` | `redactions` (each one's `id`, `kind` (`pci`, `sensitive` or `display`), `left`, `top`, `width`, `height` in desktop pixels, `mutesAudio`, and `fixed` for those set with `--redact`; oldest first, so the one added last has the highest `id`), `screens` (the screens paused on their own: `screen`, its number, and `reason`), `camera`, `microphone` and `speakers` (why each is paused on its own, or null), `mutingAudio` (whether a redaction has the sound muted). See Privacy. |
+| `privacy` | `redactions` (each one's `id`, `kind` (`pci`, `sensitive` or `display`), `left`, `top`, `width`, `height` in desktop pixels, `video` (`blank` or `blur`), `color` (for a blank one: `black`, `white` or `gray`), `audio` (`none`, `mute` or `garble`), and `fixed` for those set with `--redact`; oldest first, so the one added last has the highest `id`), `screens` (the screens paused on their own: `screen`, its number, and `reason`), `camera`, `microphone` and `speakers` (why each is paused on its own, or null), `audio` (what the redactions do to the sound now: `none`, `mute` or `garble`; muting wins). See Privacy. |
 
 Each entry of `audio.devices`:
 
@@ -470,7 +496,7 @@ To the capture client:
 |---|---|
 | `{"type":"select","sources":["screen1"],"audio":true,"video":"jpeg"}` | Which streams this client wants, whether it wants sound, and how it gets its video: `"h264"` (WebRTC) or `"jpeg"` (pictures over the WebSocket) for this client alone, or `null` (or no `video`) for the capture client's video mode. Until a client says, it gets everything, in the capture client's mode. Allowed even when remote control is off. |
 | `{"type":"command","target":"recording","action":"start","id":7}` | `target`: `recording` or `streaming`; `action`: `start`, `stop`, `pause`, `resume`. Pausing a recording can say why: `"reason":"pci"` (`manual`, the default, `pci`, `privacy` or `break`); see Recording. The targets `screen` (with `"screen":2`, its number), `camera`, `microphone` and `speakers` pause and resume just that, also with a reason: `{"type":"command","target":"screen","screen":2,"action":"pause","reason":"pci"}`; see Privacy. |
-| `{"type":"redact","action":"add","kind":"pci","left":100,"top":80,"width":400,"height":120,"id":9}` | Blacks out an area: `kind` is `pci`, `sensitive` (both mute the sound) or `display`; the area is in desktop pixels, or with `"screen":2` relative to that screen, or with `screen` alone all of it. It is cut to the screens being captured, and refused if less than 4 pixels each way of it is on them. `"action":"update"` with `"redaction":<id>` moves or resizes one (a new area or screen) or changes its `kind`; `"action":"remove"` with `"redaction":<id>` ends one; `"action":"clear"` ends all but those set with `--redact`, which cannot be changed. The new redaction is in the next state, with the highest `id`. |
+| `{"type":"redact","action":"add","kind":"pci","left":100,"top":80,"width":400,"height":120,"id":9}` | Hides an area: `kind` is `pci`, `sensitive` (both also do something to the sound) or `display`; the area is in desktop pixels, or with `"screen":2` relative to that screen, or with `screen` alone all of it; `"screen":"all"` is every screen. `video` is `blank` (the default; `color` `black`, the default, `white` or `gray`) or `blur`; `audio`, for `pci` and `sensitive` only, is `mute` (the default) or `garble`. The area is cut to the screens being captured, and refused if less than 4 pixels each way of it is on them. `"action":"update"` with `"redaction":<id>` moves or resizes one (a new area or screen) or changes any of `kind`, `video`, `color` and `audio`; `"action":"remove"` with `"redaction":<id>` ends one; `"action":"clear"` ends all but those set with `--redact`, which cannot be changed. The new redaction is in the next state, with the highest `id`. |
 | `{"type":"configure","frameRate":15,"id":8}` | Also `"layout":"separate"\|"desktop"`, `"videoMode":"h264"\|"jpeg"`, `"camera":"<id from camera.devices>"\|"none"`, `"cameraFrameRate":15`, `"bitrateKbps":2500` (100-100000, or 0 to work it out for each stream again), `"jpegQuality":40` (1-100), `"audioDevices":["default-input","{0.0.0.00000000}.{…}"]` (exactly the devices to record) and `"audioSource":"microphone"\|"desktop"\|"both"\|"none"` (shorthand for the default devices). Every setting is checked before any is applied, against what there is too (audio on, the camera and audio devices connected, the screens there): a request that cannot be carried out changes nothing, and its error names the setting. They are applied in this order: frame rate, camera, video mode, layout, audio; only a device that fails as it is opened can leave the ones before it applied. |
 | `{"type":"answer","sdp":"…","session":1}` | WebRTC answer. |
 | `{"candidate":"…","sdpMid":"…","sdpMLineIndex":0,"session":1}` | ICE candidate. |
@@ -642,8 +668,8 @@ against the published advisories. Dependabot proposes package updates weekly.
 src/Capture/            the capture client: options, the capture session that wires it together, the status line,
                         pauses and privacy (redactions, things paused on their own)
   Video/                screens and capture areas, capture (desktop duplication, GDI, HDR conversion),
-                        cameras, conversion, H.264 encoders and JPEG, the video pipeline, the PAUSED card and redaction boxes
-  Audio/                audio devices and selection, recording-device and loopback sources, timeline, mixer, resampler
+                        cameras, conversion, H.264 encoders and JPEG, the video pipeline, the PAUSED card, redaction boxes and blur
+  Audio/                audio devices and selection, recording-device and loopback sources, timeline, mixer, resampler, garbler
   Output/               MP4 recorder; stream server, one connection per viewer, WebRTC sessions, RTP
                         packetization; the viewer protocol and the audio device list viewers see; serving the page
   Interop/              Helpers over TerraFX's declarations: COM, Media Foundation, Direct3D, Core Audio, Win32

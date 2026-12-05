@@ -7,7 +7,7 @@ namespace Capture.Video;
 /// <param name="Height">The letters' height in pixels.</param>
 internal readonly record struct TextLine(string Text, int Height, bool Bold);
 
-/// <summary>White text written over a picture: the PAUSED card's and the redactions'.</summary>
+/// <summary>Text written over a picture, white or black: the PAUSED card's and the redactions'.</summary>
 internal static unsafe class TextOverlay
 {
     /// <summary>
@@ -15,14 +15,38 @@ internal static unsafe class TextOverlay
     /// top-down BGRX picture <paramref name="width"/> by <paramref name="height"/>. Returns false if
     /// GDI could not draw them; the picture is then as it was.
     /// </summary>
-    public static bool Write(byte* pixels, int width, int height, params ReadOnlySpan<TextLine> lines)
+    public static bool Write(byte* pixels, int width, int height, params ReadOnlySpan<TextLine> lines) =>
+        Write(pixels, width, height, 0xFF, lines);
+
+    /// <summary>As <see cref="Write(byte*, int, int, ReadOnlySpan{TextLine})"/>, in grey level <paramref name="color"/> (0xFF white, 0 black).</summary>
+    public static bool Write(byte* pixels, int width, int height, byte color, params ReadOnlySpan<TextLine> lines)
+    {
+        byte[]? coverage = Coverage(width, height, lines);
+        if (coverage is null)
+        {
+            return false;
+        }
+
+        fixed (byte* cover = coverage)
+        {
+            Blend(cover, pixels, (nuint)width * (nuint)height, color);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// How much the letters of <paramref name="lines"/>, laid out as <see cref="Write(byte*, int, int, ReadOnlySpan{TextLine})"/>
+    /// lays them out, cover each pixel, 0-255, a byte a pixel; null if GDI could not draw them.
+    /// </summary>
+    public static byte[]? Coverage(int width, int height, params ReadOnlySpan<TextLine> lines)
     {
         // The text is drawn white on black into a bitmap of its own; its brightness then says how
-        // much of each pixel the letters cover (grayscale antialiasing), to blend white by.
+        // much of each pixel the letters cover (grayscale antialiasing).
         HDC dc = CreateCompatibleDC(HDC.NULL);
         if (dc == HDC.NULL)
         {
-            return false;
+            return null;
         }
 
         HBITMAP bitmap = default;
@@ -40,7 +64,7 @@ internal static unsafe class TextOverlay
             bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, HANDLE.NULL, 0);
             if (bitmap == HBITMAP.NULL || bits is null)
             {
-                return false;
+                return null;
             }
 
             SelectObject(dc, (HGDIOBJ)bitmap);
@@ -61,7 +85,7 @@ internal static unsafe class TextOverlay
                 HFONT font = CreateFont(line.Height, line.Bold ? FW.FW_BOLD : FW.FW_NORMAL);
                 if (font == HFONT.NULL)
                 {
-                    return false;
+                    return null;
                 }
 
                 fonts.Add(font);
@@ -76,8 +100,15 @@ internal static unsafe class TextOverlay
             }
 
             GdiFlush();
-            Blend((byte*)bits, pixels, (nuint)width * (nuint)height);
-            return true;
+            byte* drawn = (byte*)bits;
+            byte[] coverage = new byte[width * height];
+            for (int i = 0; i < coverage.Length; i++)
+            {
+                byte* p = drawn + i * 4;
+                coverage[i] = Math.Max(p[0], Math.Max(p[1], p[2]));
+            }
+
+            return coverage;
         }
         finally
         {
@@ -105,13 +136,12 @@ internal static unsafe class TextOverlay
         }
     }
 
-    /// <summary>Lightens each pixel towards white by how much the letters cover it.</summary>
-    private static void Blend(byte* text, byte* pixels, nuint count)
+    /// <summary>Moves each of <paramref name="count"/> BGRX pixels towards grey level <paramref name="color"/> by how much the letters cover it (<see cref="Coverage"/>).</summary>
+    public static void Blend(byte* coverage, byte* pixels, nuint count, byte color)
     {
         for (nuint i = 0; i < count; i++)
         {
-            byte* t = text + i * 4;
-            int cover = Math.Max(t[0], Math.Max(t[1], t[2]));
+            int cover = coverage[i];
             if (cover == 0)
             {
                 continue;
@@ -120,7 +150,7 @@ internal static unsafe class TextOverlay
             byte* p = pixels + i * 4;
             for (int c = 0; c < 3; c++)
             {
-                p[c] = (byte)(p[c] + (255 - p[c]) * cover / 255);
+                p[c] = (byte)(p[c] + (color - p[c]) * cover / 255);
             }
         }
     }

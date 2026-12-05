@@ -26,11 +26,12 @@
 // sources, with kind "camera", id "camera" and number 100.
 //
 // The state's privacy says what is kept out of the capture besides pausing the recording:
-// redactions (areas of the screens blacked out, in desktop pixels like the sources' left, top,
-// width and height; "fixed" ones are set in the capture client's options and cannot be removed),
-// the screens paused on their own (screens: [{screen, reason}]), and whether the camera, the
-// microphones or the speakers are paused on their own (the reason, or null). mutingAudio says a
-// redaction of kind pci or sensitive has the sound muted.
+// redactions (areas of the screens hidden, in desktop pixels like the sources' left, top, width
+// and height, each with its kind, video "blank" (in color "black", "white" or "gray") or "blur",
+// and audio "none", "mute" or "garble"; "fixed" ones are set in the capture client's options and
+// cannot be removed), the screens paused on their own (screens: [{screen, reason}]), and whether
+// the camera, the microphones or the speakers are paused on their own (the reason, or null). audio
+// says what the redactions do to the sound now: "none", "mute" or "garble" (muting wins).
 //
 // Media arrives in one of two ways, chosen by the capture client's video mode, unless a window
 // chose its own ("video" in its select message, or ?video= in the address):
@@ -64,7 +65,7 @@ export const DEVICE_STATUS = Object.freeze({ idle: 'idle', starting: 'starting',
 /** recording.pauseReason, and the reason a pause command gives (PauseReason), with what the PAUSED card calls each. */
 export const PAUSE_REASON_LABEL = Object.freeze({ manual: 'Manual', pci: 'PCI', privacy: 'Privacy', break: 'Break' });
 
-/** privacy.redactions[].kind (RedactionKind): what a redaction hides, and what the page calls it. pci and sensitive mute the sound. */
+/** privacy.redactions[].kind (RedactionKind): what a redaction hides, and what the page calls it. pci and sensitive mute or garble the sound. */
 export const REDACTION_KIND_LABEL = Object.freeze({ pci: 'PCI', sensitive: 'Sensitive', display: 'Display only' });
 
 /** What the page's camera list and a configure request say for no camera (ConfigureRequest.NoCamera). */
@@ -122,7 +123,9 @@ export function commandMessage(target, action, reason, fields = {}) {
 
 /**
  * Redactions: "add" ({kind, left, top, width, height} in desktop pixels, or {kind, screen} for all
- * of a screen), "update" ({redaction: id, ...what changes}), "remove" ({redaction: id}), "clear".
+ * of a screen, or {kind, screen: "all"} for every one; with video "blank" or "blur", color
+ * "black", "white" or "gray", and for pci and sensitive audio "mute" or "garble"), "update"
+ * ({redaction: id, ...what changes}), "remove" ({redaction: id}), "clear".
  */
 export function redactMessage(action, fields = {}) {
   return { type: 'redact', action, ...fields };

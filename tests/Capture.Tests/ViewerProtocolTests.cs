@@ -151,12 +151,12 @@ public sealed class ViewerProtocolTests
                 [new AudioDeviceEntry("default-input", AudioDeviceKind.Input, "Default recording device", "Microphone", false, true, true, AudioDeviceStatus.Capturing, null, "48000 Hz, 1 ch")]),
             Camera: new CameraState(@"\\?\usb#cam", 30, "NV12 1920x1080 at 30 fps", null, [new CameraEntry(@"\\?\usb#cam", "USB Live Camera", true)]),
             Privacy: new PrivacyInfo(
-                [new Redaction(1, RedactionKind.Display, 0, 1040, 1920, 40, Fixed: true), new Redaction(2, RedactionKind.Pci, 100, 80, 400, 120)],
+                [new Redaction(1, RedactionKind.Display, 0, 1040, 1920, 40, Fixed: true), new Redaction(2, RedactionKind.Pci, 100, 80, 400, 120, Video: RedactionVideo.Blur, Audio: RedactionAudio.Garble)],
                 [new PausedScreen(2, PauseReason.Privacy)],
                 Camera: null,
                 Microphone: PauseReason.Break,
                 Speakers: null,
-                MutingAudio: true));
+                Audio: RedactionAudio.Mute));
 
         JsonElement json = Json(ViewerProtocol.Serialize(state));
 
@@ -188,11 +188,11 @@ public sealed class ViewerProtocolTests
         Assert.Equal(["id", "name", "selected"], camera.GetProperty("devices")[0].EnumerateObject().Select(p => p.Name).Order());
 
         JsonElement privacy = json.GetProperty("privacy");
-        Assert.Equal(["camera", "microphone", "mutingAudio", "redactions", "screens", "speakers"], privacy.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(["audio", "camera", "microphone", "redactions", "screens", "speakers"], privacy.EnumerateObject().Select(p => p.Name).Order());
         JsonElement redaction = privacy.GetProperty("redactions")[1];
-        Assert.Equal(["fixed", "height", "id", "kind", "left", "mutesAudio", "top", "width"], redaction.EnumerateObject().Select(p => p.Name).Order());
-        Assert.Equal(("pci", true, false), (redaction.GetProperty("kind").GetString(), redaction.GetProperty("mutesAudio").GetBoolean(), redaction.GetProperty("fixed").GetBoolean()));
-        Assert.False(privacy.GetProperty("redactions")[0].GetProperty("mutesAudio").GetBoolean());
+        Assert.Equal(["audio", "color", "fixed", "height", "id", "kind", "left", "top", "video", "width"], redaction.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(("pci", "blur", "garble", false), (redaction.GetProperty("kind").GetString(), redaction.GetProperty("video").GetString(), redaction.GetProperty("audio").GetString(), redaction.GetProperty("fixed").GetBoolean()));
+        Assert.Equal(("none", "black", "mute"), (privacy.GetProperty("redactions")[0].GetProperty("audio").GetString(), privacy.GetProperty("redactions")[0].GetProperty("color").GetString(), privacy.GetProperty("audio").GetString()));
         Assert.Equal((2, "privacy"), (privacy.GetProperty("screens")[0].GetProperty("screen").GetInt32(), privacy.GetProperty("screens")[0].GetProperty("reason").GetString()));
         Assert.Equal(("break", JsonValueKind.Null), (privacy.GetProperty("microphone").GetString(), privacy.GetProperty("speakers").ValueKind));
     }
@@ -230,6 +230,28 @@ public sealed class ViewerProtocolTests
         Assert.Throws<RefusedException>(() => CommandRequest.Parse(Json("""{"type":"command","target":"screen","action":"pause"}""")));
         Assert.Throws<RefusedException>(() => CommandRequest.Parse(Json("""{"type":"command","target":"screen","screen":0,"action":"pause"}""")));
         Assert.Throws<RefusedException>(() => CommandRequest.Parse(Json("""{"type":"command","target":"speakers","action":"resume","reason":"pci"}""")));
+    }
+
+    [Fact]
+    public void A_redact_request_says_how_it_looks_and_sounds_and_can_cover_every_screen()
+    {
+        Assert.Equal(
+            new RedactRequest(RedactAction.Add, Screen: RedactionPlace.AllScreens, Kind: RedactionKind.Pci, Video: RedactionVideo.Blur, Audio: RedactionAudio.Garble),
+            RedactRequest.Parse(Json("""{"type":"redact","action":"add","kind":"pci","screen":"all","video":"blur","audio":"garble"}""")));
+        Assert.Equal(
+            new RedactRequest(RedactAction.Add, Area: new DesktopRect(0, 0, 10, 10), Kind: RedactionKind.Display, Color: RedactionColor.Gray),
+            RedactRequest.Parse(Json("""{"type":"redact","action":"add","kind":"display","color":"gray","left":0,"top":0,"width":10,"height":10}""")));
+        Assert.Equal(new RedactRequest(RedactAction.Update, 4, Color: RedactionColor.White), RedactRequest.Parse(Json("""{"type":"redact","action":"update","redaction":4,"color":"white"}""")));
+
+        string[] refused =
+        [
+            """{"type":"redact","action":"add","kind":"pci","screen":"every"}""",
+            """{"type":"redact","action":"add","kind":"pci","screen":0}""",
+            """{"type":"redact","action":"add","kind":"pci","screen":"all","video":"fuzzy"}""",
+            """{"type":"redact","action":"add","kind":"pci","screen":"all","color":"pink"}""",
+            """{"type":"redact","action":"add","kind":"pci","screen":"all","audio":"loud"}""",
+        ];
+        Assert.All(refused, json => Assert.Throws<RefusedException>(() => RedactRequest.Parse(Json(json))));
     }
 
     [Fact]

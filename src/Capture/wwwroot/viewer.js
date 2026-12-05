@@ -50,6 +50,9 @@ const el = {
   pausedBadge: byId('paused-badge'),
   privacyBadge: byId('privacy-badge'),
   redactKind: byId('redact-kind'),
+  redactLook: byId('redact-look'),
+  redactSound: byId('redact-sound'),
+  redactEverything: byId('redact-everything'),
   redactDraw: byId('redact-draw'),
   unmute: byId('unmute'),
   mute: byId('mute'),
@@ -1133,8 +1136,9 @@ function applyState(s, state) {
   if (previous && (previous.privacy?.redactions.length ?? 0) !== redactions) {
     log(redactions ? `Redactions: ${redactions}` : 'Nothing is redacted');
   }
-  if (!!previous?.privacy?.mutingAudio !== !!state.privacy?.mutingAudio) {
-    log(state.privacy?.mutingAudio ? 'The sound is muted: card details or other sensitive data are redacted' : 'The sound is back', state.privacy?.mutingAudio ? 'error' : 'good');
+  const audio = state.privacy?.audio ?? 'none';
+  if ((previous?.privacy?.audio ?? 'none') !== audio) {
+    log(audio === 'none' ? 'The sound is back' : `The sound is ${audio === 'garble' ? 'garbled' : 'muted'}: card details or other sensitive data are redacted`, audio === 'none' ? 'good' : 'error');
   }
 
 
@@ -1599,20 +1603,43 @@ function describeRect(rect) {
   return `${rect.width} × ${rect.height} at ${rect.left}, ${rect.top}`;
 }
 
+/**
+ * How a new redaction is to be, from the choices above the screens: what it hides, how it looks
+ * (blank in a colour, or blurred) and, for the kinds that do anything to the sound, what.
+ */
+function chosenStyle() {
+  const kind = el.redactKind.value;
+  const look = el.redactLook.value;
+  const style = look === 'blur' ? { kind, video: 'blur' } : { kind, video: 'blank', color: look };
+  return kind === 'display' ? style : { ...style, audio: el.redactSound.value };
+}
+
+/** "black", "white", "gray" or "blur": how a redaction (or a style) looks. */
+function lookOf(redaction) {
+  return redaction.video === 'blur' ? 'blur' : redaction.color ?? 'black';
+}
+
+/** "PCI · blur · garbled": what a redaction (or a style) is, for people. */
+function describeStyle(redaction) {
+  const sound = { mute: 'muted', garble: 'garbled' }[redaction.audio];
+  return [redaction.fixed ? 'Always' : REDACTION_KIND_LABEL[redaction.kind] ?? redaction.kind, lookOf(redaction), sound].filter(Boolean).join(' · ');
+}
+
 /** What each tile's layer draws: the capture client's redactions (one being moved where it is being moved to), then the box being drawn. */
 function redactionBoxes(state) {
   const boxes = (state?.privacy?.redactions ?? []).map((redaction) => ({
     key: String(redaction.id),
     rect: redacting.moved?.id === redaction.id ? redacting.moved.rect : redaction,
     kind: redaction.kind,
-    label: redaction.fixed ? 'Always' : REDACTION_KIND_LABEL[redaction.kind] ?? redaction.kind,
+    look: lookOf(redaction),
+    label: describeStyle(redaction),
     fixed: redaction.fixed,
     selected: redacting.selected === redaction.id,
     draft: false,
   }));
   if (redacting.draft) {
-    const kind = el.redactKind.value;
-    boxes.push({ key: 'draft', rect: redacting.draft, kind, label: REDACTION_KIND_LABEL[kind] ?? kind, fixed: false, selected: true, draft: true });
+    const style = chosenStyle();
+    boxes.push({ key: 'draft', rect: redacting.draft, kind: style.kind, look: lookOf(style), label: describeStyle(style), fixed: false, selected: true, draft: true });
   }
   return boxes;
 }
@@ -1644,9 +1671,12 @@ function renderRedactions() {
     }
   }
   el.redactDraw.hidden = !role.hasControls;
-  el.redactKind.hidden = !role.hasControls;
+  for (const control of [el.redactKind, el.redactLook, el.redactSound]) {
+    control.hidden = !role.hasControls;
+    control.disabled = !editable;
+  }
+  el.redactSound.disabled = !editable || el.redactKind.value === 'display'; // a display redaction leaves the sound alone
   el.redactDraw.disabled = !editable;
-  el.redactKind.disabled = !editable;
   el.redactDraw.setAttribute('aria-pressed', String(redacting.drawing));
   el.redactDraw.textContent = redacting.drawing ? 'Done redacting' : 'Redact an area';
 }
@@ -1725,8 +1755,8 @@ function applyDraft() {
   if (!draft) {
     return;
   }
-  const kind = el.redactKind.value;
-  sendRedact('add', { kind, ...draft }, `redact ${describeRect(draft)} (${REDACTION_KIND_LABEL[kind]})`);
+  const style = chosenStyle();
+  sendRedact('add', { ...style, ...draft }, `redact ${describeRect(draft)} (${describeStyle(style)})`);
   redacting.draft = null;
   renderRedactions();
 }
@@ -1792,13 +1822,14 @@ function renderPrivacy(state) {
   el.privacy.reason.disabled = !enabled;
   el.privacy.note.textContent = !state ? 'Connect to keep things out of the capture.'
     : !state.remoteControl ? 'Remote control is turned off on the capture client.'
-    : privacy?.mutingAudio ? 'The sound is muted while card details or other sensitive data are redacted.'
+    : privacy?.audio === 'mute' ? 'The sound is muted while card details or other sensitive data are redacted.'
+    : privacy?.audio === 'garble' ? 'The sound is garbled while card details or other sensitive data are redacted.'
     : 'Redact an area over the screens, or pause a screen, the camera or the sound on its own.';
 
   // The badge over the screens: whatever is kept out right now.
   const badge = [];
-  if (privacy?.mutingAudio) {
-    badge.push('Sound muted');
+  if (privacy?.audio === 'mute' || privacy?.audio === 'garble') {
+    badge.push(privacy.audio === 'mute' ? 'Sound muted' : 'Sound garbled');
   }
   for (const paused of privacy?.screens ?? []) {
     badge.push(`Screen ${paused.screen} paused`);
@@ -1827,8 +1858,8 @@ function renderPrivacy(state) {
       const reason = privacy?.screens.find((paused) => paused.screen === number)?.reason ?? null;
       rows.push(privacyRow(`Screen ${number}`, pausedText(reason, 'Captured'), !!reason, [
         pauseButton('screen', `screen ${number}`, reason, enabled, { screen: number }),
-        privacyButton('Redact all', `Black out all of screen ${number}, as ${el.redactKind.selectedOptions[0]?.text ?? 'chosen above the screens'}`, enabled,
-          () => sendRedact('add', { kind: el.redactKind.value, screen: number }, `redact all of screen ${number} (${REDACTION_KIND_LABEL[el.redactKind.value]})`)),
+        privacyButton('Redact all', `Hide all of screen ${number}: ${describeStyle(chosenStyle())}, as chosen above the screens`, enabled,
+          () => sendRedact('add', { ...chosenStyle(), screen: number }, `redact all of screen ${number} (${describeStyle(chosenStyle())})`)),
       ]));
     }
     if (state.camera?.selected || privacy?.camera) {
@@ -1844,8 +1875,8 @@ function renderPrivacy(state) {
   const redactions = privacy?.redactions ?? [];
   el.privacy.count.textContent = redactions.length ? `(${redactions.length})` : '';
   const items = redactions.map((redaction) => {
-    const label = redaction.fixed ? 'Always' : REDACTION_KIND_LABEL[redaction.kind] ?? redaction.kind;
-    const detail = `${describeRect(redaction)}${redaction.mutesAudio ? ' · sound muted' : ''}`;
+    const [label, ...how] = describeStyle(redaction).split(' · ');
+    const detail = [...how, describeRect(redaction)].join(' · ');
     const remove = privacyButton('Remove', redaction.fixed ? 'Set in the capture client\'s options: it cannot be removed from here' : 'Stop redacting this area', enabled && !redaction.fixed, () => removeRedaction(redaction.id));
     const item = privacyRow(label, detail, false, [remove]);
     item.dataset.id = redaction.id;
@@ -1859,6 +1890,7 @@ function renderPrivacy(state) {
   }
   el.privacy.list.replaceChildren(...items);
   el.privacy.clear.disabled = !enabled || !redactions.some((redaction) => !redaction.fixed);
+  el.redactEverything.disabled = !enabled;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2539,6 +2571,13 @@ el.redactKind.addEventListener('change', () => {
   render();
 });
 el.privacy.clear.addEventListener('click', () => sendRedact('clear', {}, 'stop every redaction'));
+el.redactEverything.addEventListener('click', () => sendRedact('add', { ...chosenStyle(), screen: 'all' }, `redact every screen (${describeStyle(chosenStyle())})`));
+for (const control of [el.redactLook, el.redactSound]) {
+  control.addEventListener('change', () => {
+    privacyKey = ''; // the Redact all buttons say how
+    render();
+  });
+}
 
 // Esc forgets the box drawn, then the selection, then stops drawing; Enter sends the box; Delete
 // removes the redaction selected.

@@ -446,7 +446,7 @@ try {
     Invoke-Drag (Get-PicturePoint 0.2 0.2) (Get-PicturePoint 0.5 0.45)
     Assert-That 'dragging over a screen draws a box, not yet sent' ((Get-Js "!!document.querySelector('$tile .redaction[data-draft=`"true`"]') && $state.privacy.redactions.length === 0") -eq $true)
     Invoke-Click ".tile[data-source='$first'] .redaction-apply"
-    Assert-Eventually 'Redact sends it: a PCI redaction, which mutes the sound' "$state.privacy.redactions.length === 1 && $redaction.kind === 'pci' && $state.privacy.mutingAudio"
+    Assert-Eventually 'Redact sends it: a PCI redaction, which mutes the sound' "$state.privacy.redactions.length === 1 && $redaction.kind === 'pci' && $state.privacy.audio === 'mute'"
     $placed = "Math.abs($redaction.left - ($source.left + $source.width * 0.2)) < $source.width * 0.03 && Math.abs($redaction.width - $source.width * 0.3) < $source.width * 0.03"
     Assert-That 'where it was drawn, in desktop pixels' ((Get-Js $placed) -eq $true) (Get-Js "JSON.stringify($redaction)")
     # A tenth of the way into the box, above "REDACTED": black in the video itself.
@@ -459,7 +459,7 @@ try {
     Invoke-Drag (Get-PicturePoint 0.25 0.25) (Get-PicturePoint 0.3 0.25)
     Assert-Eventually 'dragging it moves it' "$redaction.left > $before + $source.width * 0.03"
     Invoke-Click ".tile[data-source='$first'] .redaction[data-selected='true'] .redaction-remove"
-    Assert-Eventually 'its bin removes it, and the sound is back' "$state.privacy.redactions.length === 0 && !$state.privacy.mutingAudio"
+    Assert-Eventually 'its bin removes it, and the sound is back' "$state.privacy.redactions.length === 0 && $state.privacy.audio === 'none'"
     Invoke-Click '#redact-draw'
     Assert-That 'Done redacting stops drawing' ((Get-Js "document.getElementById('redact-draw').getAttribute('aria-pressed')") -eq 'false')
 
@@ -472,9 +472,24 @@ try {
     Assert-Eventually 'and resumes' "$state.privacy.screens.length === 0"
     Set-Field 'redact-kind' 'display'
     Get-Js "$row.querySelectorAll('button')[1].click()" | Out-Null
-    Assert-Eventually "Redact all covers screen $screen, with the sound left on" "$state.privacy.redactions.length === 1 && $redaction.width === $source.width && !$state.privacy.mutingAudio"
+    Assert-Eventually "Redact all covers screen $screen, with the sound left on" "$state.privacy.redactions.length === 1 && $redaction.width === $source.width && $state.privacy.audio === 'none'"
     Invoke-Click '#redactions-clear'
     Assert-Eventually 'Remove all removes it' "$state.privacy.redactions.length === 0"
+    # Blurred and garbled, over every screen: a pause that keeps going, with a picture and a sound.
+    $sharpness = "(() => { const v = document.querySelector('$tile video'); const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; " +
+                  "const g = c.getContext('2d'); g.drawImage(v, 0, 0); const y = Math.round(c.height * 0.08); const d = g.getImageData(0, y, c.width, 1).data; let most = 0; " +
+                  "for (let x = 4; x < d.length; x += 4) most = Math.max(most, Math.abs(d[x] - d[x - 4]) + Math.abs(d[x + 1] - d[x - 3]) + Math.abs(d[x + 2] - d[x - 2])); return most; })()"
+    $sharp = [int](Get-Js $sharpness)
+    Set-Field 'redact-kind' 'pci'
+    Set-Field 'redact-look' 'blur'
+    Set-Field 'redact-sound' 'garble'
+    Invoke-Click '#redact-everything'
+    Assert-Eventually 'Redact everything covers every screen, blurred, and garbles the sound' "$state.privacy.redactions.length === 1 && $redaction.video === 'blur' && $redaction.audio === 'garble' && $state.privacy.audio === 'garble' && $state.sources.every(s => s.kind === 'camera' || ($redaction.left <= s.left && $redaction.left + $redaction.width >= s.left + s.width))"
+    Assert-Eventually "the video is blurred (the sharpest step along a row was $sharp)" "$sharpness < 60" 10
+    Invoke-Click '#redactions-clear'
+    Assert-Eventually 'and Remove all brings the picture and the sound back' "$state.privacy.redactions.length === 0 && $state.privacy.audio === 'none'"
+    Set-Field 'redact-look' 'black'
+    Set-Field 'redact-sound' 'mute'
     if ($hasAudio) {
         $microphones = "[...document.querySelectorAll('#privacy-sources li')].find(li => li.querySelector('.privacy-name').textContent === 'Microphones')"
         Get-Js "$microphones.querySelector('button').click()" | Out-Null

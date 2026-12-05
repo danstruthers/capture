@@ -1,11 +1,15 @@
 namespace Capture.Video;
 
+/// <summary>One box a stream paints: where on its picture, what it says, and how it hides what is under it.</summary>
+internal readonly record struct MaskBox(DesktopRect Rect, string Title, string? Detail, RedactionLook Look);
+
 /// <summary>
 /// What one screen stream paints over its pictures to keep things out of them: for each redaction
-/// over the part of the desktop it shows, a black box with "REDACTED" across it (and what kind,
-/// under it); for each screen in it paused on its own, a black box with "PAUSED" and the reason. A
-/// redaction over two screens is a box on each of them. Each box is drawn once, and copied over
-/// every picture.
+/// over the part of the desktop it shows, a box with "REDACTED" across it (and what kind, under
+/// it), blank in its colour or the picture blurred beyond reading (<see cref="RedactionBlur"/>);
+/// for each screen in it paused on its own, a black box with "PAUSED" and the reason. A redaction
+/// over two screens is a box on each of them. A blank box is drawn once and copied over every
+/// picture; a blurred one is made from each picture, with its text drawn once.
 /// <para>
 /// A stream all of whose screens are paused shows the PAUSED card instead, and does not read the
 /// screen at all (<see cref="PausedFor"/>).
@@ -16,11 +20,9 @@ internal sealed unsafe class RedactionMask
 {
     public const string Title = "REDACTED";
 
-    // The box's edge, a little lighter than the black inside, so that it reads as a box even over a black picture.
-    private const byte Edge = 0x40;
-
     private readonly DesktopRect _area;
     private readonly IReadOnlyList<(int Number, DesktopRect Rect)> _screens;
+    private readonly int _block;
     private int _version = -1;
     private Box[] _boxes = [];
 
@@ -30,6 +32,7 @@ internal sealed unsafe class RedactionMask
     {
         _area = area;
         _screens = screens;
+        _block = RedactionBlur.BlockFor(screens.Count > 0 ? screens.Min(screen => screen.Rect.Height) : area.Height);
     }
 
     /// <summary>Whether there is nothing to paint.</summary>
@@ -38,8 +41,8 @@ internal sealed unsafe class RedactionMask
     /// <summary>Counts up whenever the boxes change.</summary>
     public int Version { get; private set; }
 
-    /// <summary>The boxes, in the picture's pixels, with what each says.</summary>
-    public IEnumerable<(DesktopRect Rect, string Title, string? Detail)> Boxes => _boxes.Select(box => (box.Rect, box.Title, box.Detail));
+    /// <summary>The boxes, in the picture's pixels, with what each says and how it looks.</summary>
+    public IEnumerable<MaskBox> Boxes => _boxes.Select(box => box.Spec);
 
     /// <summary>Why every screen of this stream is paused (the first one's reason); null unless they all are.</summary>
     public PauseReason? PausedFor(ScreenPrivacy privacy)
@@ -67,12 +70,12 @@ internal sealed unsafe class RedactionMask
         }
 
         _version = privacy.Version;
-        var wanted = new List<(DesktopRect Rect, string Title, string? Detail)>();
+        var wanted = new List<MaskBox>();
         foreach (Redaction redaction in privacy.Redactions)
         {
             if (OnPicture(redaction.Area) is { } rect)
             {
-                wanted.Add((rect, Title, redaction.Kind.Label()));
+                wanted.Add(new MaskBox(rect, Title, redaction.Kind.Label(), redaction.Look));
             }
         }
 
@@ -83,7 +86,7 @@ internal sealed unsafe class RedactionMask
         {
             if (!allPaused && privacy.PausedFor(number) is { } reason && OnPicture(screen) is { } rect)
             {
-                wanted.Add((rect, PauseCard.Title, reason.Label()));
+                wanted.Add(new MaskBox(rect, PauseCard.Title, reason.Label(), default));
             }
         }
 
@@ -92,7 +95,7 @@ internal sealed unsafe class RedactionMask
             return false; // none of the changes is over this stream
         }
 
-        _boxes = [.. wanted.Select(want => _boxes.FirstOrDefault(box => (box.Rect, box.Title, box.Detail) == want) ?? new Box(want.Rect, want.Title, want.Detail))];
+        _boxes = [.. wanted.Select(spec => _boxes.FirstOrDefault(box => box.Spec == spec) ?? new Box(spec))];
         Version++;
         return true;
     }
@@ -103,8 +106,15 @@ internal sealed unsafe class RedactionMask
         int stride = _area.Width * 4;
         foreach (Box box in _boxes)
         {
-            DesktopRect rect = box.Rect;
+            DesktopRect rect = box.Spec.Rect;
             int rowBytes = rect.Width * 4;
+            if (box.Spec.Look.Video == RedactionVideo.Blur)
+            {
+                RedactionBlur.Apply(pixels, stride, rect, _block);
+                box.WriteOverBlur(pixels, stride);
+                continue;
+            }
+
             fixed (byte* from = box.Pixels)
             {
                 for (int y = 0; y < rect.Height; y++)
@@ -122,56 +132,114 @@ internal sealed unsafe class RedactionMask
         return rect.IsEmpty ? null : rect.Offset(-_area.Left, -_area.Top);
     }
 
-    /// <summary>One box: its place on the picture, what it says, and its pixels.</summary>
+    /// <summary>The grey levels of a blank box: inside, its edge, and its text, which stands out against the inside.</summary>
+    internal static (byte Fill, byte Edge, byte Text) Shades(RedactionColor color) => color switch
+    {
+        RedactionColor.White => (0xFF, 0xC0, 0x00),
+        RedactionColor.Gray => (0x80, 0x60, 0x00), // black text reads better on 50% grey than white does
+        _ => (0x00, 0x40, 0xFF),
+    };
+
+    /// <summary>One box: what it is, and what is drawn once for it.</summary>
     private sealed class Box
     {
-        public Box(DesktopRect rect, string title, string? detail)
+        // Behind the text over a blur: what is left of the blur's brightness, out of 256.
+        private const int TextBand = 90;
+
+        private readonly byte[]? _coverage; // over a blur: how much the text covers each pixel of the band
+        private readonly int _bandTop;      // over a blur: the rows the text takes
+        private readonly int _bandHeight;
+
+        public Box(MaskBox spec)
         {
-            Rect = rect;
-            Title = title;
-            Detail = detail;
-            Pixels = Draw(rect.Width, rect.Height, title, detail);
+            Spec = spec;
+            DesktopRect rect = spec.Rect;
+            if (spec.Look.Video == RedactionVideo.Blank)
+            {
+                Pixels = DrawBlank(rect.Width, rect.Height, spec);
+                return;
+            }
+
+            // Over a blur, the text is drawn each time, over a darker band; its letters are worked out once.
+            Pixels = [];
+            if (Lines(rect.Width, rect.Height, spec) is { Length: > 0 } lines && TextOverlay.Coverage(rect.Width, rect.Height, lines) is { } coverage)
+            {
+                int first = Array.FindIndex(coverage, c => c != 0) / rect.Width;
+                int last = Array.FindLastIndex(coverage, c => c != 0) / rect.Width;
+                if (first >= 0 && last >= first)
+                {
+                    int margin = Math.Max(2, lines[0].Height / 3);
+                    _bandTop = Math.Max(0, first - margin);
+                    _bandHeight = Math.Min(rect.Height, last + margin + 1) - _bandTop;
+                    _coverage = coverage[(_bandTop * rect.Width)..((_bandTop + _bandHeight) * rect.Width)];
+                }
+            }
         }
 
-        public DesktopRect Rect { get; }
+        public MaskBox Spec { get; }
 
-        public string Title { get; }
-
-        public string? Detail { get; }
-
+        /// <summary>A blank box's pixels; empty for a blurred one.</summary>
         public byte[] Pixels { get; }
 
-        private static byte[] Draw(int width, int height, string title, string? detail)
+        /// <summary>Writes the text over the blurred box in <paramref name="pixels"/>: white, over a darker band.</summary>
+        public void WriteOverBlur(byte* pixels, int stride)
         {
+            if (_coverage is null)
+            {
+                return;
+            }
+
+            DesktopRect rect = Spec.Rect;
+            fixed (byte* coverage = _coverage)
+            {
+                for (int y = 0; y < _bandHeight; y++)
+                {
+                    byte* row = pixels + (rect.Top + _bandTop + y) * stride + rect.Left * 4;
+                    for (int x = 0; x < rect.Width * 4; x++)
+                    {
+                        row[x] = (byte)(row[x] * TextBand >> 8);
+                    }
+
+                    TextOverlay.Blend(coverage + y * rect.Width, row, (nuint)rect.Width, 0xFF);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The text for a box this size: the title is about six letter-heights wide in a bold face.
+        /// A box too small to read it in has no text; one too small for the detail as well has only the title.
+        /// </summary>
+        private static TextLine[] Lines(int width, int height, MaskBox spec)
+        {
+            int letters = Math.Min(Math.Min(height * 2 / (spec.Detail is null ? 5 : 7), width / 6), 96);
+            if (letters < 8)
+            {
+                return [];
+            }
+
+            var title = new TextLine(spec.Title, letters, Bold: true);
+            return spec.Detail is not null && letters / 2 >= 8 ? [title, new TextLine(spec.Detail, letters / 2, Bold: false)] : [title];
+        }
+
+        private static byte[] DrawBlank(int width, int height, MaskBox spec)
+        {
+            (byte fill, byte edgeShade, byte text) = Shades(spec.Look.Color);
             byte[] pixels = new byte[width * height * 4];
             int edge = Math.Clamp(Math.Min(width, height) / 40, 1, 3);
             for (int y = 0; y < height; y++)
             {
                 for (int x = 0; x < width; x++)
                 {
-                    if (x < edge || y < edge || x >= width - edge || y >= height - edge)
-                    {
-                        pixels.AsSpan((y * width + x) * 4, 3).Fill(Edge);
-                    }
+                    bool onEdge = x < edge || y < edge || x >= width - edge || y >= height - edge;
+                    pixels.AsSpan((y * width + x) * 4, 3).Fill(onEdge ? edgeShade : fill);
                 }
             }
 
-            // The title is about six letter-heights wide in a bold face. A box too small to read it
-            // in has no text; one too small for the detail as well has only the title.
-            int letters = Math.Min(Math.Min(height * 2 / (detail is null ? 5 : 7), width / 6), 96);
-            if (letters >= 8)
+            if (Lines(width, height, spec) is { Length: > 0 } lines)
             {
                 fixed (byte* p = pixels)
                 {
-                    var titleLine = new TextLine(title, letters, Bold: true);
-                    if (detail is not null && letters / 2 >= 8)
-                    {
-                        TextOverlay.Write(p, width, height, titleLine, new TextLine(detail, letters / 2, Bold: false));
-                    }
-                    else
-                    {
-                        TextOverlay.Write(p, width, height, titleLine);
-                    }
+                    TextOverlay.Write(p, width, height, text, lines);
                 }
             }
 

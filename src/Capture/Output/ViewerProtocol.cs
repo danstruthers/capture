@@ -219,16 +219,16 @@ internal sealed record CameraEntry(string Id, string Name, bool Selected);
 /// <param name="Camera">Why the camera is paused on its own; null if it is not.</param>
 /// <param name="Microphone">Why the recording devices are paused on their own; null if they are not.</param>
 /// <param name="Speakers">Why the playback devices are paused on their own; null if they are not.</param>
-/// <param name="MutingAudio">Whether a redaction (of kind pci or sensitive) has the sound muted.</param>
+/// <param name="Audio">What the redactions do to the sound now: "none", "mute" or "garble" (muting wins over garbling).</param>
 internal sealed record PrivacyInfo(
     IReadOnlyList<Redaction> Redactions,
     IReadOnlyList<PausedScreen> Screens,
     PauseReason? Camera,
     PauseReason? Microphone,
     PauseReason? Speakers,
-    bool MutingAudio)
+    RedactionAudio Audio)
 {
-    public static PrivacyInfo None { get; } = new([], [], null, null, null, false);
+    public static PrivacyInfo None { get; } = new([], [], null, null, null, RedactionAudio.None);
 }
 
 internal enum AudioDeviceStatus
@@ -469,21 +469,34 @@ internal enum RedactAction
 }
 
 /// <summary>
-/// Blacks out an area of the screens, or stops:
+/// Hides an area of the screens, or stops:
 /// {"type":"redact","action":"add","kind":"pci","left":100,"top":80,"width":400,"height":120}.
 /// The area is in desktop pixels, as the sources' are; with "screen" (a screen's number) it is
 /// relative to that screen's top-left corner, and without left, top, width and height it is that
-/// whole screen. "kind" is what it hides: "pci" or "sensitive" mute the sound while it is there,
-/// "display" does not. "update" moves or resizes one, or changes its kind
+/// whole screen; "screen":"all" is every screen captured. "kind" is what it hides: "pci" or
+/// "sensitive" mute or garble the sound while it is there ("audio": "mute", the default, or
+/// "garble"), "display" leaves it alone. "video" is "blank" (the default, in "color": "black",
+/// "white" or "gray") or "blur". "update" moves or resizes one, or changes any of that
 /// ({"type":"redact","action":"update","redaction":3,"left":...}); "remove" ends one
 /// ({"type":"redact","action":"remove","redaction":3}); "clear" ends them all, but for those set in
 /// the capture client's options. "redaction" is an id from the state's privacy.redactions.
 /// </summary>
 /// <param name="Redaction">The redaction to update or remove.</param>
 /// <param name="Area">The area as given: relative to <paramref name="Screen"/> when there is one. For update, null to leave it where it is (unless a screen is given).</param>
-/// <param name="Screen">The screen the area is on, or (without an area) the screen to cover.</param>
+/// <param name="Screen">The screen the area is on, or (without an area) the screen to cover; <see cref="RedactionPlace.AllScreens"/> for every screen.</param>
 /// <param name="Kind">For add, what it hides (required); for update, null to leave it.</param>
-internal sealed record RedactRequest(RedactAction Action, int? Redaction = null, DesktopRect? Area = null, int? Screen = null, RedactionKind? Kind = null)
+/// <param name="Video">How it hides the area; null for blank (add) or to leave it (update).</param>
+/// <param name="Color">A blank one's colour; null for black (add) or to leave it (update).</param>
+/// <param name="Audio">What it does to the sound (pci and sensitive only); null for mute (add) or to leave it (update).</param>
+internal sealed record RedactRequest(
+    RedactAction Action,
+    int? Redaction = null,
+    DesktopRect? Area = null,
+    int? Screen = null,
+    RedactionKind? Kind = null,
+    RedactionVideo? Video = null,
+    RedactionColor? Color = null,
+    RedactionAudio? Audio = null)
 {
     private static readonly string[] AreaFields = ["left", "top", "width", "height"];
 
@@ -497,13 +510,19 @@ internal sealed record RedactRequest(RedactAction Action, int? Redaction = null,
         }
 
         int? redaction = WholeNumber(message, "redaction", "redact: redaction has to be the id of one of the state's privacy.redactions.");
-        int? screen = WholeNumber(message, "screen", "redact: screen has to be a screen's number, as in the sources' screens.");
-        RedactionKind? kind = null;
-        if (message.TryGetProperty("kind", out JsonElement kindValue) && kindValue.ValueKind != JsonValueKind.Null)
+        int? screen = message.TryGetProperty("screen", out JsonElement all) && all.ValueKind == JsonValueKind.String && all.GetString() == "all"
+            ? RedactionPlace.AllScreens
+            : WholeNumber(message, "screen", "redact: screen has to be a screen's number, as in the sources' screens, or \"all\".");
+        if (screen is <= 0 and not RedactionPlace.AllScreens || (screen == RedactionPlace.AllScreens && all.ValueKind == JsonValueKind.Number))
         {
-            kind = (kindValue.ValueKind == JsonValueKind.String ? ViewerProtocol.ParseName<RedactionKind>(kindValue.GetString()) : null)
-                ?? throw new RefusedException("redact: kind has to be pci, sensitive or display.");
+            throw new RefusedException("redact: screen has to be a screen's number, as in the sources' screens, or \"all\".");
         }
+
+        RedactionKind? kind = Name<RedactionKind>(message, "kind", "redact: kind has to be pci, sensitive or display.");
+        RedactionVideo? video = Name<RedactionVideo>(message, "video", "redact: video has to be blank or blur.");
+        RedactionColor? color = Name<RedactionColor>(message, "color", "redact: color has to be black, white or gray.");
+        RedactionAudio? audio = Name<RedactionAudio>(message, "audio", "redact: audio has to be mute or garble (or none, for a display redaction).");
+        bool styled = video is not null || color is not null || audio is not null;
 
         DesktopRect? area = ParseArea(message);
         bool placed = area is not null || screen is not null;
@@ -511,15 +530,19 @@ internal sealed record RedactRequest(RedactAction Action, int? Redaction = null,
         {
             RedactAction.Add when !placed => throw new RefusedException("redact: add needs the area (left, top, width and height, in desktop pixels), a screen, or both."),
             RedactAction.Add when kind is null => throw new RefusedException("redact: add needs the kind: pci or sensitive (which mute the sound), or display."),
-            RedactAction.Add => new RedactRequest(a, null, area, screen, kind),
+            RedactAction.Add => new RedactRequest(a, null, area, screen, kind, video, color, audio),
             RedactAction.Update when redaction is null => throw new RefusedException("redact: update needs the redaction's id."),
-            RedactAction.Update when !placed && kind is null => throw new RefusedException("redact: update needs a new area, a screen or a kind."),
-            RedactAction.Update => new RedactRequest(a, redaction, area, screen, kind),
+            RedactAction.Update when !placed && kind is null && !styled => throw new RefusedException("redact: update needs a new area, a screen, a kind, a video, a color or an audio."),
+            RedactAction.Update => new RedactRequest(a, redaction, area, screen, kind, video, color, audio),
             RedactAction.Remove when redaction is null => throw new RefusedException("redact: remove needs the redaction's id."),
             RedactAction.Remove => new RedactRequest(a, redaction),
             _ => new RedactRequest(a),
         };
     }
+
+    private static T? Name<T>(JsonElement message, string name, string refusal) where T : struct, Enum =>
+        !message.TryGetProperty(name, out JsonElement value) || value.ValueKind == JsonValueKind.Null ? null
+            : (value.ValueKind == JsonValueKind.String ? ViewerProtocol.ParseName<T>(value.GetString()) : null) ?? throw new RefusedException(refusal);
 
     private static int? WholeNumber(JsonElement message, string name, string refusal) =>
         !message.TryGetProperty(name, out JsonElement value) || value.ValueKind == JsonValueKind.Null ? null
@@ -553,11 +576,13 @@ internal sealed record RedactRequest(RedactAction Action, int? Redaction = null,
         string where = (Area, Screen) switch
         {
             (null, null) => string.Empty,
+            (null, RedactionPlace.AllScreens) => " every screen",
             (null, { } screen) => $" all of screen {screen}",
             ({ } area, null) => $" {area}",
             ({ } area, { } screen) => $" {area} on screen {screen}",
         };
-        string kind = Kind is { } k ? $" ({k.ToString().ToLowerInvariant()})" : string.Empty;
+        string[] how = [.. new object?[] { Kind, Video, Video == RedactionVideo.Blur ? null : Color, Audio }.OfType<object>().Select(part => part.ToString()!.ToLowerInvariant())];
+        string kind = how.Length > 0 ? $" ({string.Join(", ", how)})" : string.Empty;
         return Action switch
         {
             RedactAction.Add => $"redact{where}{kind}",

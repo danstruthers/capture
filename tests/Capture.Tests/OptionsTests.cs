@@ -402,12 +402,12 @@ public sealed class OptionsTests : IDisposable
     public void Areas_to_redact_always_come_from_the_file_or_the_command_line()
     {
         Assert.Equal(
-            [new RedactionPlace(new DesktopRect(0, 1040, 1920, 40), null), new RedactionPlace(null, 2)],
+            [new FixedRedaction(new RedactionPlace(new DesktopRect(0, 1040, 1920, 40), null), default), new FixedRedaction(new RedactionPlace(null, 2), default)],
             Load("--config", Config("""{"redact": ["0,1040,1920,40", "2"]}""")).Redact);
 
         // The command line replaces the file's list.
         Assert.Equal(
-            [new RedactionPlace(new DesktopRect(10, 20, 30, 40), 1)],
+            [new FixedRedaction(new RedactionPlace(new DesktopRect(10, 20, 30, 40), 1), default)],
             Load("--config", Config("""{"redact": ["2"]}"""), "--redact", "1:10,20,30,40").Redact);
 
         ArgumentException wrong = Assert.Throws<ArgumentException>(() => Load("--redact", "10,20,30"));

@@ -26,10 +26,20 @@
         <span id="paused-badge" class="pill" data-state="paused" hidden>Streaming paused</span>
         <span id="privacy-badge" class="pill" data-state="paused" hidden></span>
         <span class="spacer"></span>
-        <select id="redact-kind" aria-label="What the redaction hides" title="PCI and Sensitive also mute the sound while the redaction is there" disabled>
-          <option value="pci">PCI (card details) · mutes sound</option>
-          <option value="sensitive">Sensitive data · mutes sound</option>
-          <option value="display">Display only · sound on</option>
+        <select id="redact-kind" aria-label="What the redaction hides" title="What the redaction hides. PCI and Sensitive also mute or garble the sound while it is there; Display only leaves the sound alone." disabled>
+          <option value="pci">PCI (card details)</option>
+          <option value="sensitive">Sensitive data</option>
+          <option value="display">Display only</option>
+        </select>
+        <select id="redact-look" aria-label="How the redaction looks" title="Blank keeps nothing of what is under it, and is the one for card details. Blur keeps only one rounded colour for each large block." disabled>
+          <option value="black">Black</option>
+          <option value="white">White</option>
+          <option value="gray">Gray</option>
+          <option value="blur">Blur</option>
+        </select>
+        <select id="redact-sound" aria-label="What the redaction does to the sound" title="Mute: silence. Garble: a wah-wah that follows the voice but cannot be understood. (Display only redactions leave the sound alone.)" disabled>
+          <option value="mute">Mute sound</option>
+          <option value="garble">Garble sound</option>
         </select>
         <button id="redact-draw" type="button" aria-pressed="false" title="Drag over a screen to mark an area, then press Redact. Esc stops." disabled>Redact an area</button>
         <button id="unmute" type="button" hidden>Turn sound on</button>
@@ -149,6 +159,7 @@
         <p class="device-group" id="redactions-label">Redactions <span id="redactions-count"></span></p>
         <ul id="redactions-list" class="privacy-list" aria-labelledby="redactions-label"></ul>
         <div class="buttons">
+          <button id="redact-everything" type="button" title="Hide every screen at once, as chosen above the screens: with Blur and Garble sound, a pause that keeps going" disabled>Redact everything</button>
           <button id="redactions-clear" type="button" title="Stop every redaction made from here or by other viewers (not those set in the capture client's options)" disabled>Remove all</button>
         </div>
       </section>

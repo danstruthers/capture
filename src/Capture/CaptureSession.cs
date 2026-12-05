@@ -280,30 +280,31 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     public (string Folder, IReadOnlyList<RecordedFile> Files) GetRecordings() => (_recorder.Folder, _recorder.GetFiles());
 
     /// <summary>
-    /// Blacks out an area of the screens from now on, moves one, changes its kind, or stops. An area
-    /// is cut to the screens being captured. Every screen's stream, recorded or watched, shows the
-    /// redactions from its next picture; while a redaction of a kind that mutes the sound is there,
-    /// the audio is silence (and is still recorded, as silence). Redactions set in the options
+    /// Hides an area of the screens from now on, moves one, changes how it looks or sounds, or
+    /// stops. An area is cut to the screens being captured. Every screen's stream, recorded or
+    /// watched, shows the redactions from its next picture; while a pci or sensitive redaction is there,
+    /// the audio is silence or garbled (and is still recorded). Redactions set in the options
     /// (--redact) cannot be changed or removed.
     /// </summary>
     public void Redact(RedactRequest request)
     {
         RefuseIfShuttingDown();
-        bool wasMuting = _privacy.MutingAudio;
+        RedactionAudio audioBefore = _privacy.Audio;
         try
         {
             switch (request.Action)
             {
                 case RedactAction.Add:
-                    Redaction added = _privacy.Add(Place(new RedactionPlace(request.Area, request.Screen)), request.Kind!.Value);
-                    Log.Info($"Redacting {added.Area} (redaction {added.Id}, {Describe(added.Kind)}).");
+                    var look = new RedactionLook(request.Video ?? RedactionVideo.Blank, request.Color ?? RedactionColor.Black);
+                    Redaction added = _privacy.Add(Place(new RedactionPlace(request.Area, request.Screen)), request.Kind!.Value, look, request.Audio);
+                    Log.Info($"Redacting {added.Area} (redaction {added.Id}: {Describe(added)}).");
                     break;
 
                 case RedactAction.Update:
                     int id = request.Redaction!.Value;
                     DesktopRect? area = request.Area is not null || request.Screen is not null ? Place(new RedactionPlace(request.Area, request.Screen)) : null;
-                    Redaction updated = _privacy.Update(id, area, request.Kind) ?? throw NoSuchRedaction(id);
-                    Log.Info($"Redaction {id} is now {updated.Area} ({Describe(updated.Kind)}).");
+                    Redaction updated = _privacy.Update(id, area, request.Kind, request.Video, request.Color, request.Audio) ?? throw NoSuchRedaction(id);
+                    Log.Info($"Redaction {id} is now {updated.Area} ({Describe(updated)}).");
                     break;
 
                 case RedactAction.Remove:
@@ -321,15 +322,20 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                     break;
             }
         }
-        catch (InvalidOperationException ex)
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
         {
-            throw new RefusedException(ex.Message, ex); // one set in the options
+            throw new RefusedException(ex.Message, ex); // one set in the options, or a sound its kind does not allow
         }
 
-        bool muting = _privacy.MutingAudio;
-        if (muting != wasMuting)
+        RedactionAudio audio = _privacy.Audio;
+        if (audio != audioBefore)
         {
-            Log.Info(muting ? "The sound is muted while card details or other sensitive data are redacted." : "The sound is back: no redaction mutes it now.");
+            Log.Info(audio switch
+            {
+                RedactionAudio.Mute => "The sound is muted while card details or other sensitive data are redacted.",
+                RedactionAudio.Garble => "The sound is garbled while card details or other sensitive data are redacted.",
+                _ => "The sound is back: no redaction mutes or garbles it now.",
+            });
         }
 
         OnStateChanged();
@@ -339,12 +345,24 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
     private static string Count(int count, string what) => count == 1 ? $"1 {what}" : $"{count} {what}s";
 
-    private static string Describe(RedactionKind kind) => kind switch
+    /// <summary>"card details, blurred, the sound garbled".</summary>
+    private static string Describe(Redaction redaction)
     {
-        RedactionKind.Pci => "card details: the sound is muted",
-        RedactionKind.Sensitive => "sensitive data: the sound is muted",
-        _ => "on screen only",
-    };
+        string what = redaction.Kind switch
+        {
+            RedactionKind.Pci => "card details",
+            RedactionKind.Sensitive => "sensitive data",
+            _ => "on screen only",
+        };
+        string look = redaction.Video == RedactionVideo.Blur ? "blurred" : $"blank {redaction.Color.ToString().ToLowerInvariant()}";
+        string sound = redaction.Audio switch
+        {
+            RedactionAudio.Mute => ", the sound muted",
+            RedactionAudio.Garble => ", the sound garbled",
+            _ => string.Empty,
+        };
+        return $"{what}, {look}{sound}";
+    }
 
     private PrivacyInfo DescribePrivacy()
     {
@@ -355,7 +373,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             _privacy.Camera,
             _privacy.Microphone.Current,
             _privacy.Speakers.Current,
-            screens.Redactions.Any(redaction => redaction.MutesAudio));
+            Privacy.AudioOf(screens.Redactions));
     }
 
     /// <summary>
@@ -371,7 +389,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         IReadOnlyList<DisplayInfo> displays = _displays;
         DesktopRect bounds;
         DesktopRect wanted;
-        if (place.Screen is { } number)
+        if (place.Screen is { } number and not RedactionPlace.AllScreens)
         {
             DisplayInfo? display = displays.FirstOrDefault(d => d.Number == number);
             if (display is null)
@@ -386,10 +404,11 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         }
         else
         {
+            // On the desktop, or (with no area) every screen: all of what is captured.
             int left = displays.Min(d => d.Left);
             int top = displays.Min(d => d.Top);
             bounds = new DesktopRect(left, top, displays.Max(d => d.Right) - left, displays.Max(d => d.Bottom) - top);
-            wanted = place.Area!.Value;
+            wanted = place.Area ?? bounds;
         }
 
         area = wanted.Intersect(bounds);
@@ -409,23 +428,23 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// </summary>
     private void PlaceFixedRedactions()
     {
-        var areas = new List<DesktopRect>();
-        foreach (RedactionPlace place in _options.Redact)
+        var areas = new List<(DesktopRect Area, RedactionLook Look)>();
+        foreach (FixedRedaction redaction in _options.Redact)
         {
-            if (TryPlace(place, out DesktopRect area, out string? problem))
+            if (TryPlace(redaction.Place, out DesktopRect area, out string? problem))
             {
-                areas.Add(area);
+                areas.Add((area, redaction.Look));
             }
             else
             {
-                Log.Warn($"--redact {place}: {problem} It is left out until it fits.");
+                Log.Warn($"--redact {redaction}: {problem} It is left out until it fits.");
             }
         }
 
         _privacy.SetFixed(areas);
         if (areas.Count > 0)
         {
-            Log.Info($"Always redacted: {string.Join("; ", areas)}.");
+            Log.Info($"Always redacted: {string.Join("; ", areas.Select(fixedOne => fixedOne.Look == default ? fixedOne.Area.ToString() : $"{fixedOne.Area} ({fixedOne.Look})"))}.");
         }
     }
 
@@ -1092,7 +1111,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         ScreenPrivacy privacy = _privacy.Screens;
         if (privacy.Redactions.Count is > 0 and int redacted)
         {
-            parts.Add($"{redacted} redacted{(_privacy.MutingAudio ? ", sound muted" : string.Empty)}");
+            parts.Add($"{redacted} redacted{_privacy.Audio switch { RedactionAudio.Mute => ", sound muted", RedactionAudio.Garble => ", sound garbled", _ => string.Empty }}");
         }
 
         foreach (PausedScreen paused in privacy.PausedScreens)

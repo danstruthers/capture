@@ -24,19 +24,19 @@ public sealed class PrivacyTests
     {
         var privacy = new Privacy(_clock);
         Redaction display = privacy.Add(new DesktopRect(0, 0, 100, 100), RedactionKind.Display);
-        Assert.False(privacy.MutingAudio);
+        Assert.Equal(RedactionAudio.None, privacy.Audio);
 
         long before = _clock.Now;
         Redaction pci = privacy.Add(new DesktopRect(0, 0, 100, 100), RedactionKind.Pci);
-        Assert.True(privacy.MutingAudio);
+        Assert.Equal(RedactionAudio.Mute, privacy.Audio);
         Thread.Sleep(20);
 
         // Another kind that mutes keeps it muted; once none is left, it is not.
         privacy.Add(new DesktopRect(0, 0, 100, 100), RedactionKind.Sensitive);
         privacy.Remove(pci.Id);
-        Assert.True(privacy.MutingAudio);
+        Assert.Equal(RedactionAudio.Mute, privacy.Audio);
         privacy.Update(3, null, RedactionKind.Display);
-        Assert.False(privacy.MutingAudio);
+        Assert.Equal(RedactionAudio.None, privacy.Audio);
         long after = _clock.Now;
 
         Assert.False(privacy.MutedDuring(before - 1000, before));
@@ -49,7 +49,7 @@ public sealed class PrivacyTests
     public void A_redaction_set_in_the_options_stays_and_cannot_be_changed()
     {
         var privacy = new Privacy(_clock);
-        privacy.SetFixed([new DesktopRect(0, 1040, 1920, 40)]);
+        privacy.SetFixed([(new DesktopRect(0, 1040, 1920, 40), default)]);
         Redaction mine = privacy.Add(new DesktopRect(10, 10, 50, 50), RedactionKind.Pci);
         Redaction always = privacy.Screens.Redactions[0];
 
@@ -63,7 +63,7 @@ public sealed class PrivacyTests
         Assert.False(privacy.Remove(mine.Id));
 
         // When the screens change it moves, and keeps its id.
-        privacy.SetFixed([new DesktopRect(0, 1400, 2560, 40)]);
+        privacy.SetFixed([(new DesktopRect(0, 1400, 2560, 40), default)]);
         Assert.Equal((always.Id, 1400), (privacy.Screens.Redactions[0].Id, privacy.Screens.Redactions[0].Top));
     }
 
@@ -110,5 +110,48 @@ public sealed class PrivacyTests
         Assert.Equal(new RedactionPlace(null, 3), RedactionPlace.Parse("3"));
         string[] wrong = ["", "0", "1,2,3", "1:2:0,0,1,1", "0,0,0,10", "a,b,c,d", "1:", "x:0,0,1,1"];
         Assert.All(wrong, text => Assert.Throws<FormatException>(() => RedactionPlace.Parse(text)));
+    }
+
+    [Fact]
+    public void Only_pci_and_sensitive_redactions_mute_or_garble_the_sound_and_muting_wins()
+    {
+        var privacy = new Privacy(_clock);
+        var area = new DesktopRect(0, 0, 100, 100);
+        Assert.Throws<ArgumentException>(() => privacy.Add(area, RedactionKind.Display, audio: RedactionAudio.Garble));
+        Assert.Throws<ArgumentException>(() => privacy.Add(area, RedactionKind.Pci, audio: RedactionAudio.None));
+
+        long before = _clock.Now;
+        Redaction garbled = privacy.Add(area, RedactionKind.Sensitive, new RedactionLook(RedactionVideo.Blur), RedactionAudio.Garble);
+        Assert.Equal(RedactionAudio.Garble, privacy.Audio);
+        Thread.Sleep(20);
+
+        // A muting one wins over it while it is there.
+        Redaction muted = privacy.Add(area, RedactionKind.Pci);
+        Assert.Equal((RedactionAudio.Mute, RedactionAudio.Mute), (muted.Audio, privacy.Audio));
+        long mutedAt = _clock.Now;
+        Thread.Sleep(20);
+        privacy.Remove(muted.Id);
+        Assert.Equal(RedactionAudio.Garble, privacy.Audio);
+        long unmutedAt = _clock.Now;
+
+        Assert.True(privacy.GarbledDuring(before, mutedAt - 1));
+        Assert.True(privacy.MutedDuring(mutedAt - 1, unmutedAt));
+        Assert.False(privacy.MutedDuring(before - 1000, before));
+
+        // Made display only, it leaves the sound alone; made pci again, it mutes by default.
+        Assert.Equal(RedactionAudio.None, privacy.Update(garbled.Id, null, RedactionKind.Display)!.Audio);
+        Assert.Equal(RedactionAudio.None, privacy.Audio);
+        Assert.Equal(RedactionAudio.Mute, privacy.Update(garbled.Id, null, RedactionKind.Pci)!.Audio);
+        Assert.Equal(RedactionAudio.Garble, privacy.Update(garbled.Id, null, audio: RedactionAudio.Garble)!.Audio);
+        Assert.Equal((RedactionVideo.Blank, RedactionColor.White), (privacy.Update(garbled.Id, null, video: RedactionVideo.Blank, color: RedactionColor.White)!.Look.Video, privacy.Screens.Redactions.Single().Color));
+    }
+
+    [Fact]
+    public void A_redaction_in_the_options_can_say_how_it_looks()
+    {
+        Assert.Equal(new FixedRedaction(new RedactionPlace(new DesktopRect(0, 1040, 1920, 40), 1), new RedactionLook(RedactionVideo.Blank, RedactionColor.Gray)), FixedRedaction.Parse("1:0,1040,1920,40/gray"));
+        Assert.Equal(new FixedRedaction(new RedactionPlace(null, RedactionPlace.AllScreens), new RedactionLook(RedactionVideo.Blur)), FixedRedaction.Parse("all/blur"));
+        Assert.Equal(new FixedRedaction(new RedactionPlace(null, 2), default), FixedRedaction.Parse("2"));
+        Assert.Throws<FormatException>(() => FixedRedaction.Parse("2/pink"));
     }
 }

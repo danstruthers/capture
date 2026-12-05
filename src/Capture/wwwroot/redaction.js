@@ -84,7 +84,7 @@ export class RedactionLayer {
 
   /**
    * Draws the boxes.
-   * @param {{key: string, rect: object, kind: string, label: string, fixed: boolean, selected: boolean, draft: boolean}[]} boxes
+   * @param {{key: string, rect: object, kind: string, look: string, label: string, fixed: boolean, selected: boolean, draft: boolean}[]} boxes
    * @param {boolean} editable whether this window may change redactions
    * @param {boolean} drawing whether dragging over the picture draws a new box
    */
@@ -113,6 +113,7 @@ export class RedactionLayer {
         this.picture.append(element);
       }
       element.dataset.kind = box.kind;
+      element.dataset.look = box.look;
       element.dataset.fixed = box.fixed;
       element.dataset.selected = box.selected;
       element.querySelector('.redaction-label').textContent = box.label;

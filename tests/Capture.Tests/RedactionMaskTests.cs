@@ -62,7 +62,7 @@ public sealed unsafe class RedactionMaskTests
         privacy.PauseScreen(1, PauseReason.Pci);
         Assert.True(desktop.Update(privacy.Screens));
         Assert.Null(desktop.PausedFor(privacy.Screens)); // screen 2 is still shown
-        Assert.Equal((new DesktopRect(640, 0, 640, 360), "PAUSED", "PCI"), desktop.Boxes.Single());
+        Assert.Equal(new MaskBox(new DesktopRect(640, 0, 640, 360), "PAUSED", "PCI", default), desktop.Boxes.Single());
 
         // Screen 1's own stream shows the PAUSED card instead, so it paints no box.
         right.Update(privacy.Screens);
