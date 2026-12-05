@@ -50,12 +50,14 @@ internal readonly record struct VideoStats(
 /// One thread captures at the frame rate and hands each frame to whichever encoders are wanted at
 /// that moment; each encoder has its own thread, so a slow encode never delays the next screen
 /// grab. An encoder that cannot keep up drops frames rather than queueing them, which keeps the
-/// output live. When neither encoder is wanted nothing is captured at all, and a camera is closed.
+/// output live. When neither encoder is wanted, or the stream is paused, nothing is captured at
+/// all, and a camera is closed (its light goes off).
 /// </para>
 /// <para>
 /// Threads and what they own:
 /// <list type="bullet">
-/// <item>The capture thread reads the frame source and queues frames.</item>
+/// <item>The capture thread reads the frame source and queues frames. It alone opens and closes
+/// the source (<see cref="IFrameSource.SetActive"/>), from the demand and whether it is paused.</item>
 /// <item>The H.264 thread converts and encodes. It alone replaces the encoder (on a frame rate
 /// change or a hardware failure), so it alone writes <c>_encoder</c>, <c>_config</c> and
 /// <c>_encoderPreference</c>; other threads only read the current values.</item>
@@ -123,6 +125,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private const int AutomaticBitrate = -1;
     private volatile bool _wantH264;
     private volatile bool _wantJpeg;
+    private bool _sourceActive; // the capture thread's: what the source was last told by SetActive
     private volatile bool _stopping;
     private volatile bool _disposed;
     private bool _started;
@@ -288,7 +291,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
         try
         {
-            _capturer.SetActive(h264 || jpeg);
+            // The capture thread opens or closes the source: only it knows whether the stream is paused.
             if (h264 || jpeg)
             {
                 _demand.Set();
@@ -438,6 +441,16 @@ internal sealed unsafe class VideoPipeline : IDisposable
         return new H264EncoderConfig(_width, _height, fps, bitrate, gopFrames, _settings.Profile);
     }
 
+    /// <summary>Opens or closes the source (a camera's light goes on or off), when that changes. The capture thread only.</summary>
+    private void SetSourceActive(bool active)
+    {
+        if (active != _sourceActive)
+        {
+            _sourceActive = active;
+            _capturer.SetActive(active);
+        }
+    }
+
     private void CaptureLoop()
     {
         TerraFX.Interop.Windows.Windows.timeBeginPeriod(1);
@@ -461,6 +474,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 {
                     // Nobody is recording or watching: leave the source alone until someone is. The
                     // wait is bounded because SetDemand can reset the event just after Dispose set it.
+                    SetSourceActive(false);
                     _demand.Wait(IdleCheckInterval);
                     _captureProblem = null; // nothing is known about pictures nobody takes
                     next = _clock.Now;
@@ -507,12 +521,14 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 if (paused is { } reason)
                 {
                     // Paused (the recording, or this stream on its own): the card, never the picture. The
-                    // source is not even asked for one.
+                    // source is not even asked for one, and is closed once the card has its last picture.
                     changed = _card.Show(reason, _capturer, _mask);
+                    SetSourceActive(false);
                     hasPicture = true;
                 }
                 else
                 {
+                    SetSourceActive(true);
                     bool captured = _capturer.Capture(out string? problem);
                     hasPicture = _capturer.HasPicture;
                     changed = _card.Hide() | _capturer.Changed | redactionsChanged; // after the card, the picture has to be sent again

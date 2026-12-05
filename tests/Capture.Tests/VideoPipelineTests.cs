@@ -215,6 +215,7 @@ public sealed unsafe class VideoPipelineTests
         Assert.Equal([true], source.ActiveChanges);
 
         pipeline.SetDemand(h264: false, jpeg: false);
+        Assert.True(SpinWait.SpinUntil(() => source.ActiveChanges.Count == 2, Patience), "the source was not closed");
         Assert.Equal([true, false], source.ActiveChanges);
 
         // The capture thread may finish the frame it was taking; after that it waits.
@@ -426,9 +427,39 @@ public sealed unsafe class VideoPipelineTests
         Assert.True(frames.TryTake(out _, Patience), "the H.264 stream stopped");
         Thread.Sleep(300);
         Assert.Equal(reads, source.Captures);
+        Assert.Equal([true, false], source.ActiveChanges); // and it is closed: a camera's light goes off
 
         pauses.End();
         Assert.True(SpinWait.SpinUntil(() => source.Captures > reads, Patience), "the source was not read again after the pause");
+        Assert.Equal([true, false, true], source.ActiveChanges);
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void A_camera_paused_on_its_own_is_closed_and_a_viewer_arriving_meanwhile_does_not_open_it()
+    {
+        var source = new FakeFrameSource("camera", kind: SourceKind.Camera);
+        var clock = new MediaClock();
+        var privacy = new Privacy(clock);
+        using var pictures = new BlockingCollection<JpegFrame>();
+        using var pipeline = new VideoPipeline(source, TestFrames.Fps, Settings(EncoderPreference.Software), clock, privacy: privacy);
+        pipeline.JpegEncoded += pictures.Add;
+        pipeline.Start();
+
+        // Paused before anyone watches: a viewer arriving gets the card, and the camera stays shut.
+        privacy.PauseCamera(PauseReason.Privacy);
+        pipeline.SetDemand(h264: false, jpeg: true);
+        Assert.True(pictures.TryTake(out _, Patience), "no PAUSED card");
+        Thread.Sleep(200);
+        Assert.Empty(source.ActiveChanges);
+        Assert.Equal(0, source.Captures);
+
+        privacy.PauseCamera(null);
+        Assert.True(SpinWait.SpinUntil(() => source.Captures > 0, Patience), "the camera was not read after its pause");
+        Assert.Equal([true], source.ActiveChanges);
+
+        privacy.PauseCamera(PauseReason.Break);
+        Assert.True(SpinWait.SpinUntil(() => source.ActiveChanges.Count == 2, Patience), "the camera was not closed for its pause");
+        Assert.Equal([true, false], source.ActiveChanges);
     }
 
     private static VideoPipeline StartPipeline(

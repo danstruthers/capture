@@ -429,7 +429,8 @@ what was captured before it is not changed.
 - **A screen paused on its own** shows the PAUSED card, with the reason, and is not read at all,
   while the others go on. In the whole-desktop layout, its part of the desktop is covered with a
   PAUSED box instead (and if every screen in it is paused, the stream shows the card).
-- **The camera paused on its own** shows the PAUSED card, and is not read.
+- **The camera paused on its own** shows the PAUSED card, and is closed: it is not read, and its
+  light goes off until it is resumed. (So does a camera while the recording is paused.)
 - **The microphones or the speakers paused on their own**: what the recording devices (or the
   playback devices, recorded as what they play) pick up is left out of the mix; the rest of the
   sound goes on.

@@ -203,6 +203,13 @@ internal sealed unsafe class CameraCapturer : ICameraSource
         }
 
         _active = active;
+        if (!active)
+        {
+            // From now on nothing read is used, not even a picture the reader thread is taking as
+            // this is called: a stream paused now must never show what the camera sees after it.
+            Forget();
+        }
+
         try
         {
             _wake.Set();
@@ -364,12 +371,18 @@ internal sealed unsafe class CameraCapturer : ICameraSource
     }
 
     /// <summary>
-    /// Copies a picture the source reader delivered into the latest picture.
+    /// Copies a picture the source reader delivered into the latest picture; drops it if the
+    /// camera is no longer wanted (<see cref="SetActive"/> forgets under the same lock).
     /// </summary>
     private void Store(IMFMediaBuffer* buffer, int defaultStride)
     {
         lock (_frameLock)
         {
+            if (!_active)
+            {
+                return;
+            }
+
             CopyRows(buffer, defaultStride, Width, Height, (byte*)_latest);
             _fresh = true;
         }
