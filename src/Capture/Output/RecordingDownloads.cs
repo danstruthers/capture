@@ -9,9 +9,7 @@ namespace Capture.Output;
 /// The recordings, over HTTP on the viewer's port: GET /recordings lists the files this run of the
 /// capture client has recorded (<see cref="RecordingsList"/>, as JSON), and GET /recordings/{id}
 /// downloads a finished one. Only those files, never anything else in the folder, and only to a
-/// client that could control the capture: it has the token, remote control is on, and it reached
-/// this server by an IP address, localhost or this PC's name (or is a page from an origin given
-/// with --allow-origin), as for the WebSocket.
+/// client that could control the capture (<see cref="ViewerAccess"/>).
 /// </summary>
 internal static class RecordingDownloads
 {
@@ -31,22 +29,9 @@ internal static class RecordingDownloads
     /// <param name="thisPc">This PC's names; <see cref="StreamServer.ThisPcNames"/> unless a test says otherwise.</param>
     internal static Answer Decide(string path, string? token, string? origin, string? host, StreamSettings settings, IRemoteControl control, IReadOnlySet<string>? thisPc = null)
     {
-        bool reachable = origin is { Length: > 0 }
-            ? StreamServer.IsOriginAllowed(origin, host, settings.AllowedOrigins, thisPc)
-            : StreamServer.IsTrustedHost(host, thisPc);
-        if (!reachable)
+        if (ViewerAccess.Refusal("the recordings", token, origin, host, settings, thisPc) is { } refused)
         {
-            return new Refusal(403, "The recordings are served only to this capture client's own page, opened by an IP address, localhost or this PC's name, or to a page from an origin given with --allow-origin.");
-        }
-
-        if (settings.Token is { } expected && !StreamServer.TokenMatches(token, expected))
-        {
-            return new Refusal(403, "The recordings need this capture client's token: add ?token=... as in the address it shows at startup.");
-        }
-
-        if (!settings.RemoteControl)
-        {
-            return new Refusal(403, "Viewers may only watch this capture client (--no-remote-control), not download its recordings.");
+            return new Refusal(403, refused);
         }
 
         (string folder, IReadOnlyList<RecordedFile> files) = control.GetRecordings();
@@ -80,7 +65,7 @@ internal static class RecordingDownloads
         response.Headers["X-Content-Type-Options"] = "nosniff";
 
         // A page from an origin given with --allow-origin may read the answer.
-        if (origin is { Length: > 0 } && StreamServer.IsOriginAllowed(origin, host, server.Settings.AllowedOrigins))
+        if (ViewerAccess.MayRead(origin, host, server.Settings))
         {
             response.Headers["Access-Control-Allow-Origin"] = origin;
             response.Headers["Vary"] = "Origin";

@@ -184,6 +184,19 @@ public sealed class OptionsTests : IDisposable
     }
 
     [Fact]
+    public void The_recording_can_be_paused_and_resumed_from_the_command_line_or_a_key()
+    {
+        Assert.Equal(PauseReason.Pci, Load("--pause", "pci").PauseRequest);
+        Assert.True(Load("--resume").ResumeRequest);
+        Assert.Throws<ArgumentException>(() => Load("--pause", "lunch"));
+
+        Assert.Equal(PauseKey.Parse("Ctrl+Alt+P/pci"), Load("--pause-key", "Ctrl+Alt+P/pci").PauseKey);
+        Assert.Equal("Ctrl+Alt+P", Options.Load(["--config", Config("""{ "pauseKey": "Ctrl+Alt+P" }""")]).PauseKey?.Text);
+        Assert.Contains("Ctrl+Alt+P", Assert.Throws<ArgumentException>(() => Load("--pause-key", "P")).Message);
+        Assert.Null(Load().PauseKey);
+    }
+
+    [Fact]
     public void A_recording_name_always_ends_in_mp4()
     {
         Assert.Equal("take.mp4", Load("-o", "take").Output);

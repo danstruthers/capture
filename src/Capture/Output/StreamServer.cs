@@ -162,6 +162,10 @@ internal sealed class StreamServer : IDisposable
             }
         };
 
+        // Control requests from programs (ControlEndpoint), and a browser's preflight before one.
+        _server.OnPost += (_, request) => Answer(request, ControlEndpoint.Serve);
+        _server.OnOptions += (_, request) => Answer(request, ControlEndpoint.Preflight);
+
         _server.AddWebSocketService<ViewerSocket>("/", socket =>
         {
             socket.Server = this;
@@ -485,6 +489,27 @@ internal sealed class StreamServer : IDisposable
 
         Changed?.Invoke();
         return connection;
+    }
+
+    /// <summary>Answers a POST or OPTIONS request: for <see cref="ControlEndpoint.Path"/>, with <paramref name="serve"/>; anything else is not found.</summary>
+    private void Answer(HttpRequestEventArgs request, Action<HttpRequestEventArgs, StreamServer> serve)
+    {
+        try
+        {
+            if (ControlEndpoint.Handles(request.Request.Url.AbsolutePath))
+            {
+                serve(request, this);
+            }
+            else
+            {
+                request.Response.StatusCode = 404;
+                request.Response.Close();
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug($"Serving {request.Request.HttpMethod} {request.Request.Url} failed: {ex.Message}");
+        }
     }
 
     internal void Remove(ViewerConnection connection)

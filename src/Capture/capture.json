@@ -47,6 +47,10 @@
   // "record": true,
   // "stream": true,
 
+  // A key that pauses and resumes the recording from any program, and the reason a pause gives
+  // (manual, pci, privacy or break). None unless set.
+  // "pauseKey": "Ctrl+Alt+P/pci",
+
   // Also write the log to this file (added to its end, with dates and full error details).
   // "logFile": "%LOCALAPPDATA%\\capture\\capture.log",
 

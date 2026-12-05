@@ -122,6 +122,7 @@ For a recording that runs on its own (a scheduled task, a long session nobody wa
 ```powershell
 capture --no-server --segment 600 --output-dir D:\Recordings --log-file D:\Recordings\capture.log
 capture --stop                            # from another console or a script: stop it cleanly
+capture --pause pci                       # pause the recording, for a reason; capture --resume goes on
 ```
 
 - `--segment 600` starts a new file every 10 minutes, which keeps files a manageable size. Every
@@ -131,6 +132,15 @@ capture --stop                            # from another console or a script: st
   `--container mp4` (see [Recording](#recording)).
 - `capture --stop` (with the same `--port`, 8081 unless set) asks the capture client to stop as
   Ctrl+C would, and returns once its recordings are saved.
+- `capture --pause <reason>` (`manual`, `pci`, `privacy` or `break`) and `capture --resume`
+  pause and resume the recording of the capture client on the same `--port`, from another console,
+  a script or another program, such as a payment page's helper that pauses while card details are
+  taken. They work without the server, and only for the same Windows user. Programs can also
+  `POST /control` (see the WebSocket protocol).
+- `--pause-key Ctrl+Alt+P` (`"pauseKey"` in `capture.json`) pauses and resumes the recording from
+  any program with that key: Ctrl, Alt, Shift or Win with a letter, digit, F1-F24, Pause or
+  ScrollLock, then optionally the reason, `Ctrl+Alt+P/pci` (otherwise `manual`). A key another
+  program already has is refused, with a warning.
 - `--log-file` adds the log to the end of a file, each line with its date, and errors with their
   full details. Output redirected to a file also gets dated lines.
 - In the capture client's console window, **R** starts or stops recording, **P** pauses or
@@ -548,6 +558,14 @@ The stream number is a handle: look it up in the state's `sources[].number` rath
 meaning into it. A client ignores binary messages of a type it does not know, as it ignores
 unknown fields and message types in JSON.
 
+A program that would rather not hold a WebSocket open can send one `command`, `configure` or
+`redact` request as an HTTP `POST /control?token=...`, with the request (the same JSON) as the
+body: `{"type":"command","target":"recording","action":"pause","reason":"pci"}`. The
+answer is `204` when it was done; otherwise the `error` message above, as JSON, with `400` for a
+request that could not be understood, `409` for one that was refused, `500` for one that failed
+and `403` for a client that may not ask. Who may ask is as for the recordings (see Security). On
+the PC itself, `capture --pause` and `capture --resume` do the same without the server.
+
 ## Security
 
 - The server listens on `127.0.0.1` unless `--bind` says otherwise. The WebRTC media sockets
@@ -563,10 +581,13 @@ unknown fields and message types in JSON.
   is served but the page's own files and the recordings.
 - The recordings (`GET /recordings`, the list as JSON, and `GET /recordings/{id}`, a finished
   file) are only the files this run of the capture client has recorded, never anything else in
-  the folder. They are served only with the token, only when viewers may control the capture
+  the folder. They, and control requests over HTTP (`POST /control`), are served only with the token, only when viewers may control the capture
   (not with `--no-remote-control`), and only to a client that reached the capture client by an IP
   address, `localhost` or this PC's name, or to a page from an origin given with `--allow-origin`,
-  as for the WebSocket.
+  as for the WebSocket. A page from another site cannot post control requests: its `Origin` is not
+  allowed.
+- `capture --pause` and `--resume` reach the capture client through a named pipe that only the
+  same Windows user, in the same Windows session, can open.
 - With a token (`--token`, or `"token"` in `capture.json`), a client has to give it in the
   address it connects to (`?token=…`); one without it, or with the wrong one, is told why and
   disconnected. Listening beyond this PC (a `--bind` other than localhost) always takes a token:

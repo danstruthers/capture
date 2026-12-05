@@ -107,12 +107,14 @@ internal sealed class Options
                 (o, name, value) => o.OutputDirectory = ParseFolder(name, value)),
             Value("-o|--output", "<file>", "File name (default: capture-<date>-<time>.mp4), in the output folder unless it is a full path. With several streams, one file each: name-screen1.mp4, ...",
                 (o, name, value) => o.Output = ParseOutputName(name, value)),
-            Value("--container", "<type>", "fmp4 or mp4 (default: fmp4). Fragmented MP4 (fmp4) still plays up to its last second if the program is killed or crashes before finishing the file; the usual layout (mp4) then does not play at all, but suits programs that cannot read fmp4.",
+            Value("--container", "<type>", "fmp4 or mp4 (default: fmp4). Fragmented MP4 (fmp4) still plays up to its last fragment, a third of a second or so before the end, if the program is killed or crashes before finishing the file; the usual layout (mp4) then does not play at all, but suits programs that cannot read fmp4.",
                 (o, name, value) => o.Container = ParseEnum<ContainerFormat>(name, value)),
             Value("--segment", "<seconds>", "Start a new file every N seconds (name-001.mp4, ...)",
                 (o, name, value) => o.SegmentSeconds = ParseDouble(name, value, 1, 86_400)),
             Switch("--overwrite", "Replace the output file if it exists", (o, on) => o.Overwrite = on),
             Switch("--record", "Do not start recording at launch (a viewer can start it)", (o, on) => o.Record = on, shownOff: true),
+            Value("--pause-key", "<keys>", $"A key that pauses and resumes the recording from any program, e.g. Ctrl+Alt+P: Ctrl, Alt, Shift or Win with a letter, digit, F1-F24, Pause or ScrollLock; then optionally /reason ({EnumNames.List<PauseReason>()}; default manual), e.g. Ctrl+Alt+P/pci",
+                (o, name, value) => o.PauseKey = ParsePauseKey(name, value)),
         ]),
         ("Streaming and remote control",
         [
@@ -142,6 +144,9 @@ internal sealed class Options
                 (o, name, value) => o.LogFile = ParseFile(name, value)),
             Switch("--stop", $"Stop the capture client that listens on --port (default {DefaultPort}) as Ctrl+C would, and wait until its recordings are saved",
                 (o, on) => o.Stop = on, commandLineOnly: true),
+            Value("--pause", "<reason>", $"Pause the recording of the capture client that listens on --port, for a reason: {EnumNames.List<PauseReason>()}",
+                (o, name, value) => o.PauseRequest = ParseEnum<PauseReason>(name, value), commandLineOnly: true),
+            Switch("--resume", "Resume the recording of the capture client that listens on --port", (o, on) => o.ResumeRequest = on, commandLineOnly: true),
             Switch("--list-devices", "List screens, cameras, audio devices and H.264 encoders", (o, on) => o.ListDevices = on, commandLineOnly: true),
             Switch("-v|--verbose", "Detailed logging", (o, on) => o.Verbose = on),
             Switch("-h|--help|-?|/?", "Show this help", (o, on) => o.Help = on, commandLineOnly: true),
@@ -252,6 +257,15 @@ internal sealed class Options
 
     /// <summary>--stop: stop the capture client running on <see cref="Port"/> instead of starting one.</summary>
     public bool Stop { get; private set; }
+
+    /// <summary>--pause: pause the recording of the capture client running on <see cref="Port"/>, for this reason, instead of starting one.</summary>
+    public PauseReason? PauseRequest { get; private set; }
+
+    /// <summary>--resume: resume the recording of the capture client running on <see cref="Port"/> instead of starting one.</summary>
+    public bool ResumeRequest { get; private set; }
+
+    /// <summary>--pause-key: the key that pauses and resumes the recording from any program; null for none.</summary>
+    public PauseKey? PauseKey { get; private set; }
 
     public bool Verbose { get; private set; }
 
@@ -517,6 +531,18 @@ internal sealed class Options
         }
 
         return value;
+    }
+
+    private static PauseKey ParsePauseKey(string name, string text)
+    {
+        try
+        {
+            return global::Capture.PauseKey.Parse(text);
+        }
+        catch (FormatException ex)
+        {
+            throw new ArgumentException($"{name} must be keys such as Ctrl+Alt+P, then optionally /reason ({ex.Message}; got '{text}').", ex);
+        }
     }
 
     private static FixedRedaction ParseRedaction(string name, string text)

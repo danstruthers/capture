@@ -32,9 +32,6 @@ internal sealed class ViewerConnection
     /// </summary>
     internal const int MaxQueuedTextMessages = 256;
 
-    /// <summary>How much of a viewer's request goes into the log.</summary>
-    private const int MaxLoggedRequestLength = 200;
-
     private readonly StreamServer _server;
     private readonly IViewerSocket _socket;
     private readonly object _peerLock = new();
@@ -263,7 +260,7 @@ internal sealed class ViewerConnection
             {
                 HandleSelect(SelectRequest.Parse(root));
             }
-            else if (type is "command" or "configure" or "redact")
+            else if (ControlRequests.IsControl(type))
             {
                 HandleControl(type, root);
             }
@@ -521,56 +518,9 @@ internal sealed class ViewerConnection
             return;
         }
 
-        // Read first: a request that cannot be is not understood ("invalid"), which is not the same
-        // as one that is understood and refused.
-        object parsed;
-        try
+        if (ControlRequests.Handle(type, root, _server.Control, Name) is { } error)
         {
-            parsed = type switch
-            {
-                "command" => CommandRequest.Parse(root),
-                "redact" => RedactRequest.Parse(root),
-                _ => ConfigureRequest.Parse(root),
-            };
-        }
-        catch (Exception ex)
-        {
-            string message = ex is RefusedException ? ex.Message : $"The message could not be read: {ex.Message}";
-            Log.Warn($"Ignored a message from {Name}: {message}");
-            SendText(ViewerProtocol.Error(message, request, ErrorCodes.Invalid));
-            return;
-        }
-
-        try
-        {
-            switch (parsed)
-            {
-                case CommandRequest command:
-                    Log.Info($"Remote control from {Name}: {command}");
-                    _server.Control.Execute(command);
-                    break;
-
-                case RedactRequest redact:
-                    Log.Info($"Remote control from {Name}: {redact}");
-                    _server.Control.Redact(redact);
-                    break;
-
-                default:
-                    string text = root.GetRawText();
-                    Log.Info($"Remote control from {Name}: {(text.Length > MaxLoggedRequestLength ? $"{text[..MaxLoggedRequestLength]}..." : text)}");
-                    _server.Control.Configure((ConfigureRequest)parsed);
-                    break;
-            }
-        }
-        catch (RefusedException ex)
-        {
-            Log.Warn($"Remote control request refused: {ex.Message}");
-            SendText(ViewerProtocol.Error(ex.Message, request));
-        }
-        catch (Exception ex)
-        {
-            Log.Error($"Remote control request failed: {ex.Message}", ex);
-            SendText(ViewerProtocol.Error($"The capture client could not do that: {ex.Message}", request));
+            SendText(ViewerProtocol.Error(error.Message, request, error.Code));
         }
     }
 

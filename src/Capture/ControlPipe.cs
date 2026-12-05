@@ -1,0 +1,134 @@
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+using Capture.Output;
+
+namespace Capture;
+
+/// <summary>
+/// Control requests from this PC's command line: <c>capture --pause pci</c> and
+/// <c>capture --resume</c> reach the capture client on the same port, in the same Windows session,
+/// through a named pipe that only the same Windows user can open. A request is one line of the
+/// same JSON as over the WebSocket (<see cref="ControlRequests"/>); the answer is one line,
+/// <see cref="Done"/> or the error message. It works without the server (--no-server), and with
+/// --no-remote-control too, which is about viewers: whoever can use the pipe could end the process.
+/// </summary>
+internal static class ControlPipe
+{
+    /// <summary>The answer to a request that was carried out.</summary>
+    public const string Done = "ok";
+
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(5);
+
+    /// <summary>The pipe's name: one per Windows session and port, like the console a capture runs in.</summary>
+    public static string NameFor(int port) => $"capture-control-{Process.GetCurrentProcess().SessionId}-{port}";
+
+    /// <summary>Carries out the requests sent to this port's pipe, on a thread of its own, until disposed.</summary>
+    public static IDisposable Listen(int port, IRemoteControl control)
+    {
+        var stop = new CancellationTokenSource();
+        Task loop = Task.Run(() => ServeAsync(NameFor(port), control, stop.Token));
+        return new Listening(stop, loop);
+    }
+
+    /// <summary>
+    /// Sends one request to the capture client on this port and prints its answer. Returns the exit
+    /// code: 0 when it was done, 1 when it was refused or no capture client is listening.
+    /// </summary>
+    public static int Send(int port, string request)
+    {
+        using var pipe = new NamedPipeClientStream(".", NameFor(port), PipeDirection.InOut, PipeOptions.CurrentUserOnly);
+        try
+        {
+            pipe.Connect(Patience);
+        }
+        catch (TimeoutException)
+        {
+            Console.Error.WriteLine($"capture: no capture client is running on port {port} in this Windows session.");
+            return 1;
+        }
+
+        using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+        using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
+        writer.WriteLine(request);
+        string answer = reader.ReadLine() ?? "The capture client closed the connection without answering.";
+        if (answer == Done)
+        {
+            Console.WriteLine("Done.");
+            return 0;
+        }
+
+        Console.Error.WriteLine($"capture: {answer}");
+        return 1;
+    }
+
+    /// <summary>A command to the recording, as the pipe takes it: <c>{"type":"command","target":"recording","action":"pause","reason":"pci"}</c>.</summary>
+    public static string RecordingCommand(CommandAction action, PauseReason? reason = null) =>
+        JsonSerializer.Serialize(new { type = "command", target = "recording", action = Name(action), reason = reason is { } r ? Name(r) : null });
+
+    /// <summary>The answer to one line: <see cref="Done"/>, or why not.</summary>
+    internal static string Answer(string? line, IRemoteControl control)
+    {
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(line ?? string.Empty);
+            JsonElement request = document.RootElement;
+            string? type = request.ValueKind == JsonValueKind.Object ? ViewerProtocol.TypeOf(request) : null;
+            if (!ControlRequests.IsControl(type))
+            {
+                return "That is not a command, configure or redact request.";
+            }
+
+            return ControlRequests.Handle(type, request, control, "this PC's command line") is { } error ? error.Message : Done;
+        }
+        catch (JsonException ex)
+        {
+            return $"The request could not be read: {ex.Message}";
+        }
+    }
+
+    private static string Name<T>(T value)
+        where T : struct, Enum => value.ToString().ToLowerInvariant();
+
+    private static async Task ServeAsync(string name, IRemoteControl control, CancellationToken stop)
+    {
+        while (!stop.IsCancellationRequested)
+        {
+            try
+            {
+                await using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                await pipe.WaitForConnectionAsync(stop);
+
+                // A client that connects and says nothing is let go, so that the next one gets its turn.
+                using var patience = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                patience.CancelAfter(Patience);
+                using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
+                await using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true);
+                string? line = await reader.ReadLineAsync(patience.Token);
+                await writer.WriteLineAsync(Answer(line, control).ReplaceLineEndings(" "));
+                await writer.FlushAsync(patience.Token);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                // Another capture client on this port has the pipe (with --no-server two can run), or a client went away mid-request.
+                Log.Debug($"The control pipe {name}: {ex.Message}");
+                await Task.Delay(TimeSpan.FromSeconds(1), stop).ContinueWith(_ => { }, TaskScheduler.Default);
+            }
+        }
+    }
+
+    private sealed class Listening(CancellationTokenSource stop, Task loop) : IDisposable
+    {
+        public void Dispose()
+        {
+            stop.Cancel();
+            loop.Wait(TimeSpan.FromSeconds(2));
+            stop.Dispose();
+        }
+    }
+}

@@ -59,6 +59,17 @@ internal static class Program
             return StopSignal.Send(options.Port, TimeSpan.FromSeconds(60));
         }
 
+        // capture --pause <reason> and --resume: asks the capture client on this port, and ends.
+        if (options.PauseRequest is { } reason)
+        {
+            return ControlPipe.Send(options.Port, ControlPipe.RecordingCommand(CommandAction.Pause, reason));
+        }
+
+        if (options.ResumeRequest)
+        {
+            return ControlPipe.Send(options.Port, ControlPipe.RecordingCommand(CommandAction.Resume));
+        }
+
         Log.Verbose = options.Verbose;
         if (options.LogFile is { } logFile && !options.ListDevices)
         {
@@ -189,6 +200,10 @@ internal static class Program
             using var session = new CaptureSession(options, screens, audioSelection, camera);
             session.Faulted += _ => stopRequested.Set();
             session.Start();
+
+            // capture --pause and --resume from another console or a script, and --pause-key from any program.
+            using IDisposable controlPipe = ControlPipe.Listen(options.Port, session);
+            using PauseHotkey? pauseKey = options.PauseKey is { } key ? PauseHotkey.Start(key, session) : null;
 
             string keys = ConsoleKeys.Start(session, stopRequested.Set) ? $" Keys: {ConsoleKeys.Help}." : string.Empty;
             Log.Info(options.DurationSeconds is { } duration
