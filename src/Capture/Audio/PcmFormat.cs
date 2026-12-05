@@ -2,18 +2,19 @@ namespace Capture.Audio;
 
 /// <summary>
 /// The audio format the capture works in: 16-bit linear PCM, 48 kHz, mono. Each device is
-/// converted to it, the mix is made in it, and the recordings have it, as AAC. Viewers get it cut
-/// down to <see cref="StreamFormat"/>.
+/// converted to it, the mix is made in it, and the recordings have it, as AAC: in one channel, or
+/// in two side by side when they are split (<see cref="AudioChannels.Split"/>). Viewers get the mix
+/// cut down to <see cref="StreamFormat"/>.
 /// </summary>
 internal static class PcmFormat
 {
     /// <summary>Samples a second.</summary>
     public const int SampleRate = 48000;
 
-    /// <summary>One channel: every device is mixed down to mono.</summary>
+    /// <summary>One channel: every device is converted to mono, and the mix is mono.</summary>
     public const int Channels = 1;
 
-    /// <summary>Bytes in one sample (16-bit, one channel).</summary>
+    /// <summary>Bytes in one sample of one channel (16-bit). A sample of two channels takes twice as many.</summary>
     public const int BytesPerSample = 2;
 
     /// <summary>The mix is made, recorded and sent in frames of 20 ms: this many a second.</summary>
@@ -57,8 +58,24 @@ internal static class StreamFormat
 /// <summary>20 ms of audio in <see cref="PcmFormat"/>.</summary>
 internal sealed class AudioFrame
 {
-    /// <summary>The frame's <see cref="PcmFormat.SamplesPerFrame"/> samples.</summary>
+    private readonly short[]? _recorded;
+
+    /// <summary>The frame's <see cref="PcmFormat.SamplesPerFrame"/> samples: the mix of every device, which viewers get.</summary>
     public required short[] Samples { get; init; }
+
+    /// <summary>
+    /// What the recordings get: <see cref="Samples"/> unless the recordings are split
+    /// (<see cref="AudioChannels.Split"/>); then two channels, a sample of each in turn (left, right,
+    /// left, ...), the recording devices on the left and the playback devices on the right.
+    /// </summary>
+    public short[] Recorded
+    {
+        get => _recorded ?? Samples;
+        init => _recorded = value;
+    }
+
+    /// <summary>How many channels <see cref="Recorded"/> has: 1, or 2 when the recordings are split.</summary>
+    public int RecordedChannels => Recorded.Length / PcmFormat.SamplesPerFrame;
 
     /// <summary>Capture time of the first sample on the session clock (100 ns units).</summary>
     public required long Timestamp { get; init; }

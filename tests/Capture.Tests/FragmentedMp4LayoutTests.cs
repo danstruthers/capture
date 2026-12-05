@@ -20,7 +20,7 @@ public sealed class FragmentedMp4LayoutTests
     [Fact]
     public void The_header_of_a_file_without_audio_has_one_track_and_its_lengths_go_where_it_says()
     {
-        Header header = Header.Build(Video, SequenceHeader, withAudio: false);
+        Header header = Header.Build(Video, SequenceHeader, audioChannels: 0);
         byte[] bytes = header.Bytes;
 
         Assert.Equal(["ftyp", "moov"], Children(bytes, Whole(bytes)).Select(box => box.Type));
@@ -48,7 +48,7 @@ public sealed class FragmentedMp4LayoutTests
     [Fact]
     public void The_header_of_a_file_with_audio_has_an_AAC_track_whose_length_is_in_samples()
     {
-        Header header = Header.Build(Video, SequenceHeader, withAudio: true);
+        Header header = Header.Build(Video, SequenceHeader, audioChannels: 1);
         Box moov = Child(header.Bytes, Whole(header.Bytes), "moov");
         Assert.Equal(["mvhd", "trak", "trak", "mvex"], Children(header.Bytes, moov).Select(box => box.Type));
         Assert.Equal(AudioTrack + 1, U32(header.Bytes, Child(header.Bytes, moov, "mvhd").End - 4));
@@ -59,6 +59,33 @@ public sealed class FragmentedMp4LayoutTests
         Assert.Equal(3000UL, U64(finished, Child(finished, moov, "mvhd").Body + 4 + 16 + 4));
         Box audioTrack = Children(finished, moov).Where(box => box.Type == "trak").Last();
         Assert.Equal(samples, U64(finished, Path(finished, audioTrack, "mdia", "mdhd").Body + 4 + 16 + 4));
+    }
+
+    [Theory]
+    [InlineData(1, 96_000)]
+    [InlineData(2, 192_000)]
+    public void The_audio_track_says_how_many_channels_it_has_and_its_bit_rate(int channels, uint bitrate)
+    {
+        byte[] bytes = Header.Build(Video, SequenceHeader, audioChannels: channels).Bytes;
+        Box moov = Child(bytes, Whole(bytes), "moov");
+        Box audioTrack = Children(bytes, moov).Where(box => box.Type == "trak").Last();
+        Box stsd = Path(bytes, audioTrack, "mdia", "minf", "stbl", "stsd");
+
+        // The sample entry: after six reserved bytes, the data reference and eight more reserved
+        // bytes, the channel count; the sample rate (16.16) after the sample size and four reserved.
+        Box mp4a = Child(bytes, stsd with { Body = stsd.Body + 8 }, "mp4a");
+        Assert.Equal(channels, BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(mp4a.Body + 16)));
+        Assert.Equal((uint)PcmFormat.SampleRate << 16, U32(bytes, mp4a.Body + 24));
+
+        // The decoder configuration: the bit rate (most and average), then the AudioSpecificConfig:
+        // AAC-LC (object type 2), 48 kHz (frequency index 3) and the channel configuration.
+        Box esds = Child(bytes, mp4a with { Body = mp4a.Body + 28 }, "esds");
+        Assert.Equal(bitrate, U32(bytes, esds.Body + 16));
+        Assert.Equal(bitrate, U32(bytes, esds.Body + 20));
+        Assert.Equal((0x05, 2), (bytes[esds.Body + 24], bytes[esds.Body + 25]));
+        byte[] config = bytes[(esds.Body + 26)..(esds.Body + 28)];
+        Assert.Equal(AacEncoder.AudioSpecificConfig(channels), config);
+        Assert.Equal((2, 3, channels), (config[0] >> 3, ((config[0] & 7) << 1) | (config[1] >> 7), (config[1] >> 3) & 0xF));
     }
 
     [Fact]

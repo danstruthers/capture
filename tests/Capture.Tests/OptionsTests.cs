@@ -43,6 +43,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "Capture"), options.OutputDirectory);
         Assert.Null(options.Output);
         Assert.Equal(ContainerFormat.Fmp4, options.Container);
+        Assert.Equal(AudioChannels.Mono, options.AudioChannels);
     }
 
     [Fact]
@@ -182,6 +183,16 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal(ContainerFormat.Mp4, Options.Load(["--config", Config("""{ "container": "MP4" }""")]).Container);
         Assert.Equal(ContainerFormat.Fmp4, Options.Load(["--config", Config("""{ "container": "mp4" }"""), "--container=fmp4"]).Container);
         Assert.Contains("fmp4 or mp4", Assert.Throws<ArgumentException>(() => Load("--container", "mkv")).Message);
+    }
+
+    [Fact]
+    public void The_recordings_audio_is_mono_unless_it_is_split()
+    {
+        Assert.Equal(AudioChannels.Mono, Load().AudioChannels);
+        Assert.Equal(AudioChannels.Split, Load("--audio-channels", "split").AudioChannels);
+        Assert.Equal(AudioChannels.Split, Options.Load(["--config", Config("""{ "audioChannels": "Split" }""")]).AudioChannels);
+        Assert.Equal(AudioChannels.Mono, Options.Load(["--config", Config("""{ "audio-channels": "split" }"""), "--audio-channels=mono"]).AudioChannels);
+        Assert.Contains("mono or split", Assert.Throws<ArgumentException>(() => Load("--audio-channels", "stereo")).Message);
     }
 
     [Fact]

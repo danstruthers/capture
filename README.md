@@ -12,8 +12,10 @@ and streams them to viewers. It serves its own web page for watching and remote 
   encoder.
 - **Audio**: mixed from any number of audio devices, recording devices (microphones, line in) and
   playback devices (recorded as what they play), into 16-bit PCM at 48 kHz mono; by default, the
-  Windows default microphone. That is stored as AAC in the MP4 files, and cut down to 8 kHz for
-  viewers: sent as G.711 over WebRTC, or as PCM over the WebSocket.
+  Windows default microphone. A limiter keeps loud sound from clipping. That is stored as AAC in
+  the MP4 files, and cut down to 8 kHz for viewers: sent as G.711 over WebRTC, or as PCM over the
+  WebSocket. With `--audio-channels split` the files are stereo instead, the recording devices
+  (the agent) on the left and the playback devices (the customer) on the right.
 - **Streaming**: WebRTC (H.264 + G.711), or as a fallback JPEG pictures and raw PCM over a WebSocket.
 - **Remote control**: viewers can start, stop, pause and resume recording and streaming, change the
   frame rate, switch the screen layout and the video method, switch the camera on or off, choose
@@ -63,6 +65,7 @@ capture --screens 1                       # only screen 1
 capture --no-record --no-stream           # start idle; begin from the viewer
 capture --fps 15 --max-width 1280         # less CPU and bandwidth
 capture --audio-source both               # default microphone + what the default speakers play
+capture --audio-source both --audio-channels split   # ... in stereo: microphone left, speakers right
 capture --audio-device 2 --audio-device Headphones   # particular devices (numbers from --list-devices)
 capture --video-mode jpeg                 # JPEG pictures instead of WebRTC
 capture --no-server -o demo.mp4           # just record: demo-screen1.mp4, … (demo.mp4 with one stream)
@@ -96,6 +99,7 @@ lists the rest.
   "videoMode": "h264",           // "h264" (WebRTC) or "jpeg" (pictures over the WebSocket)
   "audioSource": "microphone",   // Windows' default devices: "microphone", "desktop", "both" or "none"
   "audioDevice": ["Headset"],    // particular devices, by part of the name or number (see below)
+  "audioChannels": "mono",       // "mono", or "split": recording devices left, playback devices right
   "outputDir": "D:\\Recordings", // where recordings are saved (default: Capture in Videos)
   "container": "fmp4",           // "fmp4" (fragmented: survives a crash) or "mp4" (the usual layout)
   "record": true,                // start recording at launch
@@ -122,6 +126,18 @@ default recording device, `"desktop"` what the default playback device plays. Ea
 is recorded as well; a recording device named there takes the place of the default microphone,
 and a playback device that of the default desktop audio. Viewers can change all of this while
 the capture client runs.
+
+The recordings' sound is one channel, every device mixed together, unless `--audio-channels
+split` (`"audioChannels": "split"`) says otherwise. Then the files are stereo: the recording
+devices (microphones, line in: the agent) on the left, and the playback devices (what the PC
+plays: the customer in a softphone) on the right, each side the mix of its own devices, so that
+speech-to-text and quality review can tell the two apart. Viewers hear the mono mix either way.
+It is set when the capture client starts; viewers cannot change it. Pausing the recording, and
+redactions that mute or garble the sound, act on both sides; pausing the microphones or the
+speakers on their own silences their side. Each mix, mono or either side, goes through a peak
+limiter rather than being clipped: sound that would go over -1 dBFS is turned down smoothly, a
+millisecond ahead of its peak, and back up over a fraction of a second; quieter sound is left as
+it is.
 
 ## Running unattended
 
@@ -387,8 +403,8 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
 ### Recording
 
 MP4 with H.264 video (the encoder's output, written without re-encoding) and AAC audio: the 48 kHz
-PCM of the mix is encoded as AAC-LC (96 kbit/s, the lowest rate the Microsoft AAC encoder offers),
-which every MP4 player plays.
+PCM of the mix is encoded as AAC-LC (96 kbit/s, the lowest rate the Microsoft AAC encoder offers;
+192 kbit/s for the two channels of `--audio-channels split`), which every MP4 player plays.
 
 - Files are saved in `Capture` in your Videos folder unless `--output-dir` (`"outputDir"` in
   `capture.json`) says otherwise; an account without a Videos folder (a service) uses TEMP,
@@ -539,7 +555,7 @@ what was captured before it is not changed.
   light goes off until it is resumed. (So does a camera while the recording is paused.)
 - **The microphones or the speakers paused on their own**: what the recording devices (or the
   playback devices, recorded as what they play) pick up is left out of the mix; the rest of the
-  sound goes on.
+  sound goes on. In split recordings (`--audio-channels split`), their side is silent.
 
 The console window's title lists what is redacted or paused.
 
@@ -591,7 +607,7 @@ The parts of the state:
 | `video` | `mode` (`h264` or `jpeg`), `frameRate` (the screens'), `jpegQuality`, `bitrateKbps` (the bit rate set for every stream; null when each works its own out, which its source's `bitrateKbps` says) |
 | each of `sources` | `id` (`screen1`, `screen2`, …, `desktop` or `camera`), `number` (the screen number, 0 for the desktop, 100 for the camera), `kind` (`screen`, `desktop` or `camera`), `name`, `monitor` (for a screen, the name of the monitor showing it, when Windows has one), `screens`, `primary`, position and size on the desktop (`left`, `top`, `width`, `height`; for the camera 0, 0 and its picture size), the encoded size (`videoWidth`, `videoHeight`), `frameRate`, `bitrateKbps`, `capturing` (whether anything uses it), `viewers` (clients receiving it), `capture` (the capture method, for the camera its mode: `camera, NV12 1920x1080 at 30 fps`), `encoder`, `hardware`, and `problem` (why its pictures are missing, frozen or wrong: the PC is locked, a screen in HDR mode whose picture cannot be converted, a camera that stopped; null when they are fine) |
 | `camera` | `selected` (the id of the camera being captured, or null), `frameRate`, `mode` (how it runs, for display), `problem` (why it is not delivering pictures, or why the last one asked for could not be used), `devices` (each camera's `id`, `name` and whether it is `selected`) |
-| `audio` | `enabled`, `selected` (the ids being recorded), `source` (`microphone`, `desktop`, `both` or `none` when the selection is just default devices, otherwise `devices`), `sampleRate` (of the audio viewers get: 8000; recordings have 48000), `devices` |
+| `audio` | `enabled`, `selected` (the ids being recorded), `source` (`microphone`, `desktop`, `both` or `none` when the selection is just default devices, otherwise `devices`), `sampleRate` (of the audio viewers get: 8000; recordings have 48000), `channels` (how the recordings' sound is laid out: `mono`, or `split` with the recording devices on the left and the playback devices on the right; viewers get the mono mix either way; set at startup with `--audio-channels`, and `configure` cannot change it), `devices` |
 | `privacy` | `redactions` (each one's `id`, `kind` (`pci`, `sensitive` or `display`), `left`, `top`, `width`, `height` in desktop pixels, `video` (`blank` or `blur`), `color` (for a blank one: `black`, `white` or `gray`), `audio` (`none`, `mute` or `garble`), `fixed` for those set with `--redact` or kept by a privacy rule, which cannot be changed, and `rule`, the privacy rule that keeps one over a window (null for the others); those set with `--redact` first, then the rules', then the others oldest first: the order they are painted in), `screens` (the screens paused on their own: `screen`, its number, and `reason`), `camera`, `microphone` and `speakers` (why each is paused on its own, or null), `audio` (what the redactions do to the sound now: `none`, `mute` or `garble`; muting wins). See Privacy. |
 
 Each entry of `audio.devices`:
@@ -820,7 +836,7 @@ src/Capture/            the capture client: options, the capture session that wi
                         pauses and privacy (redactions, things paused on their own)
   Video/                screens and capture areas, capture (desktop duplication, GDI, HDR conversion),
                         cameras, conversion, H.264 encoders and JPEG, the video pipeline, the PAUSED card, redaction boxes and blur
-  Audio/                audio devices and selection, recording-device and loopback sources, timeline, mixer, resampler, garbler
+  Audio/                audio devices and selection, recording-device and loopback sources, timeline, mixer, limiter, resampler, garbler
   Output/               MP4 recorder and its files (fragmented MP4 written box by box); stream server
                         (Kestrel: the page, the WebSocket, the HTTP endpoints, TLS), one connection
                         per viewer, WebRTC sessions, RTP packetization; the viewer protocol and the
@@ -892,8 +908,9 @@ on changes.
   are picked up within about two seconds: the streams are set up again, so a recording continues
   in new files and viewers get a new WebRTC session.
 - Hardware encoders are fed system-memory NV12 frames; there is no Direct3D zero-copy path.
-- Every audio device is reduced to mono and the devices are simply added together, so
-  several loud devices at once can clip.
+- Every audio device is reduced to mono, and the devices are added together (on their side, with
+  `--audio-channels split`). A limiter keeps the sum from clipping, so several loud devices at once
+  are turned down together rather than distorted; one device that is itself clipping stays so.
 - A playback device is recorded as what Windows sends to it; a device nothing is playing on
   records silence.
 - WebRTC sending has no congestion control: it suits a LAN, not a constrained link.

@@ -53,8 +53,8 @@ internal static class SessionState
             area?.Monitor);
     }
 
-    /// <summary>The "audio" part, with audio on: what is selected, and the devices connected now.</summary>
-    public static AudioInfo Audio(AudioDeviceSupervisor devices, IReadOnlyList<AudioDeviceInfo> connected)
+    /// <summary>The "audio" part, with audio on: what is selected, the devices connected now, and how the recordings' sound is laid out.</summary>
+    public static AudioInfo Audio(AudioDeviceSupervisor devices, IReadOnlyList<AudioDeviceInfo> connected, AudioChannels channels)
     {
         IReadOnlyList<string> selection = devices.Selection;
         return new AudioInfo(
@@ -62,6 +62,7 @@ internal static class SessionState
             Source: AudioSelection.AsSource([.. selection])?.ToString().ToLowerInvariant() ?? "devices",
             Selected: selection,
             SampleRate: StreamFormat.SampleRate,
+            Channels: channels,
             Devices: AudioDeviceList.Build(devices.GetEntries(), connected));
     }
 }

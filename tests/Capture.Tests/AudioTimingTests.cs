@@ -4,8 +4,9 @@ namespace Capture.Tests;
 
 /// <summary>
 /// The audio's timing, on a clock the test moves itself: which windows the mixer mixes when, what
-/// it does after a stall, clipping, a device that fails; when a device that will not open is tried
-/// again, and how long one may take to open. Nothing here waits for real time to pass.
+/// it does after a stall, devices too loud together, a device that fails; when a device that will
+/// not open is tried again, and how long one may take to open. Nothing here waits for real time to
+/// pass.
 /// </summary>
 public sealed class AudioTimingTests : IDisposable
 {
@@ -62,10 +63,11 @@ public sealed class AudioTimingTests : IDisposable
     }
 
     [Theory]
-    [InlineData(30000, 32767)]
-    [InlineData(-30000, -32768)]
-    public void Devices_too_loud_together_are_clipped_rather_than_wrapped_round(short level, short mixed)
+    [InlineData(30000, PeakLimiter.Ceiling)]
+    [InlineData(-30000, -PeakLimiter.Ceiling)]
+    public void Devices_too_loud_together_are_limited_rather_than_clipped_or_wrapped_round(short level, short mixed)
     {
+        // A steady level from the start: the limiter holds it at the ceiling (-1 dBFS).
         AudioMixer mixer = SteppedMixer(("mic", level), ("line", level));
         mixer.MixNext();
         _clock.Advance(TimeSpan.FromMilliseconds(20));

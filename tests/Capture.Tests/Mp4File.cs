@@ -42,11 +42,17 @@ internal sealed unsafe class Mp4File
 
     public int AudioSampleRate { get; private set; }
 
+    /// <summary>How many channels the audio track decodes to.</summary>
+    public int AudioChannels { get; private set; }
+
     /// <summary>How much audio decoded, in seconds: the samples counted, at the track's rate.</summary>
     public double AudioSeconds { get; private set; }
 
-    /// <summary>Root mean square of the decoded audio on a 16-bit scale.</summary>
+    /// <summary>Root mean square of the decoded audio on a 16-bit scale, all of its channels together.</summary>
     public double AudioRms { get; private set; }
+
+    /// <summary>Root mean square of each channel of the decoded audio on a 16-bit scale: left, then right.</summary>
+    public double[] AudioChannelRms { get; private set; } = [];
 
     /// <summary>The blue, green and red values of a pixel of the first decoded frame; (0, 0) is the top-left corner.</summary>
     public (int Blue, int Green, int Red) FirstFramePixel(int x, int y)
@@ -198,9 +204,11 @@ internal sealed unsafe class Mp4File
         Mf.GetUInt32(current, MF_MT_AUDIO_NUM_CHANNELS, out uint channels);
         Com.Release(current);
         AudioSampleRate = (int)sampleRate;
+        AudioChannels = (int)channels;
 
         long sampleCount = 0;
         double sumOfSquares = 0;
+        double[] channelSums = new double[channels];
         while (true)
         {
             uint flags = 0;
@@ -214,9 +222,11 @@ internal sealed unsafe class Mp4File
                 uint length = 0;
                 Mf.Check(buffer->Lock(&pointer, null, &length), "Lock");
                 var samples = new ReadOnlySpan<short>(pointer, (int)length / 2);
-                foreach (short value in samples)
+                for (int i = 0; i < samples.Length; i++)
                 {
-                    sumOfSquares += (double)value * value;
+                    double square = (double)samples[i] * samples[i];
+                    sumOfSquares += square;
+                    channelSums[i % channels] += square;
                 }
 
                 sampleCount += samples.Length;
@@ -233,5 +243,6 @@ internal sealed unsafe class Mp4File
 
         AudioSeconds = sampleCount / (double)(sampleRate * channels);
         AudioRms = sampleCount > 0 ? Math.Sqrt(sumOfSquares / sampleCount) : 0;
+        AudioChannelRms = [.. channelSums.Select(sum => sampleCount > 0 ? Math.Sqrt(sum * channels / sampleCount) : 0)];
     }
 }

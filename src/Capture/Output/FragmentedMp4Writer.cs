@@ -41,16 +41,17 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
     private readonly List<byte[]> _audio = [];     // encoded, not yet in a fragment
     private readonly FragmentedMp4Layout.Header _header;
     private volatile Exception? _writeError;
-    private readonly PcmTrack _track = new();      // the PCM given to the encoder, on the file's timeline
+    private readonly PcmTrack _track;              // the PCM given to the encoder, on the file's timeline
     private long _audioFramesWritten;              // AAC frames in fragments already
     private uint _sequence;
 
-    private FragmentedMp4Writer(string path, FileStream file, FragmentedMp4Layout.Header header, bool withAudio)
+    private FragmentedMp4Writer(string path, FileStream file, FragmentedMp4Layout.Header header, int audioChannels)
     {
         Path = path;
         _file = file;
         _header = header;
-        _aac = withAudio ? new AacEncoder() : null;
+        _aac = audioChannels > 0 ? new AacEncoder(audioChannels) : null;
+        _track = new PcmTrack(Math.Max(1, audioChannels));
         _writer = new Thread(WriteLoop) { IsBackground = true, Name = "mp4-writer" };
         _writer.Start();
         _writes.Add(header.Bytes);
@@ -66,16 +67,16 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
 
     /// <summary>Creates the file and writes its header; see <see cref="RecordingFileFactory"/>.</summary>
     /// <param name="sequenceHeader">The stream's SPS and PPS, in Annex B form (<see cref="AnnexB.BuildSequenceHeader"/>).</param>
-    public static FragmentedMp4Writer Create(string path, H264EncoderConfig video, byte[] sequenceHeader, bool withAudio)
+    public static FragmentedMp4Writer Create(string path, H264EncoderConfig video, byte[] sequenceHeader, int audioChannels)
     {
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
-        FragmentedMp4Layout.Header header = FragmentedMp4Layout.Header.Build(video, sequenceHeader, withAudio);
+        FragmentedMp4Layout.Header header = FragmentedMp4Layout.Header.Build(video, sequenceHeader, audioChannels);
 
         // Shared for reading while it is written: a recording being made can be copied.
         var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
         try
         {
-            return new FragmentedMp4Writer(path, file, header, withAudio);
+            return new FragmentedMp4Writer(path, file, header, audioChannels);
         }
         catch
         {

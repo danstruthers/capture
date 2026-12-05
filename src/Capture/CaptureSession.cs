@@ -106,8 +106,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             if (options.Audio)
             {
                 var supervisor = new AudioDeviceSupervisor(_clock, _host.AudioEndpoints, audioSelection);
-                _audio = new AudioMixer(_clock, supervisor, _pauses, _privacy);
-                Log.Info($"Audio: {DescribeAudioSelection(supervisor)} -> 16-bit PCM, {PcmFormat.SampleRate} Hz, mono ({StreamFormat.SampleRate} Hz for viewers)");
+                _audio = new AudioMixer(_clock, supervisor, _pauses, _privacy, options.AudioChannels);
+                Log.Info($"Audio: {DescribeAudioSelection(supervisor)} -> 16-bit PCM, {PcmFormat.SampleRate} Hz, {DescribeChannels(options.AudioChannels)} ({StreamFormat.SampleRate} Hz mono for viewers)");
             }
             else
             {
@@ -115,7 +115,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             }
 
             TimeSpan? segment = options.SegmentSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null;
-            _recorder = new Mp4Recorder(options.OutputDirectory, options.Output, segment, options.Overwrite, _audio is not null, format: options.Container, pauses: _pauses);
+            _recorder = new Mp4Recorder(options.OutputDirectory, options.Output, segment, options.Overwrite, _audio is not null, format: options.Container, pauses: _pauses, audioChannels: options.AudioChannels);
             _recorder.StateChanged += OnStateChanged;
             _recorder.InForce = _privacyControl.InForce;
             Log.Info($"Recordings are saved in {_recorder.Folder}");
@@ -244,7 +244,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             Streaming: new StreamingInfo(_server?.State ?? StreamingState.Stopped, _server?.ViewerCount ?? 0, _server?.ClientCount ?? 0),
             Video: new VideoInfo(_server?.Mode ?? _options.VideoMode, _frameRate, _videoSettings.JpegQuality, _videoSettings.BitrateBps / 1000),
             Sources: [.. _pipelines.Select(pipeline => SessionState.Source(pipeline, _server?.ViewersOf(pipeline.Id) ?? 0))],
-            Audio: _audio is null ? AudioInfo.Off : SessionState.Audio(_audio.Devices, _audioDevices.Get()),
+            Audio: _audio is null ? AudioInfo.Off : SessionState.Audio(_audio.Devices, _audioDevices.Get(), _audio.Channels),
             Camera: _camera.Describe(_cameras.Get()),
             Privacy: _privacyControl.Describe());
 
@@ -509,6 +509,10 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     }
 
     private static string Describe(ScreenLayout layout) => layout == ScreenLayout.Desktop ? "whole-desktop" : "separate-screens";
+
+    /// <summary>How the recordings' sound is laid out, for the log.</summary>
+    private static string DescribeChannels(AudioChannels channels) =>
+        channels == AudioChannels.Split ? "stereo, split: recording devices left, playback devices right" : "mono";
 
     private static void LogPipeline(VideoPipeline pipeline)
     {

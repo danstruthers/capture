@@ -61,7 +61,7 @@ internal sealed class Mp4Recorder : IDisposable
     private readonly object _lock = new();
     private readonly RecordingNames _names;
     private readonly long? _segmentLength;
-    private readonly bool _hasAudio;
+    private readonly int _audioChannels; // the files' audio channels: 1, 2 when split, or 0 for no audio
     private readonly RecordingFileFactory _createFile;
     private readonly Func<string, string, RecordingJournal> _createJournal;
     private readonly Func<string, bool> _exists;
@@ -94,6 +94,7 @@ internal sealed class Mp4Recorder : IDisposable
     /// <param name="format">How the MP4 files are laid out; a <paramref name="createFile"/> given in its place decides for itself.</param>
     /// <param name="pauses">Where the pauses are kept for the video pipelines and the audio mixer to follow; a timeline of its own if none.</param>
     /// <param name="createJournal">Makes a file's event log from its path and stream id: one beside the file, unless a test keeps them.</param>
+    /// <param name="audioChannels">With <paramref name="hasAudio"/>, whether the files' audio is mono or split into two channels, as the mixer's frames have it (<see cref="AudioFrame.Recorded"/>).</param>
     public Mp4Recorder(
         string directory,
         string? outputPath,
@@ -106,16 +107,17 @@ internal sealed class Mp4Recorder : IDisposable
         Action<string>? createFolder = null,
         ContainerFormat format = ContainerFormat.Fmp4,
         PauseTimeline? pauses = null,
-        Func<string, string, RecordingJournal>? createJournal = null)
+        Func<string, string, RecordingJournal>? createJournal = null,
+        AudioChannels audioChannels = AudioChannels.Mono)
     {
         _createJournal = createJournal ?? ((file, stream) => new RecordingJournal(file, stream, DateTimeOffset.Now));
         _pauses = pauses ?? new PauseTimeline(new MediaClock());
         _names = new RecordingNames(directory, outputPath, segmentLength is not null, overwrite);
         _segmentLength = segmentLength?.Ticks;
-        _hasAudio = hasAudio;
+        _audioChannels = hasAudio ? audioChannels.Count() : 0;
         _createFile = createFile ?? (format == ContainerFormat.Fmp4
-            ? (path, video, sequenceHeader, withAudio) => FragmentedMp4Writer.Create(path, video, sequenceHeader, withAudio)
-            : (path, video, sequenceHeader, withAudio) => Mp4FileWriter.Create(path, video, sequenceHeader, withAudio));
+            ? (path, video, sequenceHeader, channels) => FragmentedMp4Writer.Create(path, video, sequenceHeader, channels)
+            : (path, video, sequenceHeader, channels) => Mp4FileWriter.Create(path, video, sequenceHeader, channels));
         _exists = exists ?? File.Exists;
         _freeSpace = freeSpace ?? Win32.FreeSpace;
         _createFolder = createFolder ?? (folder => Directory.CreateDirectory(folder));
@@ -135,7 +137,7 @@ internal sealed class Mp4Recorder : IDisposable
     /// </summary>
     public (string Rate, string? Warning) DescribeCost(IEnumerable<int> videoBitrates)
     {
-        long perSecond = videoBitrates.Sum(bitrate => bitrate / 8L + (_hasAudio ? AacEncoder.BytesPerSecond : 0));
+        long perSecond = videoBitrates.Sum(bitrate => bitrate / 8L + (_audioChannels > 0 ? AacEncoder.BytesPerSecond(_audioChannels) : 0));
         long perHour = perSecond * 3600;
         string rate = $"Recording writes up to {Gigabytes(perHour)} an hour ({perSecond * 8 / 1000} kbit/s); a still screen takes far less.";
         // Recording stops when only FreeSpaceReserve is left.
@@ -190,7 +192,7 @@ internal sealed class Mp4Recorder : IDisposable
         {
             lock (_lock)
             {
-                return _hasAudio && (_state != RecordingState.Stopped || _closing.Count > 0);
+                return _audioChannels > 0 && (_state != RecordingState.Stopped || _closing.Count > 0);
             }
         }
     }
@@ -427,14 +429,20 @@ internal sealed class Mp4Recorder : IDisposable
         }
     }
 
+    /// <summary>Adds a frame of the recordings' audio (<see cref="AudioFrame.Recorded"/>) to every file, by its capture time.</summary>
     public void WriteAudio(AudioFrame frame)
     {
         bool failed = false;
         lock (_lock)
         {
-            if (!_hasAudio)
+            if (_audioChannels == 0)
             {
                 return;
+            }
+
+            if (frame.RecordedChannels != _audioChannels)
+            {
+                throw new ArgumentException($"The recordings have {_audioChannels} audio channels; the frame has {frame.RecordedChannels}.", nameof(frame));
             }
 
             try
@@ -609,7 +617,7 @@ internal sealed class Mp4Recorder : IDisposable
     {
         EndFileLocked(track, endsAt: keyFrame.Timestamp); // the old file's video ends where the new one's begins
         (string path, track.FileCount) = _names.NextFile(track.StreamPath, track.FileCount, _exists);
-        IRecordingFile file = _createFile(path, track.Source.Config, keyFrame.SequenceHeader!, _hasAudio);
+        IRecordingFile file = _createFile(path, track.Source.Config, keyFrame.SequenceHeader!, _audioChannels);
         RecordingJournal journal = _createJournal(path, track.Source.Id);
         var segment = new Segment(++_lastFileId, file, journal, keyFrame.Timestamp, keyFrame.SequenceHeader!);
         track.Segment = segment;
@@ -708,7 +716,7 @@ internal sealed class Mp4Recorder : IDisposable
             segment.File.PadAudioTo(time);
         }
 
-        segment.File.WriteAudio(time, MemoryMarshal.AsBytes(frame.Samples.AsSpan()));
+        segment.File.WriteAudio(time, MemoryMarshal.AsBytes(frame.Recorded.AsSpan()));
     }
 
     /// <summary>Gives the files whose video has ended the audio captured before their end, and finishes those the audio has caught up with.</summary>
@@ -753,7 +761,7 @@ internal sealed class Mp4Recorder : IDisposable
     /// <summary>Finishes a file whose video ended at <paramref name="endsAt"/> (session time) once its audio has caught up.</summary>
     private void FinishAfterItsAudioLocked(Segment segment, long endsAt)
     {
-        if (_hasAudio)
+        if (_audioChannels > 0)
         {
             _closing.Add(new Closing(segment, endsAt, DeadlineLocked()));
         }

@@ -92,9 +92,15 @@ internal sealed record SourceInfo(
 
 /// <param name="Source">"microphone", "desktop", "both" or "none" when the selection is just Windows' default devices; otherwise "devices".</param>
 /// <param name="Selected">The entries being recorded: device ids, "default-input", "default-output".</param>
-internal sealed record AudioInfo(bool Enabled, string Source, IReadOnlyList<string> Selected, int SampleRate, IReadOnlyList<AudioDeviceEntry> Devices)
+/// <param name="SampleRate">The rate of the audio viewers get (8000); the recordings have 48000.</param>
+/// <param name="Channels">
+/// How the recordings' sound is laid out: "mono", or "split" (the recording devices on the left, the
+/// playback devices on the right). Viewers get the mono mix either way. Set at startup only
+/// (--audio-channels): a viewer cannot change it.
+/// </param>
+internal sealed record AudioInfo(bool Enabled, string Source, IReadOnlyList<string> Selected, int SampleRate, AudioChannels Channels, IReadOnlyList<AudioDeviceEntry> Devices)
 {
-    public static AudioInfo Off { get; } = new(false, "none", [], StreamFormat.SampleRate, []);
+    public static AudioInfo Off { get; } = new(false, "none", [], StreamFormat.SampleRate, AudioChannels.Mono, []);
 }
 
 /// <summary>The camera: which one is captured, if any, and which ones there are.</summary>

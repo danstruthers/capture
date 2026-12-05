@@ -20,7 +20,10 @@
 // The state's audio.devices lists every audio device the capture client can record: recording
 // devices ("input") and playback devices ("output", recorded as what they play), each with its id,
 // whether it is selected and how it is doing. "default-input" and "default-output" stand for
-// Windows' default devices and follow them when they change.
+// Windows' default devices and follow them when they change. audio.channels says how the
+// recordings' sound is laid out: "mono", or "split" (the recording devices on the left, the
+// playback devices on the right). Viewers get the mono mix either way, and it is set when the
+// capture client starts (--audio-channels): configure cannot change it.
 //
 // The state's camera lists the cameras (devices), says which one is captured (selected: its id, or
 // null) and at what frame rate, separate from the screens'. The camera captured is one more of the

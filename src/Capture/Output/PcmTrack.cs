@@ -2,17 +2,20 @@ using Capture.Audio;
 
 namespace Capture.Output;
 
-/// <summary>Writes a block of PCM (<see cref="PcmFormat"/>) to a recording file's audio track.</summary>
+/// <summary>Writes a block of PCM (<see cref="PcmFormat"/>, in the track's channels) to a recording file's audio track.</summary>
 internal delegate void PcmWriter(ReadOnlySpan<byte> pcm);
 
 /// <summary>
 /// Where a recording file's audio is on the file's own timeline, in samples of
 /// <see cref="PcmFormat"/>: it starts at the first block's time (or at the start of the file, when
 /// silence comes first), and each block follows straight on from the one before. Both MP4 writers
-/// keep their track with it, so that they place the sound alike.
+/// keep their track with it, so that they place the sound alike. A sample of a track with two
+/// channels is one of each (four bytes).
 /// </summary>
-internal sealed class PcmTrack
+/// <param name="channels">The track's channels: 1, or 2 when the recordings are split.</param>
+internal sealed class PcmTrack(int channels)
 {
+    private readonly int _bytesPerSample = PcmFormat.BytesPerSample * channels;
     private long _origin = -1;
 
     /// <summary>Where the audio starts, in samples from the start of the file; 0 until any is placed.</summary>
@@ -34,7 +37,10 @@ internal sealed class PcmTrack
     }
 
     /// <summary>Counts a block as placed, straight after what came before.</summary>
-    public void Add(ReadOnlySpan<byte> pcm) => Samples += pcm.Length / PcmFormat.BytesPerSample;
+    public void Add(ReadOnlySpan<byte> pcm) => Samples += pcm.Length / _bytesPerSample;
+
+    /// <summary>How long a block is, in ticks (100 ns).</summary>
+    public long DurationOf(ReadOnlySpan<byte> pcm) => PcmFormat.SampleToTime(pcm.Length / _bytesPerSample);
 
     /// <summary>
     /// Fills the track with silence up to <paramref name="time"/> (ticks), passing it to
@@ -50,11 +56,11 @@ internal sealed class PcmTrack
         }
 
         long samples = PcmFormat.TimeToSample(Math.Max(0, time - End));
-        byte[] silence = new byte[Math.Min(samples, PcmFormat.SampleRate) * PcmFormat.BytesPerSample];
+        byte[] silence = new byte[Math.Min(samples, PcmFormat.SampleRate) * _bytesPerSample];
         while (samples > 0)
         {
             int count = (int)Math.Min(samples, PcmFormat.SampleRate);
-            write(silence.AsSpan(0, count * PcmFormat.BytesPerSample));
+            write(silence.AsSpan(0, count * _bytesPerSample));
             samples -= count;
         }
     }

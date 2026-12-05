@@ -259,6 +259,30 @@ public sealed class RecorderTests
     }
 
     [Fact]
+    public void Split_recordings_have_two_audio_channels_and_take_the_frames_two_channels()
+    {
+        var files = new FakeRecordingFiles();
+        using Mp4Recorder recorder = files.NewRecorder(audioChannels: AudioChannels.Split);
+        Stream screen = Attach(recorder, "screen1")[0];
+        recorder.Start();
+        screen.Frame(0, key: true);
+
+        // A frame's two channels are written: as many samples of each, and the time they cover.
+        recorder.WriteAudio(new AudioFrame { Samples = new short[PcmFormat.SamplesPerFrame], Recorded = new short[2 * PcmFormat.SamplesPerFrame], Timestamp = 0 });
+        FakeRecordingFile file = files.Single();
+        Assert.Equal(2, file.AudioChannels);
+        Assert.Equal([(0L, PcmFormat.SamplesPerFrame)], file.Audio);
+        Assert.Equal(PcmFormat.FrameDuration, file.AudioEnd);
+
+        // A mono frame does not fit, and is refused rather than written as half the time.
+        Assert.Throws<ArgumentException>(() => recorder.WriteAudio(new AudioFrame { Samples = new short[PcmFormat.SamplesPerFrame], Timestamp = PcmFormat.FrameDuration }));
+        Assert.Single(file.Audio);
+
+        // Two channels of AAC take twice the bit rate: 192 kbit/s rather than 96, for each file.
+        Assert.Contains("(8384 kbit/s)", recorder.DescribeCost([4_000_000, 4_000_000]).Rate);
+    }
+
+    [Fact]
     public void A_pause_keeps_its_length_in_the_file_and_says_why()
     {
         var files = new FakeRecordingFiles();

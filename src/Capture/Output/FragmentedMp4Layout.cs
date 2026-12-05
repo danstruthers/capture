@@ -42,8 +42,10 @@ internal static class FragmentedMp4Layout
         int AudioMediaDurationAt)
     {
         /// <param name="sequenceHeader">The stream's SPS and PPS, in Annex B form (<see cref="AnnexB.BuildSequenceHeader"/>).</param>
-        public static Header Build(H264EncoderConfig video, byte[] sequenceHeader, bool withAudio)
+        /// <param name="audioChannels">The audio track's channels: 1, 2 when the recordings are split, or 0 for a file without audio.</param>
+        public static Header Build(H264EncoderConfig video, byte[] sequenceHeader, int audioChannels)
         {
+            bool withAudio = audioChannels > 0;
             var box = new BoxWriter();
 
             int ftyp = box.Begin("ftyp");
@@ -72,7 +74,7 @@ internal static class FragmentedMp4Layout
             box.End(mvhd);
 
             (int videoTrackAt, int videoMediaAt) = WriteVideoTrack(box, video, sequenceHeader);
-            (int audioTrackAt, int audioMediaAt) = withAudio ? WriteAudioTrack(box) : (-1, -1);
+            (int audioTrackAt, int audioMediaAt) = withAudio ? WriteAudioTrack(box, audioChannels) : (-1, -1);
 
             int mvex = box.Begin("mvex");
             int mehd = box.BeginFull("mehd", 1, 0);
@@ -154,7 +156,7 @@ internal static class FragmentedMp4Layout
             return (trackDurationAt, mediaDurationAt);
         }
 
-        private static (int TrackDurationAt, int MediaDurationAt) WriteAudioTrack(BoxWriter box)
+        private static (int TrackDurationAt, int MediaDurationAt) WriteAudioTrack(BoxWriter box, int channels)
         {
             int trak = box.Begin("trak");
             int trackDurationAt = WriteTkhd(box, AudioTrack, volume: 0x0100, 0, 0);
@@ -174,11 +176,11 @@ internal static class FragmentedMp4Layout
             box.Zeros(6);
             box.U16(1); // data reference
             box.Zeros(8);
-            box.U16(PcmFormat.Channels);
+            box.U16((ushort)channels);
             box.U16(16);
             box.Zeros(4);
             box.U32(AudioTimescale << 16);
-            WriteEsds(box);
+            WriteEsds(box, channels);
             box.End(mp4a);
 
             box.End(stsd);
@@ -316,9 +318,9 @@ internal static class FragmentedMp4Layout
         }
 
         /// <summary>The AAC decoder configuration (ISO/IEC 14496-1 descriptors around the AudioSpecificConfig).</summary>
-        private static void WriteEsds(BoxWriter box)
+        private static void WriteEsds(BoxWriter box, int channels)
         {
-            byte[] config = AacEncoder.AudioSpecificConfig;
+            byte[] config = AacEncoder.AudioSpecificConfig(channels);
             int esds = box.BeginFull("esds", 0, 0);
             box.U8(0x03);                       // ES_Descriptor
             box.U8((byte)(3 + 2 + 13 + 2 + config.Length + 3));
@@ -330,8 +332,8 @@ internal static class FragmentedMp4Layout
             box.U8(0x15);                       // audio stream
             box.U8(0);
             box.U16(0);                         // buffer size
-            box.U32(AacEncoder.BytesPerSecond * 8);
-            box.U32(AacEncoder.BytesPerSecond * 8);
+            box.U32((uint)AacEncoder.BytesPerSecond(channels) * 8);
+            box.U32((uint)AacEncoder.BytesPerSecond(channels) * 8);
             box.U8(0x05);                       // DecoderSpecificInfo
             box.U8((byte)config.Length);
             box.Bytes(config);

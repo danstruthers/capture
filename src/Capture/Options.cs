@@ -101,6 +101,8 @@ internal sealed class Options
                 (o, name, value) => o.AudioSource = ParseAudioSource(name, value)),
             List("--audio-device", "<device>", "Record this device: part of its name, or a number from --list-devices (numbers change as devices come and go). Repeat it for several. A recording device takes the place of the default microphone; a playback device (recorded as what it plays) that of the default desktop audio.",
                 (o, name, value) => o.AudioDeviceSelectors.Add(ParseText(name, value)), o => o.AudioDeviceSelectors.Clear()),
+            Value("--audio-channels", "<layout>", "mono or split (default: mono). split records two channels: the recording devices (microphones, line in) on the left and the playback devices (what the PC plays) on the right, so that speech-to-text and review can tell the two sides apart. Viewers get the mono mix either way; set at startup only.",
+                (o, name, value) => o.AudioChannels = ParseEnum<AudioChannels>(name, value)),
             Switch("--audio", "No audio at all (no audio track, nothing to switch on)", (o, on) => o.Audio = on, shownOff: true),
         ]),
         ("Recording",
@@ -230,6 +232,9 @@ internal sealed class Options
     public List<string> AudioDeviceSelectors { get; } = [];
 
     public bool Audio { get; private set; } = true;
+
+    /// <summary>Whether the recordings' audio is one channel or split in two (--audio-channels).</summary>
+    public AudioChannels AudioChannels { get; private set; } = AudioChannels.Mono;
 
     /// <summary>The folder recordings are saved in, as a full path.</summary>
     public string OutputDirectory { get; private set; } = DefaultOutputDirectory;

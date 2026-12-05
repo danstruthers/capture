@@ -16,6 +16,9 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
     private const double ToneFrequency = 440;
     private const double ToneAmplitude = 8000;
 
+    /// <summary>What split recordings have on the right: a quieter tone at another pitch (an RMS of about 1410).</summary>
+    private static readonly (double Frequency, double Amplitude) RightTone = (660, 2000);
+
     private readonly string _directory = Directory.CreateTempSubdirectory("capture-recording-").FullName;
 
     public void Dispose() => Directory.Delete(_directory, recursive: true);
@@ -61,6 +64,33 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
 
         // A sine of amplitude 8000 has an RMS of about 5660.
         Assert.InRange(file.AudioRms, 4000, 7000);
+        Assert.Equal(1, file.AudioChannels);
+    }
+
+    [TheoryNeeding(Needs.MediaFoundation)]
+    [InlineData("fmp4")]
+    [InlineData("mp4")]
+    public void Split_audio_plays_back_in_two_channels_each_with_its_own_sound(string container)
+    {
+        string path = Path.Combine(_directory, "split.mp4");
+        using (var rig = new Rig(NewRecorder(path, Format(container), audioChannels: AudioChannels.Split), audioChannels: AudioChannels.Split))
+        {
+            rig.Recorder.Start();
+            rig.Feed(frames: 45); // three seconds
+        }
+
+        Mp4File file = Mp4File.Read(path);
+
+        Assert.True(file.HasAudio);
+        Assert.Equal(48000, file.AudioSampleRate);
+        Assert.Equal(2, file.AudioChannels);
+        Assert.InRange(file.AudioSeconds, 2.7, 3.2);
+
+        // The left has the tone (an RMS of about 5660), the right the quieter one (about 1410):
+        // the sides are kept apart, not mixed.
+        Assert.InRange(file.AudioChannelRms[0], 4000, 7000);
+        Assert.InRange(file.AudioChannelRms[1], 1000, 1800);
+        Assert.Equal(45, file.VideoFrames);
     }
 
     [TheoryNeeding(Needs.MediaFoundation)]
@@ -364,8 +394,8 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
     }
 
     /// <summary>A recorder with audio that writes to <paramref name="path"/>, in its folder.</summary>
-    private static Mp4Recorder NewRecorder(string path, ContainerFormat format, TimeSpan? segmentLength = null) =>
-        new(Path.GetDirectoryName(path)!, path, segmentLength, overwrite: false, hasAudio: true, format: format);
+    private static Mp4Recorder NewRecorder(string path, ContainerFormat format, TimeSpan? segmentLength = null, AudioChannels audioChannels = AudioChannels.Mono) =>
+        new(Path.GetDirectoryName(path)!, path, segmentLength, overwrite: false, hasAudio: true, format: format, audioChannels: audioChannels);
 
     /// <summary>The theories name the layout as text, as the command line does ("fmp4", "mp4").</summary>
     private static ContainerFormat Format(string container) => Enum.Parse<ContainerFormat>(container, ignoreCase: true);
@@ -391,14 +421,17 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
         private readonly List<Stream> _streams = [];
         private int _nextVideoFrame;
         private long _nextAudioFrame;
+        private readonly AudioChannels _audioChannels;
 
         /// <param name="recorder">The recorder, which the rig disposes of.</param>
         /// <param name="sourceIds">The streams to record; screen1 alone if none are given.</param>
         /// <param name="config">How the streams are encoded: the test frames' size and rate (<see cref="TestFrames.Config"/> if not given), with a key frame interval of the test's choosing.</param>
-        public Rig(Mp4Recorder recorder, string[]? sourceIds = null, H264EncoderConfig? config = null)
+        /// <param name="audioChannels">Split for recordings in two channels: the tone on the left, and <see cref="RightTone"/> on the right.</param>
+        public Rig(Mp4Recorder recorder, string[]? sourceIds = null, H264EncoderConfig? config = null, AudioChannels audioChannels = AudioChannels.Mono)
         {
             Recorder = recorder;
             Config = config ?? TestFrames.Config;
+            _audioChannels = audioChannels;
             ReplaceSources(sourceIds ?? ["screen1"]);
         }
 
@@ -427,7 +460,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
                 long time = TestFrames.TimeOf(_nextVideoFrame);
                 while (_nextAudioFrame * PcmFormat.FrameDuration < time)
                 {
-                    Recorder.WriteAudio(Tone(_nextAudioFrame++));
+                    Recorder.WriteAudio(Tone(_nextAudioFrame++, _audioChannels));
                 }
 
                 foreach (Stream stream in _streams)
@@ -449,16 +482,30 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
             Recorder.Dispose();
         }
 
-        private static AudioFrame Tone(long frameIndex)
+        /// <summary>A frame of the tone; split, with the right tone on the right and both in the mix, as the mixer makes them.</summary>
+        private static AudioFrame Tone(long frameIndex, AudioChannels channels)
         {
             short[] samples = new short[PcmFormat.SamplesPerFrame];
+            short[] recorded = channels == AudioChannels.Split ? new short[2 * PcmFormat.SamplesPerFrame] : samples;
             long first = frameIndex * PcmFormat.SamplesPerFrame;
             for (int i = 0; i < samples.Length; i++)
             {
-                samples[i] = (short)(ToneAmplitude * Math.Sin(2 * Math.PI * ToneFrequency * (first + i) / PcmFormat.SampleRate));
+                double time = (first + i) / (double)PcmFormat.SampleRate;
+                short left = (short)(ToneAmplitude * Math.Sin(2 * Math.PI * ToneFrequency * time));
+                short right = (short)(RightTone.Amplitude * Math.Sin(2 * Math.PI * RightTone.Frequency * time));
+                if (channels == AudioChannels.Split)
+                {
+                    recorded[2 * i] = left;
+                    recorded[2 * i + 1] = right;
+                    samples[i] = (short)(left + right);
+                }
+                else
+                {
+                    samples[i] = left;
+                }
             }
 
-            return new AudioFrame { Samples = samples, Timestamp = frameIndex * PcmFormat.FrameDuration };
+            return new AudioFrame { Samples = samples, Recorded = recorded, Timestamp = frameIndex * PcmFormat.FrameDuration };
         }
 
         private sealed class Stream : IDisposable

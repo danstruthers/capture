@@ -18,9 +18,9 @@ public sealed class AudioMixerTests : IDisposable
     }
 
     /// <summary>A mixer for the selection, running, with its frames going to <see cref="_frames"/>.</summary>
-    private AudioMixer StartMixing(string[] selection, PauseTimeline? pauses = null, Privacy? privacy = null)
+    private AudioMixer StartMixing(string[] selection, PauseTimeline? pauses = null, Privacy? privacy = null, AudioChannels channels = AudioChannels.Mono)
     {
-        _mixer = new AudioMixer(_clock, new AudioDeviceSupervisor(_clock, _endpoints, selection, checkInterval: Timeout.InfiniteTimeSpan), pauses, privacy);
+        _mixer = new AudioMixer(_clock, new AudioDeviceSupervisor(_clock, _endpoints, selection, checkInterval: Timeout.InfiniteTimeSpan), pauses, privacy, channels);
         _mixer.FrameMixed += _frames.Add;
         _mixer.Start();
         _mixer.SetActive(true);
@@ -47,6 +47,7 @@ public sealed class AudioMixerTests : IDisposable
         {
             Assert.True(_frames.TryTake(out AudioFrame? frame, TimeSpan.FromSeconds(2)), "no audio frames");
             Assert.All(frame!.Samples, sample => Assert.Equal(700, sample));
+            Assert.Same(frame.Samples, frame.Recorded); // mono recordings get the mix as it is
         }
     }
 
@@ -232,5 +233,89 @@ public sealed class AudioMixerTests : IDisposable
         privacy.Remove(muted.Id);
         privacy.Remove(garbled.Id);
         Assert.All(FramesFromNow(5), frame => Assert.All(frame.Samples, sample => Assert.Equal(1000, sample)));
+    }
+
+    [Fact]
+    public void Split_recordings_have_the_recording_devices_on_the_left_and_the_playback_devices_on_the_right_and_viewers_both()
+    {
+        _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true).Level = 1000;
+        _endpoints.Add("line", AudioDeviceKind.Input).Level = 300;
+        _endpoints.Add("speakers", AudioDeviceKind.Output, isDefault: true).Level = 200;
+        AudioMixer mixer = StartMixing(["mic", "line", "speakers"], channels: AudioChannels.Split);
+        mixer.Devices.Settle();
+        AssertSplit(FramesFromNow(3), left: 1300, right: 200, mix: 1500);
+
+        // A recording device alone is on the left only; a playback device alone on the right only.
+        mixer.Devices.SetSelection(["mic"]);
+        mixer.Devices.Settle();
+        AssertSplit(FramesFromNow(3), left: 1000, right: 0, mix: 1000);
+
+        mixer.Devices.SetSelection(["speakers"]);
+        mixer.Devices.Settle();
+        AssertSplit(FramesFromNow(3), left: 0, right: 200, mix: 200);
+    }
+
+    [Fact]
+    public void Each_side_of_split_recordings_is_limited_on_its_own()
+    {
+        _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true).Level = 30000;
+        _endpoints.Add("line", AudioDeviceKind.Input).Level = 30000;
+        _endpoints.Add("speakers", AudioDeviceKind.Output, isDefault: true).Level = 200;
+        AudioMixer mixer = StartMixing(["mic", "line", "speakers"], channels: AudioChannels.Split);
+        mixer.Devices.Settle();
+
+        // The microphones together are too loud: the left is held at the ceiling, and the quiet
+        // right is not turned down with it.
+        AssertSplit(FramesFromNow(3), left: PeakLimiter.Ceiling, right: 200, mix: PeakLimiter.Ceiling);
+    }
+
+    [Fact]
+    public void In_split_recordings_pauses_muting_and_garbling_act_on_both_sides_and_the_microphones_or_speakers_on_their_own_side()
+    {
+        _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true).Level = 1000;
+        _endpoints.Add("speakers", AudioDeviceKind.Output, isDefault: true).Level = 200;
+        var pauses = new PauseTimeline(_clock);
+        var privacy = new Privacy(_clock);
+        AudioMixer mixer = StartMixing(["mic", "speakers"], pauses, privacy, AudioChannels.Split);
+        mixer.Devices.Settle();
+        AssertSplit(FramesFromNow(3), left: 1000, right: 200, mix: 1200);
+
+        privacy.Microphone.Begin(PauseReason.Pci);
+        AssertSplit(FramesFromNow(5), left: 0, right: 200, mix: 200);
+        privacy.Microphone.End();
+        privacy.Speakers.Begin(PauseReason.Privacy);
+        AssertSplit(FramesFromNow(5), left: 1000, right: 0, mix: 1000);
+        privacy.Speakers.End();
+        AssertSplit(FramesFromNow(3), left: 1000, right: 200, mix: 1200);
+
+        Redaction muted = privacy.Add(new DesktopRect(0, 0, 100, 100), RedactionKind.Pci);
+        AssertSplit(FramesFromNow(5), left: 0, right: 0, mix: 0);
+        privacy.Remove(muted.Id);
+
+        // A steady level is no voice: its garble is silence, on either side.
+        Redaction garbled = privacy.Add(new DesktopRect(0, 0, 100, 100), RedactionKind.Pci, new RedactionLook(RedactionVideo.Blur), RedactionAudio.Garble);
+        List<AudioFrame> wah = FramesFromNow(10);
+        Assert.DoesNotContain(wah.Skip(5).SelectMany(frame => frame.Recorded), sample => sample is 1000 or 200);
+        Assert.DoesNotContain(wah.Skip(5).SelectMany(frame => frame.Samples), sample => sample == 1200);
+        privacy.Remove(garbled.Id);
+        AssertSplit(FramesFromNow(5), left: 1000, right: 200, mix: 1200);
+
+        pauses.Begin(PauseReason.Break);
+        AssertSplit(FramesFromNow(5), left: 0, right: 0, mix: 0);
+        pauses.End();
+        AssertSplit(FramesFromNow(3), left: 1000, right: 200, mix: 1200);
+    }
+
+    /// <summary>Every frame's recordings hold these levels on the left and on the right, a sample of each in turn, and the mix viewers get this one.</summary>
+    private static void AssertSplit(List<AudioFrame> frames, int left, int right, int mix)
+    {
+        Assert.All(frames, frame =>
+        {
+            Assert.Equal(2, frame.RecordedChannels);
+            Assert.Equal(2 * PcmFormat.SamplesPerFrame, frame.Recorded.Length);
+            Assert.All(frame.Recorded.Where((_, i) => i % 2 == 0), sample => Assert.Equal(left, sample));
+            Assert.All(frame.Recorded.Where((_, i) => i % 2 == 1), sample => Assert.Equal(right, sample));
+            Assert.All(frame.Samples, sample => Assert.Equal(mix, sample));
+        });
     }
 }

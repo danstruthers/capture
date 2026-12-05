@@ -33,6 +33,12 @@
   // while running.
   // "audioSource": "microphone",
 
+  // How the recordings' sound is laid out: "mono" (every device mixed together) or "split" (two
+  // channels: the recording devices, such as the agent's microphone, on the left, and the playback
+  // devices, such as the customer in a softphone, on the right), for speech-to-text and review.
+  // Viewers hear the mono mix either way. Set at startup only.
+  // "audioChannels": "mono",
+
   // Where recordings are saved: Capture in your Videos folder unless set. Environment variables
   // work, e.g. "%USERPROFILE%\\Recordings".
   // "outputDir": "D:\\Recordings",

@@ -62,9 +62,9 @@ internal sealed class FakeRecordingFiles
     /// last audio (<paramref name="audioGrace"/>); it looks at the free space every 100 ms. Its event
     /// logs go to <see cref="Journals"/>, each finished file 1000 bytes with a SHA-256 of "0123".
     /// </summary>
-    public Mp4Recorder NewRecorder(string? output = "take.mp4", TimeSpan? segmentLength = null, bool hasAudio = true, TimeSpan? audioGrace = null) =>
+    public Mp4Recorder NewRecorder(string? output = "take.mp4", TimeSpan? segmentLength = null, bool hasAudio = true, TimeSpan? audioGrace = null, AudioChannels audioChannels = AudioChannels.Mono) =>
         new(Folder, output, segmentLength, overwrite: false, hasAudio, Create, Existing.Contains, _ => FreeSpace, CreateFolder, pauses: Pauses,
-            createJournal: (file, stream) => new RecordingJournal(file, stream, DateTimeOffset.Now, json => Journals[file] = json, () => (1000, "0123")))
+            createJournal: (file, stream) => new RecordingJournal(file, stream, DateTimeOffset.Now, json => Journals[file] = json, () => (1000, "0123")), audioChannels: audioChannels)
         {
             AudioGrace = audioGrace ?? TimeSpan.FromSeconds(10), // longer than any test takes, unless it is about this
             FreeSpaceCheckInterval = TimeSpan.FromMilliseconds(100),
@@ -78,7 +78,7 @@ internal sealed class FakeRecordingFiles
         }
     }
 
-    private IRecordingFile Create(string path, H264EncoderConfig video, byte[] sequenceHeader, bool withAudio)
+    private IRecordingFile Create(string path, H264EncoderConfig video, byte[] sequenceHeader, int audioChannels)
     {
         lock (_lock)
         {
@@ -88,7 +88,7 @@ internal sealed class FakeRecordingFiles
                 throw new IOException($"Could not create {path}");
             }
 
-            var file = new FakeRecordingFile(path, sequenceHeader, withAudio);
+            var file = new FakeRecordingFile(path, sequenceHeader, audioChannels);
             _created.Add(file);
             return file;
         }
@@ -96,16 +96,19 @@ internal sealed class FakeRecordingFiles
 }
 
 /// <summary>One file the recorder wrote. Its audio follows the same rule as an MP4 file's: one continuous run of samples.</summary>
-internal sealed class FakeRecordingFile(string path, byte[] sequenceHeader, bool withAudio) : IRecordingFile
+internal sealed class FakeRecordingFile(string path, byte[] sequenceHeader, int audioChannels) : IRecordingFile
 {
-    private readonly PcmTrack _track = new();
+    private readonly PcmTrack _track = new(Math.Max(1, audioChannels));
     private int _finished;
 
     public string Path { get; } = path;
 
     public byte[] SequenceHeader { get; } = sequenceHeader;
 
-    public bool WithAudio { get; } = withAudio;
+    public bool WithAudio => AudioChannels > 0;
+
+    /// <summary>The audio track's channels, as the recorder asked for them: 0 for none.</summary>
+    public int AudioChannels { get; } = audioChannels;
 
     public long Duration { get; private set; }
 
@@ -141,7 +144,7 @@ internal sealed class FakeRecordingFile(string path, byte[] sequenceHeader, bool
     {
         _track.StartAt(time);
         _track.Add(pcm);
-        Audio.Add((time, pcm.Length / PcmFormat.BytesPerSample));
+        Audio.Add((time, pcm.Length / (PcmFormat.BytesPerSample * Math.Max(1, AudioChannels))));
     }
 
     public void PadAudioTo(long time)
