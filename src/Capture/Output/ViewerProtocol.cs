@@ -46,8 +46,9 @@ internal enum VideoMode
 /// </para>
 /// <para>
 /// Both sides ignore fields they do not know, except that a "configure" request refuses a setting
-/// it does not know, so that a mistyped one changes nothing. A message the capture client does not
-/// understand gets an error with code "invalid".
+/// it does not know, so that a mistyped one changes nothing. A field that is null counts as not
+/// given (<see cref="JsonFields"/>), except where null says something, and in a select's
+/// "sources". A message the capture client does not understand gets an error with code "invalid".
 /// </para>
 /// </summary>
 internal static class ViewerProtocol
@@ -102,6 +103,7 @@ internal static class ViewerProtocol
     public static string? TypeOf(JsonElement message) =>
         message.TryGetProperty("type", out JsonElement type) && type.ValueKind == JsonValueKind.String ? type.GetString() : null;
 
+    /// <summary>The field's string; null if it is missing, null, or not a string.</summary>
     internal static string? GetString(JsonElement message, string name) =>
         message.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }
@@ -328,36 +330,24 @@ internal sealed record SelectRequest(IReadOnlySet<string>? Sources, bool Audio, 
     /// <summary>Throws <see cref="RefusedException"/> if "sources" is not a list of stream ids, "audio" not true or false, or "video" not "h264", "jpeg" or null.</summary>
     public static SelectRequest Parse(JsonElement message)
     {
-        HashSet<string>? sources = null;
-        if (message.TryGetProperty("sources", out JsonElement list))
+        // Without "sources" a viewer gets every stream, so a null (meant as "none", perhaps) is
+        // refused here rather than read as not given, as it is elsewhere.
+        const string sourcesRefusal = "select: sources has to be a list of the state's stream ids.";
+        if (message.TryGetProperty("sources", out JsonElement given) && given.ValueKind == JsonValueKind.Null)
         {
-            sources = list.ValueKind == JsonValueKind.Array && list.EnumerateArray().All(item => item.ValueKind == JsonValueKind.String)
-                ? [.. list.EnumerateArray().Select(item => item.GetString()!)]
-                : throw new RefusedException("select: sources has to be a list of the state's stream ids.");
+            throw new RefusedException(sourcesRefusal);
         }
 
-        bool audio = true;
-        if (message.TryGetProperty("audio", out JsonElement value))
+        string[]? sources = JsonFields.Strings(JsonFields.Get(message, "sources"), sourcesRefusal);
+        bool audio = JsonFields.Bool(JsonFields.Get(message, "audio"), "select: audio has to be true or false.") ?? true;
+        VideoMode? video = JsonFields.Get(message, "video") switch
         {
-            audio = value.ValueKind switch
-            {
-                JsonValueKind.True => true,
-                JsonValueKind.False => false,
-                _ => throw new RefusedException("select: audio has to be true or false."),
-            };
-        }
-
-        VideoMode? video = message.TryGetProperty("video", out JsonElement mode) ? ParseVideoMode(mode) : null;
-        return new SelectRequest(sources, audio, video);
+            null => null,
+            { ValueKind: JsonValueKind.String } mode => ParseVideoMode(mode.GetString()),
+            _ => throw VideoModeRefused(),
+        };
+        return new SelectRequest(sources?.ToHashSet(), audio, video);
     }
-
-    /// <summary>"h264", "jpeg", or null for the capture client's own mode; also what ?video= says.</summary>
-    public static VideoMode? ParseVideoMode(JsonElement value) => value.ValueKind switch
-    {
-        JsonValueKind.Null => null,
-        JsonValueKind.String => ParseVideoMode(value.GetString()),
-        _ => throw VideoModeRefused(),
-    };
 
     /// <summary>"h264", "jpeg" (in any letter case), or null or empty for the capture client's own mode.</summary>
     public static VideoMode? ParseVideoMode(string? text) =>
@@ -432,9 +422,8 @@ internal sealed record CommandRequest(CommandTarget Target, CommandAction Action
         int? screen = null;
         if (t == CommandTarget.Screen)
         {
-            screen = message.TryGetProperty("screen", out JsonElement number) && number.ValueKind == JsonValueKind.Number && number.TryGetInt32(out int n) && n >= 1
-                ? n
-                : throw new RefusedException("Pausing a screen needs \"screen\": its number, as in the sources' screens.");
+            const string needsScreen = "Pausing a screen needs \"screen\": its number, as in the sources' screens.";
+            screen = JsonFields.Int(JsonFields.Get(message, "screen"), needsScreen, min: 1) ?? throw new RefusedException(needsScreen);
         }
 
         if (!message.TryGetProperty("reason", out JsonElement given) || given.ValueKind == JsonValueKind.Null)
@@ -505,19 +494,19 @@ internal sealed record RedactRequest(
             throw new RefusedException($"redact: action has to be {EnumNames.List<RedactAction>()}.");
         }
 
-        int? redaction = WholeNumber(message, "redaction", "redact: redaction has to be the id of one of the state's privacy.redactions.");
-        int? screen = message.TryGetProperty("screen", out JsonElement all) && all.ValueKind == JsonValueKind.String && all.GetString() == "all"
-            ? RedactionPlace.AllScreens
-            : WholeNumber(message, "screen", "redact: screen has to be a screen's number, as in the sources' screens, or \"all\".");
-        if (screen is <= 0 and not RedactionPlace.AllScreens || (screen == RedactionPlace.AllScreens && all.ValueKind == JsonValueKind.Number))
+        int? redaction = JsonFields.Int(JsonFields.Get(message, "redaction"), "redact: redaction has to be the id of one of the state's privacy.redactions.");
+        const string screenRefusal = "redact: screen has to be a screen's number, as in the sources' screens, or \"all\".";
+        int? screen = JsonFields.Get(message, "screen") switch
         {
-            throw new RefusedException("redact: screen has to be a screen's number, as in the sources' screens, or \"all\".");
-        }
+            null => null,
+            { ValueKind: JsonValueKind.String } all when all.GetString() == "all" => RedactionPlace.AllScreens,
+            { } number => JsonFields.Int(number, screenRefusal, min: 1),
+        };
 
-        RedactionKind? kind = Name<RedactionKind>(message, "kind", $"redact: kind has to be {EnumNames.List<RedactionKind>()}.");
-        RedactionVideo? video = Name<RedactionVideo>(message, "video", $"redact: video has to be {EnumNames.List<RedactionVideo>()}.");
-        RedactionColor? color = Name<RedactionColor>(message, "color", $"redact: color has to be {EnumNames.List<RedactionColor>()}.");
-        RedactionAudio? audio = Name<RedactionAudio>(message, "audio", $"redact: audio has to be {EnumNames.List<RedactionAudio>()} (none only for a display redaction).");
+        RedactionKind? kind = JsonFields.Name<RedactionKind>(JsonFields.Get(message, "kind"), $"redact: kind has to be {EnumNames.List<RedactionKind>()}.");
+        RedactionVideo? video = JsonFields.Name<RedactionVideo>(JsonFields.Get(message, "video"), $"redact: video has to be {EnumNames.List<RedactionVideo>()}.");
+        RedactionColor? color = JsonFields.Name<RedactionColor>(JsonFields.Get(message, "color"), $"redact: color has to be {EnumNames.List<RedactionColor>()}.");
+        RedactionAudio? audio = JsonFields.Name<RedactionAudio>(JsonFields.Get(message, "audio"), $"redact: audio has to be {EnumNames.List<RedactionAudio>()} (none only for a display redaction).");
         bool styled = video is not null || color is not null || audio is not null;
 
         DesktopRect? area = ParseArea(message);
@@ -536,32 +525,16 @@ internal sealed record RedactRequest(
         };
     }
 
-    private static T? Name<T>(JsonElement message, string name, string refusal) where T : struct, Enum =>
-        !message.TryGetProperty(name, out JsonElement value) || value.ValueKind == JsonValueKind.Null ? null
-            : (value.ValueKind == JsonValueKind.String ? EnumNames.Parse<T>(value.GetString()) : null) ?? throw new RefusedException(refusal);
-
-    private static int? WholeNumber(JsonElement message, string name, string refusal) =>
-        !message.TryGetProperty(name, out JsonElement value) || value.ValueKind == JsonValueKind.Null ? null
-            : value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number) ? number
-            : throw new RefusedException(refusal);
-
     /// <summary>The area, if the message gives one: all four of left, top, width and height, whole numbers, the size at least 1.</summary>
     private static DesktopRect? ParseArea(JsonElement message)
     {
-        int given = AreaFields.Count(field => message.TryGetProperty(field, out JsonElement value) && value.ValueKind != JsonValueKind.Null);
-        if (given == 0)
+        if (AreaFields.All(field => JsonFields.Get(message, field) is null))
         {
             return null;
         }
 
-        int[] values = new int[AreaFields.Length];
-        for (int i = 0; i < AreaFields.Length; i++)
-        {
-            values[i] = message.TryGetProperty(AreaFields[i], out JsonElement value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number)
-                ? number
-                : throw new RefusedException("redact: the area needs left, top, width and height, each a whole number of pixels.");
-        }
-
+        const string needsAll = "redact: the area needs left, top, width and height, each a whole number of pixels.";
+        int[] values = [.. AreaFields.Select(field => JsonFields.Int(JsonFields.Get(message, field), needsAll) ?? throw new RefusedException(needsAll))];
         return values[2] > 0 && values[3] > 0
             ? new DesktopRect(values[0], values[1], values[2], values[3])
             : throw new RefusedException("redact: width and height have to be more than 0.");
@@ -622,8 +595,8 @@ internal sealed record ConfigureRequest
     /// <summary>The JPEG pictures' quality, 1-100.</summary>
     public int? JpegQuality { get; init; }
 
-    public bool IsEmpty =>
-        FrameRate is null && Camera is null && CameraFrameRate is null && VideoMode is null && Layout is null && AudioDevices is null && BitrateKbps is null && JpegQuality is null;
+    /// <summary>Whether it asks for nothing: every setting is null, as in a new request (so a setting added later is counted too).</summary>
+    public bool IsEmpty => this == new ConfigureRequest();
 
     /// <summary>
     /// Reads and checks every setting; throws <see cref="RefusedException"/>, saying what is wrong,
@@ -644,39 +617,25 @@ internal sealed record ConfigureRequest
                 {
                     // An id, or "none" (also false or null) for no camera.
                     Camera = value.ValueKind is JsonValueKind.False or JsonValueKind.Null ? NoCamera
-                        : Text(value) is { Length: > 0 } id ? id
-                        : throw new RefusedException("camera has to be the id of one of the state's camera.devices, or \"none\"."),
+                        : JsonFields.Text(value, "camera has to be the id of one of the state's camera.devices, or \"none\"."),
                 },
-                "videoMode" => request with
-                {
-                    VideoMode = EnumNames.Parse<VideoMode>(Text(value)) ?? throw new RefusedException($"The video mode has to be {EnumNames.List<VideoMode>()}."),
-                },
-                "layout" => request with
-                {
-                    Layout = EnumNames.Parse<ScreenLayout>(Text(value)) ?? throw new RefusedException($"The layout has to be {EnumNames.List<ScreenLayout>()}."),
-                },
+                "videoMode" => request with { VideoMode = JsonFields.Name<VideoMode>(value, $"The video mode has to be {EnumNames.List<VideoMode>()}.") },
+                "layout" => request with { Layout = JsonFields.Name<ScreenLayout>(value, $"The layout has to be {EnumNames.List<ScreenLayout>()}.") },
                 "audioSource" => request with
                 {
-                    AudioDevices = AudioSelection.For(EnumNames.Parse<AudioSourceKind>(Text(value))
-                        ?? throw new RefusedException($"The audio source has to be {EnumNames.List<AudioSourceKind>()}.")),
+                    AudioDevices = JsonFields.Name<AudioSourceKind>(value, $"The audio source has to be {EnumNames.List<AudioSourceKind>()}.") is { } source
+                        ? AudioSelection.For(source)
+                        : null,
                 },
-                "audioDevices" => request with
-                {
-                    AudioDevices = value.ValueKind == JsonValueKind.Array && value.EnumerateArray().All(entry => entry.ValueKind == JsonValueKind.String)
-                        ? [.. value.EnumerateArray().Select(entry => entry.GetString()!)]
-                        : throw new RefusedException("audioDevices has to be a list of the ids in the state's audio.devices."),
-                },
-                "bitrateKbps" => request with
-                {
-                    BitrateKbps = value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int kbps) && (kbps == AutomaticBitrate || kbps is >= VideoSettings.MinBitrateKbps and <= VideoSettings.MaxBitrateKbps)
-                        ? kbps
-                        : throw new RefusedException($"bitrateKbps has to be a whole number from {VideoSettings.MinBitrateKbps} to {VideoSettings.MaxBitrateKbps}, or {AutomaticBitrate} for automatic."),
-                },
+                "audioDevices" => request with { AudioDevices = JsonFields.Strings(value, "audioDevices has to be a list of the ids in the state's audio.devices.") },
+                "bitrateKbps" => request with { BitrateKbps = BitrateOf(value) },
                 "jpegQuality" => request with
                 {
-                    JpegQuality = value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int quality) && quality is >= VideoSettings.MinJpegQuality and <= VideoSettings.MaxJpegQuality
-                        ? quality
-                        : throw new RefusedException($"jpegQuality has to be a whole number from {VideoSettings.MinJpegQuality} to {VideoSettings.MaxJpegQuality}."),
+                    JpegQuality = JsonFields.Int(
+                        value,
+                        $"jpegQuality has to be a whole number from {VideoSettings.MinJpegQuality} to {VideoSettings.MaxJpegQuality}.",
+                        VideoSettings.MinJpegQuality,
+                        VideoSettings.MaxJpegQuality),
                 },
                 _ => throw new RefusedException($"'{setting.Name}' is not a setting this capture client knows."),
             };
@@ -685,10 +644,14 @@ internal sealed record ConfigureRequest
         return request;
     }
 
-    private static string? Text(JsonElement value) => value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    private static int? FrameRateOf(JsonElement value, string what) =>
+        JsonFields.Int(value, $"{what} has to be a whole number from {VideoSettings.MinFps} to {VideoSettings.MaxFps}.", VideoSettings.MinFps, VideoSettings.MaxFps);
 
-    private static int FrameRateOf(JsonElement value, string what) =>
-        value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int fps) && fps is >= VideoSettings.MinFps and <= VideoSettings.MaxFps
-            ? fps
-            : throw new RefusedException($"{what} has to be a whole number from {VideoSettings.MinFps} to {VideoSettings.MaxFps}.");
+    /// <summary>A bit rate in kbit/s within the limits, or <see cref="AutomaticBitrate"/>.</summary>
+    private static int? BitrateOf(JsonElement value)
+    {
+        string refusal = $"bitrateKbps has to be a whole number from {VideoSettings.MinBitrateKbps} to {VideoSettings.MaxBitrateKbps}, or {AutomaticBitrate} for automatic.";
+        int? kbps = JsonFields.Int(value, refusal, AutomaticBitrate, VideoSettings.MaxBitrateKbps);
+        return kbps is > AutomaticBitrate and < VideoSettings.MinBitrateKbps ? throw new RefusedException(refusal) : kbps;
+    }
 }

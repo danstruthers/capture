@@ -60,7 +60,6 @@ public sealed class ViewerProtocolTests
     [InlineData("""{"bitrateKbps":50}""", "bitrateKbps")]
     [InlineData("""{"bitrateKbps":200000}""", "bitrateKbps")]
     [InlineData("""{"bitrateKbps":"2000"}""", "bitrateKbps")]
-    [InlineData("""{"bitrateKbps":null}""", "bitrateKbps")]
     [InlineData("""{"jpegQuality":0}""", "jpegQuality")]
     [InlineData("""{"jpegQuality":101}""", "jpegQuality")]
     public void A_setting_that_is_not_valid_is_refused_saying_what_is_wrong(string json, string expected)
@@ -68,6 +67,17 @@ public sealed class ViewerProtocolTests
         RefusedException error = Assert.Throws<RefusedException>(() => ConfigureRequest.Parse(Json(json)));
 
         Assert.Contains(expected, error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void A_null_field_is_not_given_except_a_selections_sources()
+    {
+        Assert.True(ConfigureRequest.Parse(Json("""{"bitrateKbps":null,"frameRate":null}""")).IsEmpty);
+        Assert.Equal(new SelectRequest(null, Audio: true), SelectRequest.Parse(Json("""{"type":"select","audio":null}""")));
+        Assert.Null(RedactRequest.Parse(Json("""{"type":"redact","action":"update","redaction":3,"kind":"pci","screen":null}""")).Screen);
+
+        // Without sources a viewer gets every stream: a null is refused, not read as that.
+        Assert.Throws<RefusedException>(() => SelectRequest.Parse(Json("""{"type":"select","sources":null}""")));
     }
 
     [Fact]

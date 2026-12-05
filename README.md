@@ -532,7 +532,9 @@ that is new or was replaced; a client that later selects such a stream gets a ne
 A `select` whose `sources` is not a list of stream ids, whose `audio` is not `true` or `false`,
 or whose `video` is not `h264`, `jpeg` or `null`, is refused with an `invalid` error. Both sides
 ignore fields they do not know, except that `configure` refuses a setting it does not know, so
-that a mistyped one changes nothing.
+that a mistyped one changes nothing. A field that is `null` counts as not given, except where
+`null` says something (`video`: the capture client's mode; `camera`: none), and in `select`'s
+`sources`, where it is refused: not giving `sources` means every stream.
 
 In JPEG mode, media arrives as binary messages: a type byte, the stream number, a 64-bit
 little-endian timestamp in 100 ns units, then the payload.
