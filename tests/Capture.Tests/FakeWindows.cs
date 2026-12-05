@@ -34,6 +34,14 @@ internal sealed class FakeWindows : IWindowSource
         }
     }
 
+    public WindowInfo? Find(nint handle)
+    {
+        lock (_lock)
+        {
+            return _windows.FirstOrDefault(window => window.Handle == handle);
+        }
+    }
+
     public IDisposable Watch(Action changed)
     {
         lock (_lock)

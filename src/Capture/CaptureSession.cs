@@ -9,9 +9,11 @@ namespace Capture;
 /// Wires the pieces together and is what remote-control requests act on.
 /// <para>
 /// There is one video pipeline per stream: one per screen in the separate layout, or a single one
-/// for the whole desktop, and one more for the camera when one is chosen. Each pipeline and the
-/// audio mixer feed both the MP4 recorder and the stream server, so a stream is encoded once
-/// however many outputs use it. Nothing is captured unless something needs it: whenever the
+/// for the whole desktop, the region (--region) or the window (--window), and one more for the
+/// camera when one is chosen. Each pipeline and the audio mixer feed both the MP4 recorder and the
+/// stream server, so a stream is encoded once however many outputs use it. With --camera-inset the
+/// camera's pictures go into a corner of the streams of the screens (<see cref="CameraInset"/>),
+/// and the recorder takes only those. Nothing is captured unless something needs it: whenever the
 /// recording state, the streaming state, the set of viewers or what they watch changes, the
 /// session works out which streams are in use and switches each one's capture on or off to match.
 /// </para>
@@ -54,6 +56,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private readonly TimedList<AudioDeviceInfo> _audioDevices; // the devices connected, for the state
     private readonly TimedList<CameraDevice> _cameras;         // likewise the cameras
     private readonly ConsolePresence _presence;                // the update thread's
+    private readonly CameraInset? _inset;                      // --camera-inset: the camera in a corner of each stream of the screens
 
     // Not disposed: a late change notification may still signal it while the session shuts down.
     private readonly AutoResetEvent _changed = new(false);
@@ -95,6 +98,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         _layout = options.Layout;
         _updateThread = new Thread(UpdateLoop) { IsBackground = true, Name = "session-updates" };
         _videoSettings = options.ToVideoSettings();
+        _inset = options.CameraInset is { } placement ? new CameraInset(placement) : null;
 
         _displays = screens;
         _privacyControl = new PrivacyControl(_privacy, options.Redact, () => _displays, recordingEvent => _recorder!.Note(recordingEvent), options.Audio);
@@ -400,6 +404,11 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
         if (settings.Layout is not null)
         {
+            if (_options.Region is not null || _options.Window is not null)
+            {
+                throw new RefusedException($"layout: the capture client captures {(_options.Region is not null ? "a region of the desktop (--region)" : "a window (--window)")}, not the screens in a layout.");
+            }
+
             LookUpDisplays("layout: ");
         }
 
@@ -431,7 +440,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// Switches between one stream per screen and one stream for the whole desktop. The screens are
     /// looked up again, so this also picks up screens that were added, removed or rearranged. A
     /// recording in progress carries on with the new streams (<see cref="Mp4Recorder.SetSources"/>).
-    /// The camera's stream is not touched.
+    /// The camera's stream is not touched. With a region or a window the layout makes no difference,
+    /// but the stream is still set up again for screens that changed (<see cref="CheckScreens"/>).
     /// </summary>
     public void SetLayout(ScreenLayout layout)
     {
@@ -601,16 +611,43 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private StreamServer Server() =>
         _server ?? throw new RefusedException("The capture client was started without its server (--no-server).");
 
+    /// <summary>
+    /// The streams of the screens: the region (--region) or the window (--window) when one is
+    /// given, otherwise those the layout makes. Throws <see cref="ArgumentException"/> when the
+    /// region cannot be cut from these screens.
+    /// </summary>
+    private IReadOnlyList<CaptureArea> ScreenAreas(ScreenLayout layout, IReadOnlyList<DisplayInfo> displays)
+    {
+        if (_options.Region is { } region)
+        {
+            return [CaptureArea.ForRegion(region, displays)];
+        }
+
+        if (_options.Window is { } window)
+        {
+            // The stream keeps the size the window has now; it is followed from its first picture on.
+            WindowInfo? found = _host.Windows?.List().FirstOrDefault(window.Matches);
+            if (found is null)
+            {
+                Log.Warn($"No window matching {CaptureArea.Describe(window)} can be seen now; its stream is {CaptureArea.UnseenWindowSize.Width}x{CaptureArea.UnseenWindowSize.Height} and says so until one can.");
+            }
+
+            return [CaptureArea.ForWindow(window, found?.Rect, displays)];
+        }
+
+        return CaptureArea.ForLayout(layout, displays);
+    }
+
     private VideoPipeline[] CreateScreenPipelines(ScreenLayout layout, IReadOnlyList<DisplayInfo> displays)
     {
-        IReadOnlyList<CaptureArea> areas = CaptureArea.ForLayout(layout, displays);
+        IReadOnlyList<CaptureArea> areas = ScreenAreas(layout, displays);
         var created = new List<VideoPipeline>();
         try
         {
             foreach (CaptureArea area in areas)
             {
                 IScreenSource capturer = _host.OpenScreen(area, _options.DrawCursor, _options.Capture);
-                created.Add(new VideoPipeline(capturer, _frameRate, _videoSettings, _clock, _host.CreateEncoder, _pauses, _privacy));
+                created.Add(new VideoPipeline(capturer, _frameRate, _videoSettings, _clock, _host.CreateEncoder, _pauses, _privacy, _inset));
             }
         }
         catch
@@ -625,9 +662,18 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
         string screens = string.Join(", ", displays.Select(display => display.Number));
         string plural = displays.Count > 1 ? "s" : string.Empty;
-        Log.Info(layout == ScreenLayout.Desktop
-            ? $"Video: one stream of the whole desktop (screen{plural} {screens})"
-            : $"Video: one stream per screen (screen{plural} {screens})");
+        CaptureArea first = areas[0];
+        Log.Info(first.Kind switch
+        {
+            SourceKind.Region => $"Video: one stream of a region of the desktop, {first.Width}x{first.Height} at {first.Left},{first.Top} (screen{(first.Displays.Count > 1 ? "s" : string.Empty)} {string.Join(", ", first.Displays.Select(display => display.Number))})",
+            SourceKind.Window => $"Video: one stream of the window matching {CaptureArea.Describe(first.Window!)}, {first.Width}x{first.Height}, wherever it is on screen{plural} {screens}",
+            SourceKind.Desktop => $"Video: one stream of the whole desktop (screen{plural} {screens})",
+            _ => $"Video: one stream per screen (screen{plural} {screens})",
+        });
+        if (_inset is not null)
+        {
+            Log.Info($"  With the camera in a corner of {(areas.Count > 1 ? "each" : "the")} stream (--camera-inset {_inset.Placement}), whenever a camera is captured; the camera is not recorded on its own.");
+        }
 
         foreach (VideoPipeline pipeline in created)
         {
@@ -647,7 +693,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         // The camera has its own limit (--camera-max-height), not the screens'.
         VideoSettings settings = _videoSettings with { MaxWidth = null, MaxHeight = _options.CameraMaxHeight };
         ICameraSource capturer = _host.OpenCamera(device, fps, VideoPipeline.MaxOutputSize(settings), modes);
-        var pipeline = new VideoPipeline(capturer, fps, settings, _clock, _host.CreateEncoder, _pauses, _privacy);
+        var pipeline = new VideoPipeline(capturer, fps, settings, _clock, _host.CreateEncoder, _pauses, _privacy, _inset);
         Log.Info("Video: the camera");
         LogPipeline(pipeline);
         if (!CameraDevices.Delivers(capturer.Mode.Fps, fps))
@@ -697,7 +743,9 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         VideoPipeline[] pipelines = _camera.Pipeline is { } camera ? [.. _screens, camera] : _screens;
         _pipelines = pipelines;
         EncodedStream[] streams = [.. pipelines.Select(pipeline => pipeline.Stream)];
-        _recorder.SetSources(streams);
+
+        // With the camera inset in the streams of the screens, it is recorded there, not on its own.
+        _recorder.SetSources(_inset is null ? streams : [.. _screens.Select(pipeline => pipeline.Stream)]);
         _server?.SetSources(streams);
     }
 
@@ -912,12 +960,26 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private void UpdateDemand()
     {
         bool recording = _recorder.WantsMedia;
-        foreach (VideoPipeline pipeline in _pipelines)
+        bool screensCaptured = false;
+        VideoPipeline[] pipelines = _pipelines;
+        foreach (VideoPipeline pipeline in pipelines.Where(pipeline => pipeline.Source.Kind != SourceKind.Camera))
         {
             string id = pipeline.Id;
-            pipeline.SetDemand(
-                h264: recording || (_server?.WantsH264(id) ?? false),
-                jpeg: _server?.WantsJpeg(id) ?? false);
+            bool h264 = recording || (_server?.WantsH264(id) ?? false);
+            bool jpeg = _server?.WantsJpeg(id) ?? false;
+            pipeline.SetDemand(h264, jpeg);
+            screensCaptured |= h264 || jpeg;
+        }
+
+        // The camera: for its own stream, and (--camera-inset) for the insets of the screens'
+        // streams, which the recording has instead of a file of its own.
+        foreach (VideoPipeline camera in pipelines.Where(pipeline => pipeline.Source.Kind == SourceKind.Camera))
+        {
+            string id = camera.Id;
+            camera.SetDemand(
+                h264: (recording && _inset is null) || (_server?.WantsH264(id) ?? false),
+                jpeg: _server?.WantsJpeg(id) ?? false,
+                inset: _inset is not null && screensCaptured);
         }
 
         _audio?.SetActive(_recorder.WantsAudio || (_server?.WantsAudio ?? false));

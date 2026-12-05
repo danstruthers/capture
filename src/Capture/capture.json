@@ -9,6 +9,12 @@
   // "separate": each screen is its own stream. "desktop": all screens in one stream.
   // "layout": "separate",
 
+  // Instead of the screens, only a part of the desktop: "left,top,width,height" in desktop pixels,
+  // or "screen:left,top,width,height" on that screen. Or only one window, followed as it moves: a
+  // title pattern such as "*Notepad*", or "window=<title>; process=<program>", given as "window"
+  // in place of "region". Either is the one stream of the screens; see the README.
+  // "region": "0,0,1280,720",
+
   // Frames per second (1-60). Lower rates use less CPU; viewers can change it while running.
   // "fps": 30,
 
@@ -19,6 +25,11 @@
 
   // The camera's frames per second (1-60), separate from the screens'.
   // "cameraFps": 30,
+
+  // Show the camera in a corner of the screens' streams, so that one file has both, instead of
+  // recording it on its own: "top-left", "top-right", "bottom-left" or "bottom-right", then
+  // optionally "/" and its width as a share of the stream's, 10-50 (25 unless set).
+  // "cameraInset": "bottom-right/25",
 
   // The camera's video is at most this tall, its shape kept. The screens' "maxWidth" and
   // "maxHeight" do not apply to it.

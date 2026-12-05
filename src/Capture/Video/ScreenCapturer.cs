@@ -17,8 +17,9 @@ internal enum CaptureMethod
 }
 
 /// <summary>
-/// Captures a <see cref="CaptureArea"/> (one screen, or several composed into one picture) into a
-/// top-down 32-bit BGRX bitmap and draws the mouse pointer on top.
+/// Captures a <see cref="CaptureArea"/> (one screen, several composed into one picture, or a
+/// rectangle cut from the screens it overlaps) into a top-down 32-bit BGRX bitmap and draws the
+/// mouse pointer on top.
 /// <para>
 /// Media Foundation has no screen source, so the pixels come from the DXGI Desktop Duplication
 /// API, one duplication per screen. Where that is unavailable (rotated screens, some remote and
@@ -43,6 +44,7 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
     private int _hotspotY;
     private Pointer? _drawnPointer; // the pointer as it was drawn into Pixels, if it was
     private bool _hasPicture;       // Pixels holds a whole picture of the area
+    private DesktopRect _readPart;  // the part of the area the picture in Pixels was last read for (Limit)
     private bool _disposed;
 
     public ScreenCapturer(CaptureArea area, bool drawCursor, CaptureMethod method)
@@ -110,6 +112,12 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
 
     public CaptureArea Area => _area;
 
+    /// <summary>All of the area, one to one.</summary>
+    public DesktopView? View => DesktopView.OneToOne(_area.Rect);
+
+    /// <inheritdoc/>
+    public DesktopRect? Limit { get; set; }
+
     public string Id => _area.Id;
 
     public int Number => _area.Number;
@@ -153,7 +161,8 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
     }
 
     /// <summary>
-    /// Captures the area into <see cref="Pixels"/>. Returns false when a screen that had to be
+    /// Captures the area into <see cref="Pixels"/>: all of it, or only the part <see cref="Limit"/>
+    /// says, reading only the screens under that part. Returns false when a screen that had to be
     /// copied with GDI could not be (the lock screen, a UAC prompt, a session switch): that
     /// screen's previous picture stays in place, and <paramref name="errorCode"/> says why. The
     /// other screens of the area are captured either way.
@@ -164,35 +173,50 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
         bool captured = true;
         int duplicated = 0;
         TimeSpan now = Now();
+        DesktopRect wanted = Limit is { } limit ? limit.Intersect(_area.Rect) : _area.Rect;
+
+        // The part of each screen to read: where it is under the part of the area wanted.
+        DesktopRect[] parts = [.. _outputs.Select(output => output.Display.Rect.Intersect(wanted))];
 
         // Queue the GPU copies of every screen first, then read them back, so the transfers overlap.
-        foreach (ScreenOutput output in _outputs)
+        for (int i = 0; i < _outputs.Length; i++)
         {
-            output.Update(now);
+            if (!parts[i].IsEmpty)
+            {
+                _outputs[i].Update(now);
+            }
         }
 
         // Nothing new on any screen, and the pointer where it was drawn: the picture in Pixels is
         // still the right one, so it is neither read nor drawn on again. (A screen copied with GDI
         // cannot say whether it changed, so it always counts as changed.)
         Pointer? pointer = _drawCursor ? FindPointer() : null;
-        if (_hasPicture && pointer == _drawnPointer && _outputs.All(output => output.Ready && !output.ImageChanged))
+        if (_hasPicture && wanted == _readPart && pointer == _drawnPointer
+            && _outputs.Where((_, i) => !parts[i].IsEmpty).All(output => output.Ready && !output.ImageChanged))
         {
             Changed = false;
-            ScreensDuplicated = _outputs.Length;
+            ScreensDuplicated = parts.Count(part => !part.IsEmpty);
             return true;
         }
 
-        foreach (ScreenOutput output in _outputs)
+        for (int i = 0; i < _outputs.Length; i++)
         {
-            if (output.Read(Pixels, Stride, now))
+            DesktopRect part = parts[i];
+            if (part.IsEmpty)
+            {
+                continue;
+            }
+
+            ScreenOutput output = _outputs[i];
+            DisplayInfo display = output.Display;
+            if (output.Read(Pixels, Stride, now, part.Offset(-display.Left, -display.Top)))
             {
                 duplicated++;
                 continue;
             }
 
             const uint rop = SRCCOPY | CAPTUREBLT;
-            DisplayInfo display = output.Display;
-            if (!Win32.BitBlt(_memoryDc, output.X, output.Y, display.Width, display.Height, _screenDc, display.Left, display.Top, rop))
+            if (!Win32.BitBlt(_memoryDc, part.Left - _area.Left, part.Top - _area.Top, part.Width, part.Height, _screenDc, part.Left, part.Top, rop))
             {
                 errorCode = Marshal.GetLastPInvokeError();
                 captured = false;
@@ -210,6 +234,7 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
         ScreensDuplicated = duplicated;
         Changed = true;
         _drawnPointer = pointer;
+        _readPart = wanted;
         _hasPicture = captured; // a screen GDI could not copy kept an old picture: read everything next time
         return captured;
     }

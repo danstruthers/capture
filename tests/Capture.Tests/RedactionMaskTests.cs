@@ -139,6 +139,72 @@ public sealed class RedactionMaskTests
         Assert.Equal(0, Shown(card, Right)[505, 305]);
     }
 
+
+    [Fact]
+    public void A_regions_boxes_are_where_the_redactions_are_in_it_and_a_paused_screen_covers_its_part()
+    {
+        // A region across both screens: from 300 pixels into screen 2 to 200 pixels into screen 1.
+        var privacy = new Privacy(_clock);
+        var region = CaptureArea.ForRegion(new RedactionPlace(new DesktopRect(-340, 100, 540, 200), null), [Display(1, Right), Display(2, Left)]);
+        var mask = RedactionMask.For(region, region.Width, region.Height);
+        privacy.Add(new DesktopRect(-40, 150, 80, 50), RedactionKind.Display);
+        privacy.PauseScreen(2, PauseReason.Break);
+
+        Assert.True(mask.Update(privacy.Screens));
+        Assert.Null(mask.PausedFor(privacy.Screens)); // screen 1 is still shown
+        Assert.Equal(
+            [new DesktopRect(300, 50, 80, 50), new DesktopRect(0, 0, 340, 200)],
+            mask.Boxes.Select(box => box.Rect));
+        Assert.Equal([RedactionMask.Title, PauseCard.Title], mask.Boxes.Select(box => box.Title));
+    }
+
+    [Fact]
+    public void On_a_windows_stream_the_boxes_follow_the_window_and_its_scale()
+    {
+        var privacy = new Privacy(_clock);
+        var mask = new RedactionMask(320, 180, view: null, [(1, Right)]);
+        privacy.Add(new DesktopRect(200, 100, 40, 20), RedactionKind.Display);
+
+        Assert.False(mask.Update(privacy.Screens)); // no window shown yet: nothing to cover
+        Assert.True(mask.IsEmpty);
+
+        // The window at its own size, then moved, then twice as large (shown at half size).
+        Assert.True(mask.Place(DesktopView.OneToOne(new DesktopRect(100, 50, 320, 180))));
+        Assert.Equal(new DesktopRect(100, 50, 40, 20), mask.Boxes.Single().Rect);
+
+        Assert.True(mask.Place(DesktopView.OneToOne(new DesktopRect(150, 50, 320, 180))));
+        Assert.Equal(new DesktopRect(50, 50, 40, 20), mask.Boxes.Single().Rect);
+        Assert.False(mask.Place(DesktopView.OneToOne(new DesktopRect(150, 50, 320, 180)))); // still there
+
+        Assert.True(mask.Place(DesktopView.Fit(new DesktopRect(0, 0, 640, 360), 320, 180)));
+        Assert.Equal(new DesktopRect(100, 50, 20, 10), mask.Boxes.Single().Rect);
+
+        // No window: no boxes, as the picture shows none of the desktop.
+        Assert.True(mask.Place(null));
+        Assert.True(mask.IsEmpty);
+    }
+
+    [Fact]
+    public void A_box_that_only_moves_is_not_drawn_again()
+    {
+        var privacy = new Privacy(_clock);
+        var mask = new RedactionMask(640, 360, DesktopView.OneToOne(Right), [(1, Right)]);
+        privacy.Add(new DesktopRect(100, 100, 200, 80), RedactionKind.Pci);
+        mask.Update(privacy.Screens);
+        var before = new TestPicture(640, 360, fill: 0x80);
+        before.Paint(mask);
+
+        mask.Place(DesktopView.OneToOne(Right with { Left = 50 }));
+        var after = new TestPicture(640, 360, fill: 0x80);
+        after.Paint(mask);
+
+        // The same box, 50 pixels further left.
+        Assert.Equal(new DesktopRect(50, 100, 200, 80), mask.Boxes.Single().Rect);
+        Assert.Equal(before.WhitePixels(new DesktopRect(100, 100, 200, 80)), after.WhitePixels(new DesktopRect(50, 100, 200, 80)));
+        Assert.Equal(0x80, after[260, 150]);
+    }
+
+    private static DisplayInfo Display(int number, DesktopRect rect) => new(number - 1, $@"\.\DISPLAY{number}", rect.Left, rect.Top, rect.Width, rect.Height, number == 1);
     /// <summary>A copy of what the card shows, for a stream of the area's size.</summary>
     private static TestPicture Shown(PauseCard card, DesktopRect area) => TestPicture.Copy(card.Pixels, area.Width, area.Height);
 }

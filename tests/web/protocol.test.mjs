@@ -4,8 +4,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, isDefaultDeviceEntry, parseMediaMessage, pcmSamples, PICTURE_MESSAGE,
-  recordingsAddress, redactMessage, restartMessage, selectMessage,
+  addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, isDefaultDeviceEntry, layoutApplies, parseMediaMessage, pcmSamples, PICTURE_MESSAGE,
+  recordingsAddress, redactionsDrawnOn, redactMessage, restartMessage, selectMessage, SOURCE_KIND,
 } from '../../src/Capture/wwwroot/protocol.js';
 
 test('a binary media message is read by its header', () => {
@@ -60,4 +60,19 @@ test('the default device entries are told apart from the devices', () => {
   assert.equal(isDefaultDeviceEntry({ id: 'default-input' }), true);
   assert.equal(isDefaultDeviceEntry({ id: 'default-output' }), true);
   assert.equal(isDefaultDeviceEntry({ id: '{0.0.1.00000000}.{abc}' }), false);
+});
+
+test('redactions are drawn on screens, the desktop and a region, not on a window or the camera', () => {
+  assert.equal(redactionsDrawnOn({ kind: SOURCE_KIND.screen }), true);
+  assert.equal(redactionsDrawnOn({ kind: SOURCE_KIND.desktop }), true);
+  assert.equal(redactionsDrawnOn({ kind: SOURCE_KIND.region }), true);
+  assert.equal(redactionsDrawnOn({ kind: SOURCE_KIND.window }), false);
+  assert.equal(redactionsDrawnOn({ kind: SOURCE_KIND.camera }), false);
+});
+
+test('the layout cannot be changed while the stream of the screens is a region or a window', () => {
+  assert.equal(layoutApplies(null), true);
+  assert.equal(layoutApplies({ sources: [{ kind: 'screen' }, { kind: 'camera' }] }), true);
+  assert.equal(layoutApplies({ sources: [{ kind: 'region' }, { kind: 'camera' }] }), false);
+  assert.equal(layoutApplies({ sources: [{ kind: 'window' }] }), false);
 });

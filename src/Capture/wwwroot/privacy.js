@@ -3,7 +3,7 @@
 
 import { clearControlError, REMOTE_CONTROL_OFF, sendCommand } from './controls.js';
 import { el, log } from './dom.js';
-import { PAUSE_REASON_LABEL, redactMessage, REDACTION_AUDIO, REDACTION_KIND, REDACTION_KIND_LABEL, REDACTION_VIDEO, SOURCE_KIND } from './protocol.js';
+import { PAUSE_REASON_LABEL, redactionsDrawnOn, redactMessage,REDACTION_AUDIO, REDACTION_KIND, REDACTION_KIND_LABEL, REDACTION_VIDEO, SOURCE_KIND } from './protocol.js';
 import { MIN_REDACTION_SIZE, pointOnDesktop } from './redaction.js';
 import { invalidate } from './render-scheduler.js';
 import { role } from './role.js';
@@ -218,9 +218,9 @@ function sendRedact(action, fields, description) {
   sendRequest(redactMessage(action, fields));
 }
 
-/** The part of the desktop the screens being captured cover, in desktop pixels; null with none. */
+/** The part of the desktop the screens being captured cover, in desktop pixels (a window, whose place moves, aside); null with none. */
 function desktopBounds(state) {
-  const screens = (state?.sources ?? []).filter((source) => source.kind !== SOURCE_KIND.camera);
+  const screens = (state?.sources ?? []).filter(redactionsDrawnOn);
   if (screens.length === 0) {
     return null;
   }

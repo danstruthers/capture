@@ -486,6 +486,28 @@ public sealed unsafe class VideoPipelineTests
         Assert.Equal([true, false], source.ActiveChanges);
     }
 
+    [FactNeeding(Needs.MediaFoundation)]
+    public void A_camera_wanted_only_for_the_insets_is_read_without_encoding_and_hides_them_when_no_longer_wanted()
+    {
+        var source = new FakeFrameSource("camera", kind: SourceKind.Camera);
+        var inset = new CameraInset(new InsetPlacement(InsetCorner.BottomRight, 25));
+        using var frames = new BlockingCollection<EncodedVideoFrame>();
+        using var pipeline = new VideoPipeline(source, TestFrames.Fps, Settings(EncoderPreference.Software), new MediaClock(), inset: inset);
+        pipeline.FrameEncoded += frames.Add;
+        pipeline.Start();
+
+        pipeline.SetDemand(h264: false, jpeg: false, inset: true);
+        Assert.True(pipeline.IsCapturing); // the camera is on, for the person at the PC to know
+        Assert.True(SpinWait.SpinUntil(() => inset.Showing && source.Captures > 5, Patience), "the camera's pictures did not reach the insets");
+        int version = inset.Version;
+        Assert.True(SpinWait.SpinUntil(() => inset.Version > version, Patience), "new pictures do not reach the insets");
+        Assert.Empty(frames); // nothing is encoded for nobody
+
+        pipeline.SetDemand(h264: false, jpeg: false, inset: false);
+        Assert.True(SpinWait.SpinUntil(() => !inset.Showing, Patience), "the insets still show the camera");
+        Assert.True(SpinWait.SpinUntil(() => source.ActiveChanges.LastOrDefault() == false, Patience), "the camera was not closed");
+    }
+
     private static VideoPipeline StartPipeline(
         FakeFrameSource source,
         BlockingCollection<EncodedVideoFrame> frames,

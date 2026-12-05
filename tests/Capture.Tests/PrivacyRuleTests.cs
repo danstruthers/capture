@@ -39,6 +39,18 @@ public sealed class PrivacyRuleTests
     }
 
     [Fact]
+    public void A_window_to_capture_is_named_the_same_way_or_by_its_title_alone()
+    {
+        WindowInfo payment = Window(1, "Checkout - Payment details - Google Chrome", "chrome.exe", Somewhere);
+
+        Assert.True(WindowMatch.Parse("*payment*", bareTitle: true).Matches(payment));
+        Assert.True(WindowMatch.Parse("window=Checkout*; process=chrome", bareTitle: true).Matches(payment));
+        Assert.Equal("window=Checkout*; process=chrome", WindowMatch.Parse("process=chrome; window=Checkout*").ToString());
+        Assert.Throws<FormatException>(() => WindowMatch.Parse("*payment*")); // a rule's patterns are always named
+        Assert.Throws<FormatException>(() => WindowMatch.Parse(" ; ", bareTitle: true));
+    }
+
+    [Fact]
     public void Pause_rules_look_at_the_foreground_window_and_redact_rules_at_every_window()
     {
         PrivacyRule[] rules =

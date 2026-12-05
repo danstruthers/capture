@@ -9,8 +9,12 @@ internal interface IScreenDuplication : IDisposable
     /// <summary>Whether the image taken by the last <see cref="Update"/> differs from the one before.</summary>
     bool ImageChanged { get; }
 
-    /// <summary>Reads the image into <paramref name="destination"/>; false if it could not be read (then duplication counts as lost).</summary>
-    bool Read(IntPtr destination, int destinationStride);
+    /// <summary>
+    /// Reads <paramref name="part"/> of the image (in the screen's own pixels) into
+    /// <paramref name="destination"/>, where the part's top-left pixel goes; false if it could not
+    /// be read (then duplication counts as lost).
+    /// </summary>
+    bool Read(IntPtr destination, int destinationStride, DesktopRect part);
 
     /// <summary>Whether the screen is in HDR mode and its picture is converted to SDR.</summary>
     bool ConvertsHdr { get; }
@@ -55,7 +59,7 @@ internal sealed class ScreenOutput : IDisposable
     private string? _lastFailure;
     private volatile string? _hdrProblem;
 
-    /// <param name="x">Where the screen's picture goes in the area's bitmap, from its left.</param>
+    /// <param name="x">Where the screen's top-left pixel goes in the area's bitmap, from its left: below 0 when the area (a region) begins inside the screen.</param>
     /// <param name="y">Likewise from its top.</param>
     /// <param name="useDuplication">False for --capture gdi: the screen is always copied with GDI.</param>
     /// <param name="create">Sets up duplication: <see cref="DesktopDuplication.TryCreate"/>, unless a test says otherwise.</param>
@@ -123,14 +127,20 @@ internal sealed class ScreenOutput : IDisposable
     }
 
     /// <summary>Reads the image <see cref="Update"/> found into the bitmap; false when there is none, or it could not be read (then duplication is lost, and GDI has to copy the screen).</summary>
-    public bool Read(IntPtr bitmap, int stride, TimeSpan now)
+    public bool Read(IntPtr bitmap, int stride, TimeSpan now) => Read(bitmap, stride, now, new DesktopRect(0, 0, Display.Width, Display.Height));
+
+    /// <summary>
+    /// As <see cref="Read(IntPtr, int, TimeSpan)"/>, but only <paramref name="part"/> of the image,
+    /// in the screen's own pixels, which goes where it lies in the area's bitmap.
+    /// </summary>
+    public bool Read(IntPtr bitmap, int stride, TimeSpan now, DesktopRect part)
     {
         if (!Ready)
         {
             return false;
         }
 
-        if (_duplication!.Read(bitmap + Y * stride + X * 4, stride))
+        if (_duplication!.Read(bitmap + (Y + part.Top) * (nint)stride + (X + part.Left) * 4, stride, part))
         {
             return true;
         }

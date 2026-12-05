@@ -4,7 +4,7 @@
 import { el, log, toggleFullscreen } from './dom.js';
 import { sentence } from './format.js';
 import { redactionHandlers } from './privacy.js';
-import { SOURCE_KIND, VIDEO_MODE } from './protocol.js';
+import { redactionsDrawnOn, SOURCE_KIND, VIDEO_MODE } from './protocol.js';
 import { RedactionLayer } from './redaction.js';
 import { role } from './role.js';
 import { session } from './session.js';
@@ -33,8 +33,13 @@ class Tile {
     this.receiving = false;
     this.waitingSince = performance.now();
 
-    // Redactions are drawn and changed over the screens (not the camera) in the window with the controls.
-    this.layer = role.hasControls && source.kind !== SOURCE_KIND.camera ? new RedactionLayer(this.view, redactionHandlers) : null;
+    // Redactions are drawn and changed over the screens, the desktop and a region (not the camera,
+    // nor a window, which moves) in the window with the controls.
+    this.layer = role.hasControls && redactionsDrawnOn(source) ? new RedactionLayer(this.view, redactionHandlers) : null;
+    if (role.hasControls && source.kind === SOURCE_KIND.window) {
+      this.view.title = "Redactions cannot be drawn on a window's stream: the window moves and is scaled to fit, so a box drawn "
+        + 'here would not stay over what it covered. Redactions made otherwise (Redact all in Privacy, --redact, privacy rules) do cover it.';
+    }
     this.zoom = new Zoom(this.view, [this.video, this.canvas], (scale, x, y) => {
       this.zoomButton.textContent = `${Math.round(scale * 100)}%`;
       this.layer?.setZoom(scale, x, y);

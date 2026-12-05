@@ -7,6 +7,12 @@ namespace Capture.Tests;
 internal sealed class FakeScreen(CaptureArea area) : FakeFrameSource(area.Id, area.Width, area.Height, area.Number, area.Kind), IScreenSource
 {
     public CaptureArea Area { get; } = area;
+
+    /// <summary>All of the area, one to one, unless a test says the picture shows another part of the desktop.</summary>
+    public DesktopView? View { get; set; } = DesktopView.OneToOne(area.Rect);
+
+    /// <summary>What the stream last asked for; the whole picture is captured all the same.</summary>
+    public DesktopRect? Limit { get; set; }
 }
 
 /// <summary>A camera for <see cref="CaptureSession"/> tests, with one mode.</summary>
@@ -39,7 +45,7 @@ internal sealed class FakeSessionHost
         Cameras = [.. cameras.Select((name, i) => new CameraDevice($"camera-id-{i}", name, i + 1))];
         Host = new SessionHost(
             SelectDisplays,
-            (area, _, _) => Keep(new FakeScreen(area)),
+            OpenScreen,
             (device, _, maxSize, _) => Keep(new FakeCamera(device, maxSize ?? (int.MaxValue, int.MaxValue))),
             () => Cameras,
             AudioDevices,
@@ -83,6 +89,16 @@ internal sealed class FakeSessionHost
 
     /// <summary>When set, looking up the screens fails as when Windows lists none at all for a moment.</summary>
     public bool NoScreensForAMoment { get; set; }
+
+    /// <summary>
+    /// A stand-in screen for an area; for a window, the real <see cref="WindowCapturer"/> over a
+    /// stand-in of the whole desktop (which is what <see cref="Screens"/> lists), following
+    /// <see cref="Windows"/>.
+    /// </summary>
+    private IScreenSource OpenScreen(CaptureArea area, bool drawCursor, CaptureMethod method) =>
+        area.Kind == SourceKind.Window
+            ? new WindowCapturer(area, Keep(new FakeScreen(CaptureArea.ForDesktop(area.Displays))), Windows, new WindowFollower(Windows, area.Window!, TimeSpan.Zero))
+            : Keep(new FakeScreen(area));
 
     private IReadOnlyList<DisplayInfo> SelectDisplays(IReadOnlyCollection<int>? numbers) =>
         ScreensMissing is { } missing ? throw new ArgumentException(missing)

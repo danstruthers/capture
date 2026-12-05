@@ -57,6 +57,10 @@ internal sealed class Options
                 (o, name, value) => o.Layout = ParseEnum<ScreenLayout>(name, value)),
             List("--screens", "<list>", "Which screens to capture, e.g. 1,3, or all (default: all). --list-devices shows the numbers.",
                 (o, name, value) => o.ParseScreens(name, value), o => o.Screens.Clear()),
+            Value("--region", "<area>", "Capture only this part of the desktop, as the one stream of the screens (in place of the layout's): left,top,width,height in desktop pixels; screen:left,top,width,height on that screen; or a screen's number for all of it. At least 64x64; parts on no screen are black. none for the screens as the layout has them (default).",
+                (o, name, value) => o.Region = ParseRegion(name, value)),
+            Value("--window", "<pattern>", "Capture only this window, as the one stream of the screens, following it as it moves: a title pattern (* and ? as in --privacy-rule), or \"window=<title>; process=<program>\". The first such window is taken; the stream keeps the size it has then, and shows WINDOW NOT FOUND while none can be seen. It is the desktop where the window is: whatever is over it shows too. none for no window (default).",
+                (o, name, value) => o.Window = ParseWindow(name, value)),
             List("--redact", "<area>", "Always hide this part of the screens, in every recording and for every viewer, leaving the sound alone (repeatable; viewers cannot remove it): left,top,width,height in desktop pixels; screen:left,top,width,height on that screen; a screen's number for all of it; or all. Then optionally how: /black (the default), /white, /gray or /blur. E.g. 1:0,1040,1920,40/gray.",
                 (o, name, value) => o.Redact.Add(ParseRedaction(name, value)), o => o.Redact.Clear()),
             List("--privacy-rule", "<rule>", "Keep windows out of the capture by themselves (repeatable): \"pause:<reason>; window=<title>; process=<program>\" pauses the recording while such a window is in the foreground; \"redact:<kind>/<look>; window=...; process=...\" covers every such window, following it, as a redaction viewers cannot remove. Give window=, process= or both; * and ? match any text and one character. E.g. \"redact:pci/blur; window=*Payment*\" or \"pause:pci; process=keepass.exe\". See Privacy rules in the README.",
@@ -94,6 +98,8 @@ internal sealed class Options
                 (o, name, value) => o.CameraFps = ParseInt(name, value, VideoSettings.MinFps, VideoSettings.MaxFps)),
             Value("--camera-max-height", "<px>", $"The camera's video is at most this tall, its shape kept (default: {DefaultCameraMaxHeight}). The screens' --max-width and --max-height do not apply to it.",
                 (o, name, value) => o.CameraMaxHeight = ParseInt(name, value, VideoSize.MinSide, VideoSize.MaxEncodeHeight)),
+            Value("--camera-inset", "<corner>", $"Show the camera in a corner of the screens' streams, so that one file has both, instead of recording it on its own: top-left, top-right, bottom-left or bottom-right, then optionally /percent of the stream's width, {InsetPlacement.MinPercent}-{InsetPlacement.MaxPercent} (default {InsetPlacement.DefaultPercent}), e.g. bottom-right/25. Viewers can still watch the camera on its own. none for no inset (default).",
+                (o, name, value) => o.CameraInset = ParseCameraInset(name, value)),
         ]),
         ("Audio",
         [
@@ -201,6 +207,12 @@ internal sealed class Options
     /// <summary>Screen numbers to capture; empty means all.</summary>
     public List<int> Screens { get; } = [];
 
+    /// <summary>--region: the part of the desktop that is the one stream of the screens; null for the layout's streams.</summary>
+    public RedactionPlace? Region { get; private set; }
+
+    /// <summary>--window: the window that is the one stream of the screens, followed as it moves; null for the layout's streams.</summary>
+    public WindowMatch? Window { get; private set; }
+
     /// <summary>The areas always hidden (--redact), as given: blank in a colour, or blurred.</summary>
     public List<FixedRedaction> Redact { get; } = [];
 
@@ -233,6 +245,9 @@ internal sealed class Options
     public string? CameraSelector { get; private set; }
 
     public int CameraFps { get; private set; } = DefaultFps;
+
+    /// <summary>--camera-inset: where the camera goes in the streams of the screens, which then record it in place of a file of its own; null for no inset.</summary>
+    public InsetPlacement? CameraInset { get; private set; }
 
     public int CameraMaxHeight { get; private set; } = DefaultCameraMaxHeight;
 
@@ -686,6 +701,63 @@ internal sealed class Options
         return camera.ToLowerInvariant() is "none" or "off" or "false" ? null : camera;
     }
 
+    /// <summary>Whether a value says "none" for an option whose default is nothing (or false in the configuration file), so that the command line can undo the file.</summary>
+    private static bool IsNone(string text) => text.Trim().ToLowerInvariant() is "none" or "off" or "false";
+
+    private static RedactionPlace? ParseRegion(string name, string text)
+    {
+        if (IsNone(text))
+        {
+            return null;
+        }
+
+        try
+        {
+            RedactionPlace place = RedactionPlace.Parse(text);
+            return place.Screen == RedactionPlace.AllScreens
+                ? throw new FormatException("all is the whole desktop: use --layout desktop")
+                : place;
+        }
+        catch (FormatException ex)
+        {
+            throw new ArgumentException($"{name} must be left,top,width,height, screen:left,top,width,height or a screen number ({ex.Message}; got '{text}').", ex);
+        }
+    }
+
+    private static WindowMatch? ParseWindow(string name, string text)
+    {
+        if (IsNone(text))
+        {
+            return null;
+        }
+
+        try
+        {
+            return WindowMatch.Parse(ParseText(name, text), bareTitle: true);
+        }
+        catch (FormatException ex)
+        {
+            throw new ArgumentException($"{name} must be a title pattern, or window=<pattern> and/or process=<pattern> separated by ; ({ex.Message}; got '{text}').", ex);
+        }
+    }
+
+    private static InsetPlacement? ParseCameraInset(string name, string text)
+    {
+        if (IsNone(text))
+        {
+            return null;
+        }
+
+        try
+        {
+            return InsetPlacement.Parse(text);
+        }
+        catch (FormatException ex)
+        {
+            throw new ArgumentException($"{name} must be a corner ({string.Join(", ", InsetPlacement.CornerNames)}), then optionally /percent ({ex.Message}; got '{text}').", ex);
+        }
+    }
+
     private static IPAddress ParseAddress(string name, string text)
     {
         if (text.Equals("localhost", StringComparison.OrdinalIgnoreCase))
@@ -951,6 +1023,16 @@ internal sealed class Options
         if (CertificatePassword is not null && CertificateFile is null)
         {
             throw new ArgumentException("--cert-password is the password of a --cert file, and no --cert was given.");
+        }
+
+        if (Region is not null && Window is not null)
+        {
+            throw new ArgumentException("--region and --window both say what the stream of the screens is; give one of them.");
+        }
+
+        if ((Region is not null || Window is not null) && Screens.Count > 0)
+        {
+            throw new ArgumentException($"--screens does not go with {(Region is not null ? "--region" : "--window")}, which {(Region is not null ? "is cut from the screens it covers" : "is followed over every screen")}.");
         }
 
         if (CopyTo is not null && string.Equals(Path.TrimEndingDirectorySeparator(CopyTo), Path.TrimEndingDirectorySeparator(RecordingFolder), StringComparison.OrdinalIgnoreCase))

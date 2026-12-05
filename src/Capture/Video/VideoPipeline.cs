@@ -127,6 +127,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private volatile int _jpegQuality;
     private volatile bool _wantH264;
     private volatile bool _wantJpeg;
+    private volatile bool _wantInset; // the camera's, with --camera-inset: the screens' streams paint it
     private bool _sourceActive; // the capture thread's: what the source was last told by SetActive
     private volatile bool _stopping;
     private volatile bool _disposed;
@@ -148,6 +149,10 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// What else to keep out of the stream: for a screen stream (an <see cref="IScreenSource"/>),
     /// the redactions and the screens paused on their own; for the camera, whether it is paused.
     /// </param>
+    /// <param name="inset">
+    /// With --camera-inset: for a stream of the screens, the camera picture it paints in a corner;
+    /// for the camera, where it puts what it shows for them, while they want it (<see cref="SetDemand"/>).
+    /// </param>
     public VideoPipeline(
         IFrameSource source,
         int fps,
@@ -155,7 +160,8 @@ internal sealed unsafe class VideoPipeline : IDisposable
         MediaClock clock,
         Func<H264EncoderConfig, EncoderPreference, H264Encoder>? createEncoder = null,
         PauseTimeline? pauses = null,
-        Privacy? privacy = null)
+        Privacy? privacy = null,
+        CameraInset? inset = null)
     {
         _settings = settings;
         _clock = clock;
@@ -165,7 +171,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
         try
         {
             (_width, _height) = ChooseOutputSize(source.Width, source.Height, source.Name, settings);
-            _privacy = new StreamPrivacy(source, pauses, privacy);
+            _privacy = new StreamPrivacy(source, pauses, privacy, inset);
             var request = new EncodingRequest(fps, settings.BitrateBps);
             _converter = VideoConverter.ToNv12(_capturer.Width, _capturer.Height, _width, _height, ConfigFor(request).Bt709);
             _h264 = new H264EncoderSlot(request, ConfigFor, settings.Encoder, source.Name, OnFrameEncoded, createEncoder);
@@ -203,7 +209,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
     public IFrameSource Source => _capturer;
 
     /// <summary>Whether anything is using this stream, so that it is being captured.</summary>
-    public bool IsCapturing => _wantH264 || _wantJpeg;
+    public bool IsCapturing => _wantH264 || _wantJpeg || _wantInset;
 
     /// <summary>The configuration of the H.264 stream being produced.</summary>
     public H264EncoderConfig Config => _h264.Config;
@@ -230,8 +236,12 @@ internal sealed unsafe class VideoPipeline : IDisposable
         _captureThread.Start();
     }
 
-    /// <summary>Says which outputs currently have someone using them. With neither, capture stops.</summary>
-    public void SetDemand(bool h264, bool jpeg)
+    /// <summary>
+    /// Says which outputs currently have someone using them, and (for the camera, with
+    /// --camera-inset) whether the streams of the screens are captured, so that their insets want
+    /// its pictures. With none of them, capture stops.
+    /// </summary>
+    public void SetDemand(bool h264, bool jpeg, bool inset = false)
     {
         if (_disposed)
         {
@@ -246,11 +256,12 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
         _wantH264 = h264;
         _wantJpeg = jpeg;
+        _wantInset = inset;
 
         try
         {
             // The capture thread opens or closes the source: only it knows whether the stream is paused.
-            if (h264 || jpeg)
+            if (h264 || jpeg || inset)
             {
                 _demand.Set();
             }
@@ -392,12 +403,20 @@ internal sealed unsafe class VideoPipeline : IDisposable
             bool h264HasPicture = false;
             bool jpegHasPicture = false;
             long jpegSentAt = 0;
+            bool insetHasPicture = false; // the camera's: whether the screens' insets have what it shows now
 
             while (!_stopping)
             {
                 bool wantH264 = _wantH264;
                 bool wantJpeg = _wantJpeg;
-                if (!wantH264 && !wantJpeg)
+                bool wantInset = _wantInset;
+                if (!wantInset && insetHasPicture)
+                {
+                    _privacy.HideInset();
+                    insetHasPicture = false;
+                }
+
+                if (!wantH264 && !wantJpeg && !wantInset)
                 {
                     // Nobody is recording or watching: leave the source alone until someone is. The
                     // wait is bounded because SetDemand can reset the event just after Dispose set it.
@@ -472,10 +491,23 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 long interval = MediaClock.TicksPerSecond / FrameRate;
                 if (!hasPicture)
                 {
-                    // A camera that is still starting: nothing to send yet, not even black.
+                    // A camera that is still starting: nothing to send yet, not even black, nor in the insets.
+                    if (insetHasPicture)
+                    {
+                        _privacy.HideInset();
+                        insetHasPicture = false;
+                    }
+
                     Interlocked.Add(ref _counts.CaptureTicks, capturedAt - started);
                     next = now + interval;
                     continue;
+                }
+
+                if (wantInset && (changed || !insetHasPicture))
+                {
+                    // The camera, for the screens' insets: what its own stream shows, picture or card.
+                    _privacy.ShowInInset();
+                    insetHasPicture = true;
                 }
 
                 if (!changed)

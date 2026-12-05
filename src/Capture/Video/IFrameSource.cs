@@ -65,11 +65,29 @@ internal interface IFrameSource : IDisposable
     void SetActive(bool active);
 }
 
-/// <summary>A screen, or the whole desktop: <see cref="ScreenCapturer"/>, or a stand-in in tests.</summary>
+/// <summary>
+/// A part of the desktop: a screen, the whole desktop or a region (<see cref="ScreenCapturer"/>),
+/// a window followed as it moves (<see cref="WindowCapturer"/>), or a stand-in in tests.
+/// </summary>
 internal interface IScreenSource : IFrameSource
 {
-    /// <summary>The part of the desktop it shows.</summary>
+    /// <summary>The part of the desktop it shows; for a window, where the window was when its stream began.</summary>
     CaptureArea Area { get; }
+
+    /// <summary>
+    /// The part of the desktop the picture in <see cref="IFrameSource.Pixels"/> shows, and where in
+    /// it: all of <see cref="Area"/>, one to one, but for a window; null while it shows none of the
+    /// desktop (no window to follow). Redactions and paused screens are placed by it. Valid until
+    /// the next <see cref="IFrameSource.Capture"/>.
+    /// </summary>
+    DesktopView? View { get; }
+
+    /// <summary>
+    /// The part of <see cref="Area"/>, in desktop pixels, that the next captures need; null for all
+    /// of it. The rest of the picture may be left as it was. A window's stream sets it on the
+    /// desktop it is cut from, so that only the screens under the window are read.
+    /// </summary>
+    DesktopRect? Limit { get; set; }
 }
 
 /// <summary>A camera: <see cref="CameraCapturer"/>, or a stand-in in tests.</summary>
@@ -93,4 +111,10 @@ internal enum SourceKind
     Screen,
     Desktop,
     Camera,
+
+    /// <summary>A rectangle of the desktop (--region).</summary>
+    Region,
+
+    /// <summary>A window, followed as it moves (--window).</summary>
+    Window,
 }

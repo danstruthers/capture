@@ -199,7 +199,12 @@ public sealed class ViewerProtocolTests
             Recording: new RecordingInfo(RecordingState.Paused, ["a.mp4"], @"C:\Users\me\Videos\Capture", 1.5, 2048, null, PauseReason: PauseReason.Pci),
             Streaming: new StreamingInfo(StreamingState.Streaming, 1, 2),
             Video: new VideoInfo(VideoMode.H264, 30, 60),
-            Sources: [new SourceInfo("screen1", 1, SourceKind.Screen, "Screen 1", [1], true, 0, 0, 2560, 1440, 2560, 1440, 30, 7741, true, 1, "GDI", "Microsoft H264 Encoder MFT", false, "the PC is locked or showing a secure prompt", "DELL U2720Q")],
+            Sources:
+            [
+                new SourceInfo("screen1", 1, SourceKind.Screen, "Screen 1", [1], true, 0, 0, 2560, 1440, 2560, 1440, 30, 7741, true, 1, "GDI", "Microsoft H264 Encoder MFT", false, "the PC is locked or showing a secure prompt", "DELL U2720Q"),
+                new SourceInfo("region", 101, SourceKind.Region, "Region", [1, 2], false, -320, 0, 1280, 720, 1280, 720, 30, 2000, true, 0, "GDI", "Microsoft H264 Encoder MFT", false, null),
+                new SourceInfo("window", 102, SourceKind.Window, "Window \"*Notepad*\"", [1, 2], false, 100, 50, 800, 600, 800, 600, 30, 2000, true, 0, "GDI", "Microsoft H264 Encoder MFT", false, "no window matching \"*Notepad*\" can be seen"),
+            ],
             Audio: new AudioInfo(true, "microphone", ["default-input"], 8000, AudioChannels.Split,
                 [new AudioDeviceEntry("default-input", AudioDeviceKind.Input, "Default recording device", "Microphone", false, true, true, AudioDeviceStatus.Capturing, null, "48000 Hz, 1 ch")]),
             Camera: new CameraState(@"\\?\usb#cam", 30, "NV12 1920x1080 at 30 fps", null, [new CameraEntry(@"\\?\usb#cam", "USB Live Camera", true)]),
@@ -235,7 +240,7 @@ public sealed class ViewerProtocolTests
         Assert.Equal(["default", "device", "format", "id", "kind", "name", "present", "problem", "selected", "status"], device.EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal("input", device.GetProperty("kind").GetString());
         Assert.Equal("capturing", device.GetProperty("status").GetString());
-        Assert.Equal("screen", json.GetProperty("sources")[0].GetProperty("kind").GetString());
+        Assert.Equal(["screen", "region", "window"], json.GetProperty("sources").EnumerateArray().Select(source => source.GetProperty("kind").GetString()));
 
         JsonElement camera = json.GetProperty("camera");
         Assert.Equal(["devices", "frameRate", "mode", "problem", "selected"], camera.EnumerateObject().Select(p => p.Name).Order());

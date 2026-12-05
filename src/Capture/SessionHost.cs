@@ -11,7 +11,7 @@ namespace Capture;
 /// screens, cameras or devices.
 /// </summary>
 /// <param name="SelectDisplays">The screens the options name (none: all), in order; throws <see cref="ArgumentException"/> for one that is not there, and <see cref="InvalidOperationException"/> when Windows lists none at all (for a moment, while the screens change).</param>
-/// <param name="OpenScreen">A source for a screen or the desktop: the area, whether to draw the mouse pointer, and the method.</param>
+/// <param name="OpenScreen">A source for a screen, the desktop, a region or a window: the area, whether to draw the mouse pointer, and the method.</param>
 /// <param name="OpenCamera">A source for a camera: the device, the frame rate, the largest video size, and its modes when they are known already (then it opens only once pictures are wanted).</param>
 /// <param name="ListCameras">The cameras connected now.</param>
 /// <param name="AudioEndpoints">The audio devices.</param>
@@ -33,11 +33,20 @@ internal sealed record SessionHost(
     /// <summary>This machine's screens, cameras, audio devices and encoders, its console window, and its power settings.</summary>
     public static SessionHost Real { get; } = new(
         DisplayInfo.Select,
-        (area, drawCursor, method) => new ScreenCapturer(area, drawCursor, method),
+        OpenScreenOrWindow,
         (device, fps, maxSize, modes) => new CameraCapturer(device, fps, maxSize, modes),
         CameraDevices.Enumerate,
         AudioDevices.System,
         KeepAwake: ConsolePresence.KeepSystemAwake,
         ShowTitle: ConsolePresence.SetConsoleTitle,
         Windows: DesktopWindows.Instance);
+
+    /// <summary>
+    /// A capture of a screen, the desktop or a region; for a window, a capture of every screen it
+    /// can be on, cut to the window wherever it is (<see cref="WindowCapturer"/>).
+    /// </summary>
+    private static IScreenSource OpenScreenOrWindow(CaptureArea area, bool drawCursor, CaptureMethod method) =>
+        area.Kind == SourceKind.Window
+            ? new WindowCapturer(area, new ScreenCapturer(CaptureArea.ForDesktop(area.Displays), drawCursor, method), DesktopWindows.Instance)
+            : new ScreenCapturer(area, drawCursor, method);
 }

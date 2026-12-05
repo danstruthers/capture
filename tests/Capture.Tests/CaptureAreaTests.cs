@@ -117,6 +117,53 @@ public class CaptureAreaTests
         Assert.Contains("No screen", Assert.Throws<InvalidOperationException>(() => DisplayInfo.Select([], null)).Message);
     }
 
+
+    [Fact]
+    public void A_region_is_cut_from_the_screens_it_overlaps()
+    {
+        // Across the two screens, in desktop pixels.
+        CaptureArea across = CaptureArea.ForRegion(new RedactionPlace(new DesktopRect(-200, 100, 1000, 600), null), [Primary, Left]);
+        Assert.Equal(("region", CaptureArea.RegionNumber, "Region", SourceKind.Region), (across.Id, across.Number, across.Name, across.Kind));
+        Assert.Equal(new DesktopRect(-200, 100, 1000, 600), across.Rect);
+        Assert.Equal([Primary, Left], across.Displays);
+        Assert.False(across.IsPrimary);
+        Assert.Null(across.Monitor);
+
+        // On a screen: it moves with the screen. An odd size loses a pixel.
+        CaptureArea onLeft = CaptureArea.ForRegion(RedactionPlace.Parse("2:10,20,641,361"), [Primary, Left]);
+        Assert.Equal(new DesktopRect(-1910, 20, 640, 360), onLeft.Rect);
+        Assert.Equal([Left], onLeft.Displays);
+
+        // A whole screen.
+        Assert.Equal(Primary.Rect, CaptureArea.ForRegion(RedactionPlace.Parse("1"), [Primary, Left]).Rect);
+    }
+
+    [Theory]
+    [InlineData("3:0,0,640,360", "screen 3, which is not there")]
+    [InlineData("0,0,40,360", "at least 64x64")]
+    [InlineData("5000,0,640,360", "on none of the screens")]
+    public void A_region_that_cannot_be_captured_is_refused(string region, string expected)
+    {
+        Assert.Contains(expected, Assert.Throws<ArgumentException>(() => CaptureArea.ForRegion(RedactionPlace.Parse(region), [Primary, Left])).Message);
+    }
+
+    [Fact]
+    public void A_windows_stream_keeps_the_size_the_window_has_as_it_begins()
+    {
+        var notepad = new WindowMatch("*Notepad*", null);
+
+        CaptureArea seen = CaptureArea.ForWindow(notepad, new DesktopRect(-500, 40, 801, 600), [Primary, Left]);
+        Assert.Equal(("window", CaptureArea.WindowNumber, SourceKind.Window), (seen.Id, seen.Number, seen.Kind));
+        Assert.Equal(new DesktopRect(-500, 40, 800, 600), seen.Rect);
+        Assert.Equal("Window \"*Notepad*\"", seen.Name);
+        Assert.Same(notepad, seen.Window);
+        Assert.Equal([Primary, Left], seen.Displays); // it can go to any of them
+
+        CaptureArea unseen = CaptureArea.ForWindow(new WindowMatch(null, "notepad"), null, [Primary]);
+        Assert.Equal((1280, 720), (unseen.Width, unseen.Height));
+        Assert.Equal("Window process=notepad", unseen.Name);
+        Assert.False(unseen.IsPrimary);
+    }
     private static (int Width, int Height) OutputSize(CaptureArea area, VideoSettings settings) =>
         VideoPipeline.ChooseOutputSize(area.Width, area.Height, area.Name, settings);
 }

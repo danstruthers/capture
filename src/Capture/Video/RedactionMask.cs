@@ -9,7 +9,14 @@ internal readonly record struct MaskBox(DesktopRect Rect, string Title, string? 
 /// it), blank in its colour or the picture blurred beyond reading (<see cref="RedactionBlur"/>);
 /// for each screen in it paused on its own, a black box with "PAUSED" and the reason. A redaction
 /// over two screens is a box on each of them. A blank box is drawn once and copied over every
-/// picture; a blurred one is made from each picture, with its text drawn once.
+/// picture (and moved, not drawn again, when only its place changes); a blurred one is made from
+/// each picture, with its text drawn once.
+/// <para>
+/// Boxes go where the picture shows their part of the desktop (<see cref="DesktopView"/>): one to
+/// one for a screen, the desktop or a region; for a window, wherever the window is now and scaled
+/// as it is, so the stream says where each picture shows (<see cref="Update(ScreenPrivacy, DesktopView?)"/>).
+/// A picture that shows none of the desktop gets no boxes.
+/// </para>
 /// <para>
 /// A stream all of whose screens are paused shows the PAUSED card instead, and does not read the
 /// screens at all (<see cref="PausedFor"/>). The card is made from the last picture read, so a
@@ -22,28 +29,39 @@ internal sealed unsafe class RedactionMask
 {
     public const string Title = "REDACTED";
 
-    private readonly DesktopRect _area;
+    private readonly int _width;
     private readonly IReadOnlyList<(int Number, DesktopRect Rect)> _screens;
     private readonly int _block;
-    private int _version = -1;
+    private DesktopView? _view;
+    private ScreenPrivacy? _privacy; // the last followed
     private Box[] _boxes = [];
 
     // The screens paused on their own while the stream was still being read: what the last picture
     // holds of them was read during their pause, so they stay covered when the whole stream pauses.
     private HashSet<int> _readWhilePaused = [];
 
-    /// <param name="area">The part of the desktop the stream shows; its pictures are this size.</param>
+    /// <param name="area">The part of the desktop the stream shows, one to one; its pictures are this size.</param>
     /// <param name="screens">The screens in it, by number.</param>
     public RedactionMask(DesktopRect area, IReadOnlyList<(int Number, DesktopRect Rect)> screens)
+        : this(area.Width, area.Height, DesktopView.OneToOne(area), screens)
     {
-        _area = area;
+    }
+
+    /// <param name="width">The width of the stream's pictures.</param>
+    /// <param name="height">Their height.</param>
+    /// <param name="view">What part of the desktop they show, and where; null for none (yet).</param>
+    /// <param name="screens">The screens the stream is cut from, by number.</param>
+    public RedactionMask(int width, int height, DesktopView? view, IReadOnlyList<(int Number, DesktopRect Rect)> screens)
+    {
+        _width = width;
+        _view = view;
         _screens = screens;
-        _block = RedactionBlur.BlockFor(screens.Count > 0 ? screens.Min(screen => screen.Rect.Height) : area.Height);
+        _block = RedactionBlur.BlockFor(screens.Count > 0 ? screens.Min(screen => screen.Rect.Height) : height);
     }
 
     /// <summary>The mask of a stream showing <paramref name="area"/>, whose pictures are <paramref name="width"/> by <paramref name="height"/>.</summary>
     public static RedactionMask For(CaptureArea area, int width, int height) =>
-        new(new DesktopRect(area.Left, area.Top, width, height), [.. area.Displays.Select(display => (display.Number, display.Rect))]);
+        new(width, height, DesktopView.OneToOne(new DesktopRect(area.Left, area.Top, width, height)), [.. area.Displays.Select(display => (display.Number, display.Rect))]);
 
     /// <summary>Whether there is nothing to paint.</summary>
     public bool IsEmpty => _boxes.Length == 0;
@@ -75,14 +93,25 @@ internal sealed unsafe class RedactionMask
     }
 
     /// <summary>Follows <paramref name="privacy"/>; returns whether the boxes on this picture changed, so that it has to be sent again.</summary>
-    public bool Update(ScreenPrivacy privacy)
+    public bool Update(ScreenPrivacy privacy) => Update(privacy, _view);
+
+    /// <summary>
+    /// Follows <paramref name="privacy"/>, on pictures that show <paramref name="view"/> (the
+    /// stream's source says, for each picture: <see cref="IScreenSource.View"/>); returns whether
+    /// the boxes changed, so that the picture has to be sent again.
+    /// </summary>
+    public bool Update(ScreenPrivacy privacy, DesktopView? view)
     {
-        if (privacy.Version == _version)
+        if (ReferenceEquals(privacy, _privacy) || (_privacy is not null && privacy.Version == _privacy.Version))
         {
-            return false;
+            if (view == _view)
+            {
+                return false;
+            }
         }
 
-        _version = privacy.Version;
+        _privacy = privacy;
+        _view = view;
         var wanted = new List<MaskBox>();
         foreach (Redaction redaction in privacy.Redactions)
         {
@@ -115,15 +144,21 @@ internal sealed unsafe class RedactionMask
             return false; // none of the changes is over this stream
         }
 
-        _boxes = [.. wanted.Select(spec => _boxes.FirstOrDefault(box => box.Spec == spec) ?? new Box(spec))];
+        _boxes = [.. wanted.Select(spec => _boxes.FirstOrDefault(box => box.Spec == spec) ?? _boxes.FirstOrDefault(box => box.CanMoveTo(spec))?.MovedTo(spec) ?? new Box(spec))];
         Version++;
         return true;
     }
 
-    /// <summary>Paints the boxes over a picture of the stream: top-down BGRX, the size of the area.</summary>
+    /// <summary>
+    /// Follows the part of the desktop the pictures show from now on, with the privacy last
+    /// followed; returns whether the boxes moved. A window's stream calls it for each picture.
+    /// </summary>
+    public bool Place(DesktopView? view) => _privacy is not null ? Update(_privacy, view) : SetView(view);
+
+    /// <summary>Paints the boxes over a picture of the stream: top-down BGRX, the stream's size.</summary>
     public void Paint(byte* pixels)
     {
-        int stride = _area.Width * 4;
+        int stride = _width * 4;
         foreach (Box box in _boxes)
         {
             DesktopRect rect = box.Spec.Rect;
@@ -146,10 +181,13 @@ internal sealed unsafe class RedactionMask
     }
 
     /// <summary>The part of a desktop rectangle on this stream's pictures, in their pixels; null if none.</summary>
-    private DesktopRect? OnPicture(DesktopRect desktop)
+    private DesktopRect? OnPicture(DesktopRect desktop) => _view?.ToPicture(desktop);
+
+    /// <summary>Takes the view before there is any privacy to follow: there are no boxes to move yet.</summary>
+    private bool SetView(DesktopView? view)
     {
-        DesktopRect rect = desktop.Intersect(_area);
-        return rect.IsEmpty ? null : rect.Offset(-_area.Left, -_area.Top);
+        _view = view;
+        return false;
     }
 
     /// <summary>The grey levels of a blank box: inside, its edge, and its text, which stands out against the inside.</summary>
@@ -198,7 +236,24 @@ internal sealed unsafe class RedactionMask
             }
         }
 
+        /// <summary>The same box somewhere else: what was drawn for it is kept.</summary>
+        private Box(Box drawn, MaskBox spec)
+        {
+            Spec = spec;
+            Pixels = drawn.Pixels;
+            _coverage = drawn._coverage;
+            _bandTop = drawn._bandTop;
+            _bandHeight = drawn._bandHeight;
+        }
+
         public MaskBox Spec { get; }
+
+        /// <summary>Whether <paramref name="spec"/> is this box somewhere else: the same size, text and look, so that nothing has to be drawn again.</summary>
+        public bool CanMoveTo(MaskBox spec) =>
+            spec.Rect.Width == Spec.Rect.Width && spec.Rect.Height == Spec.Rect.Height && spec.Title == Spec.Title && spec.Detail == Spec.Detail && spec.Look == Spec.Look;
+
+        /// <summary>This box at <paramref name="spec"/>'s place (<see cref="CanMoveTo"/>).</summary>
+        public Box MovedTo(MaskBox spec) => new(this, spec);
 
         /// <summary>A blank box's pixels; empty for a blurred one.</summary>
         public byte[] Pixels { get; }

@@ -58,6 +58,43 @@ public sealed class OptionsTests : IDisposable
     }
 
     [Fact]
+    public void A_region_or_a_window_can_be_the_stream_of_the_screens_and_the_camera_can_go_in_a_corner()
+    {
+        Options defaults = Load();
+        Assert.Null(defaults.Region);
+        Assert.Null(defaults.Window);
+        Assert.Null(defaults.CameraInset);
+
+        Assert.Equal(new RedactionPlace(new DesktopRect(100, 50, 1280, 720), null), Load("--region", "100,50,1280,720").Region);
+        Assert.Equal(new RedactionPlace(new DesktopRect(0, 0, 800, 600), 2), Load("--region", "2:0,0,800,600").Region);
+        Assert.Equal(new WindowMatch("*Notepad*", null), Load("--window", "*Notepad*").Window);
+        Assert.Equal(new WindowMatch("*Report*", "excel"), Load("--window", "window=*Report*; process=excel").Window);
+        Assert.Equal(new InsetPlacement(InsetCorner.BottomRight, 25), Load("--camera-inset", "bottom-right").CameraInset);
+        Assert.Equal(new InsetPlacement(InsetCorner.TopLeft, 15), Load("--camera-inset", "top-left/15").CameraInset);
+
+        // The command line undoes the file's.
+        string config = Config("""{ "region": "0,0,640,360", "window": false, "cameraInset": "top-right" }""");
+        Options undone = Load("--config", config, "--region", "none", "--camera-inset", "off");
+        Assert.Null(undone.Region);
+        Assert.Null(undone.Window);
+        Assert.Null(undone.CameraInset);
+    }
+
+    [Theory]
+    [InlineData("--region 0,0,640", "left,top,width,height")]
+    [InlineData("--region all", "--layout desktop")]
+    [InlineData("--window process=", "process=<pattern>")]
+    [InlineData("--window title=*x*", "window=<pattern> and/or process=<pattern>")]
+    [InlineData("--camera-inset middle", "top-left, top-right, bottom-left, bottom-right")]
+    [InlineData("--camera-inset bottom-right/80", "10 to 50")]
+    [InlineData("--region 0,0,640,360 --window *x*", "give one of them")]
+    [InlineData("--window *x* --screens 2", "--screens does not go with --window")]
+    public void A_region_window_or_inset_that_cannot_be_used_is_refused(string arguments, string expected)
+    {
+        Assert.Contains(expected, Assert.Throws<ArgumentException>(() => Load(arguments.Split(' '))).Message);
+    }
+
+    [Fact]
     public void A_token_has_to_be_long_enough_and_fit_into_an_address_as_it_is()
     {
         Assert.Null(Load().Token);

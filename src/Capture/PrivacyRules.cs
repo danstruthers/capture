@@ -1,5 +1,3 @@
-using System.Text.RegularExpressions;
-
 namespace Capture;
 
 /// <summary>What a privacy rule does while a window it matches is there.</summary>
@@ -83,30 +81,9 @@ internal sealed record PrivacyRule(PrivacyRuleAction Action, PauseReason Reason,
             }
         }
 
-        string? window = null;
-        string? process = null;
-        foreach (string matcher in parts[1..])
-        {
-            string[] pair = matcher.Split('=', 2, StringSplitOptions.TrimEntries);
-            if (pair.Length != 2 || pair[1].Length == 0)
-            {
-                throw new FormatException($"'{matcher}' is not window=<pattern> or process=<pattern>");
-            }
-
-            switch (pair[0].ToLowerInvariant())
-            {
-                case "window" when window is null:
-                    window = pair[1];
-                    break;
-                case "process" when process is null:
-                    process = pair[1];
-                    break;
-                case "window" or "process":
-                    throw new FormatException($"{pair[0]} is given twice");
-                default:
-                    throw new FormatException($"'{pair[0]}' is not window or process");
-            }
-        }
+        WindowMatch match = WindowMatch.Parse(parts[1..]);
+        string? window = match.Window;
+        string? process = match.Process;
 
         string normalized = what == PrivacyRuleAction.Pause
             ? $"pause:{Name(reason)}"
@@ -115,19 +92,13 @@ internal sealed record PrivacyRule(PrivacyRuleAction Action, PauseReason Reason,
         return new PrivacyRule(what, reason, kind, redactionLook, window, process, normalized);
     }
 
-    /// <summary>Whether <paramref name="window"/> matches every pattern of the rule.</summary>
-    public bool Matches(WindowInfo window) =>
-        (Window is null || Glob(Window).IsMatch(window.Title))
-        && (Process is null || Glob(Process).IsMatch(window.Process) || (!Process.Contains('.') && Glob(Process + ".exe").IsMatch(window.Process)));
+    /// <summary>Whether <paramref name="window"/> matches every pattern of the rule (<see cref="WindowMatch.Matches"/>).</summary>
+    public bool Matches(WindowInfo window) => new WindowMatch(Window, Process).Matches(window);
 
     public override string ToString() => Text;
 
     private static string Name<T>(T value)
         where T : struct, Enum => value.ToString().ToLowerInvariant();
-
-    /// <summary>A pattern with * and ? as a regular expression for the whole text, ignoring letter case.</summary>
-    private static Regex Glob(string pattern) =>
-        new($"^{Regex.Escape(pattern).Replace(@"\*", ".*").Replace(@"\?", ".")}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline);
 }
 
 /// <summary>A redaction a rule wants: over one window it matches, keyed by the rule and the window so that it keeps its id as the window moves.</summary>

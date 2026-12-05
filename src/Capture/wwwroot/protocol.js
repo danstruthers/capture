@@ -29,6 +29,14 @@
 // null) and at what frame rate, separate from the screens'. The camera captured is one more of the
 // sources, with kind "camera", id "camera" and number 100.
 //
+// The streams of the screens are one per screen (kind "screen") or the whole desktop ("desktop"),
+// as the layout says; or, when the capture client was started with --region or --window, a region
+// of the desktop ("region", id "region", number 101) or a window followed as it moves ("window",
+// id "window", number 102). A source's left, top, width and height say which part of the desktop
+// it shows, one to one, but for a window: those say where the window was as its stream began, and
+// its pictures show it wherever it is now, scaled to fit. The layout cannot be changed while the
+// sources are a region or a window.
+//
 // The state's privacy says what is kept out of the capture besides pausing the recording:
 // redactions (areas of the screens hidden, in desktop pixels like the sources' left, top, width
 // and height, each with its kind, video "blank" (in color "black", "white" or "gray") or "blur",
@@ -61,8 +69,22 @@ export const VIDEO_MODE = Object.freeze({ h264: 'h264', jpeg: 'jpeg' });
 /** layout (ScreenLayout). */
 export const LAYOUT = Object.freeze({ separate: 'separate', desktop: 'desktop' });
 
-/** sources[].kind (SourceKind). */
-export const SOURCE_KIND = Object.freeze({ screen: 'screen', desktop: 'desktop', camera: 'camera' });
+/** sources[].kind (SourceKind): a screen, the whole desktop, a region of it (--region), a window (--window) or the camera. */
+export const SOURCE_KIND = Object.freeze({ screen: 'screen', desktop: 'desktop', region: 'region', window: 'window', camera: 'camera' });
+
+/**
+ * Whether redactions can be drawn on a source's picture: one that shows a fixed part of the desktop,
+ * one to one (left, top, width and height say which). Not the camera, and not a window: it moves,
+ * and is scaled to fit its stream, so a box drawn on it would not stay over what it covered.
+ */
+export function redactionsDrawnOn(source) {
+  return source.kind === SOURCE_KIND.screen || source.kind === SOURCE_KIND.desktop || source.kind === SOURCE_KIND.region;
+}
+
+/** Whether the layout can be changed: not when the capture client captures a region or a window instead of the screens. */
+export function layoutApplies(state) {
+  return !(state?.sources ?? []).some((source) => source.kind === SOURCE_KIND.region || source.kind === SOURCE_KIND.window);
+}
 
 /** audio.devices[].kind (AudioDeviceKind) and .status (AudioDeviceStatus). */
 export const DEVICE_KIND = Object.freeze({ input: 'input', output: 'output' });

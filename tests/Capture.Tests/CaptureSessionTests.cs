@@ -461,6 +461,118 @@ public sealed class CaptureSessionTests : IDisposable
         Assert.Contains("the privacy rule \\\"pause:pci; process=keepass\\\"", journal); // who asked for the pause
     }
 
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void A_region_is_the_one_stream_and_a_redaction_on_it_lands_on_the_right_pixels()
+    {
+        var machine = new FakeSessionHost(screens: 2);
+        using (CaptureSession session = Session(machine, "--region", "320,0,640,360"))
+        {
+            SourceInfo region = Assert.Single(session.GetState().Sources);
+            Assert.Equal(("region", SourceKind.Region, 320, 0, 640, 360), (region.Id, region.Kind, region.Left, region.Top, region.Width, region.Height));
+            Assert.Equal([1, 2], region.Screens);
+
+            // A redaction in desktop pixels, on the second screen: 400 pixels into the region.
+            session.Redact(new RedactRequest(RedactAction.Add, Area: new DesktopRect(720, 100, 160, 100), Kind: RedactionKind.Display));
+            session.Start();
+            WaitForFrames(machine.Screens);
+
+            RefusedException refusal = Assert.Throws<RefusedException>(() => session.Configure(Configure("""{"layout":"desktop"}""")));
+            Assert.Contains("--region", refusal.Message);
+        }
+
+        Mp4File file = Mp4File.Read(Path.Combine(_directory, "take.mp4"));
+        Assert.Equal((640, 360), (file.Width, file.Height));
+        Assert.True(file.FirstFramePixel(410, 110).Blue < 30, $"the redaction is {file.FirstFramePixel(410, 110)}");
+        Assert.InRange(file.FirstFramePixel(300, 110).Blue, 100, 160); // beside it, the grey picture
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void A_region_whose_width_is_not_a_multiple_of_16_is_recorded_upright()
+    {
+        // Regions and windows have any width: a vertical line has to stay one.
+        var machine = new FakeSessionHost(screens: 2);
+        const int width = 626;
+        using (CaptureSession session = Session(machine, "--region", $"0,0,{width},360"))
+        {
+            FakeScreen screen = Assert.Single(machine.Screens);
+            byte[] picture = new byte[screen.SizeInBytes];
+            for (int y = 0; y < 360; y++)
+            {
+                picture.AsSpan(((y * width) + 300) * 4, 16).Fill(0xFF);
+            }
+
+            screen.Still = true;
+            System.Runtime.InteropServices.Marshal.Copy(picture, 0, screen.Pixels, picture.Length);
+            session.Start();
+            WaitForFrames([screen]);
+        }
+
+        Mp4File file = Mp4File.Read(Path.Combine(_directory, "take.mp4"));
+        Assert.Equal((width, 360), (file.Width, file.Height));
+        Assert.All([10, 180, 350], y => Assert.True(file.LastFramePixel(301, y).Blue > 200, $"row {y}: the line is not at its place"));
+        Assert.True(file.LastFramePixel(100, 350).Blue < 40);
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void A_window_is_followed_and_while_none_can_be_seen_its_stream_says_so()
+    {
+        var machine = new FakeSessionHost(screens: 2);
+        WindowInfo notepad = FakeWindows.Window(7, "notes.txt - Notepad", "notepad.exe", new DesktopRect(100, 50, 320, 180));
+        machine.Windows.Show(notepad);
+        using (CaptureSession session = Session(machine, "--window", "*Notepad*"))
+        {
+            SourceInfo window = Assert.Single(session.GetState().Sources);
+            Assert.Equal(("window", SourceKind.Window, 320, 180), (window.Id, window.Kind, window.Width, window.Height));
+            Assert.Equal([1, 2], window.Screens);
+
+            // A redaction in desktop pixels: 50 pixels into the window.
+            session.Redact(new RedactRequest(RedactAction.Add, Area: new DesktopRect(150, 100, 100, 60), Kind: RedactionKind.Display));
+            session.Start();
+            FakeScreen desktop = Assert.Single(machine.Screens);
+            Assert.Equal("desktop", desktop.Id); // the screens it is cut from
+            WaitForFrames([desktop]);
+
+            machine.Windows.Show(notepad with { Rect = new DesktopRect(700, 100, 320, 180) });
+            WaitForFrames([desktop]);
+            Assert.Null(session.GetState().Sources.Single().Problem);
+
+            machine.Windows.Show();
+            WaitFor(() => session.GetState().Sources.Single().Problem, "the stream does not say that the window cannot be seen");
+            Assert.Contains("*Notepad*", session.GetState().Sources.Single().Problem);
+        }
+
+        Mp4File file = Mp4File.Read(Path.Combine(_directory, "take.mp4"));
+        Assert.Equal((320, 180), (file.Width, file.Height));
+        Assert.True(file.FirstFramePixel(60, 60).Blue < 30, $"the redaction is {file.FirstFramePixel(60, 60)}");
+        Assert.InRange(file.FirstFramePixel(20, 20).Blue, 100, 160);
+        Assert.True(file.LastFramePixel(5, 5).Blue < 30, "the last picture is not WINDOW NOT FOUND"); // black, never the desktop's grey
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void With_the_camera_inset_one_file_has_the_screen_and_the_camera_in_its_corner()
+    {
+        var machine = new FakeSessionHost(1, "Test Camera");
+        using (CaptureSession session = Session(machine, "--camera", "Test Camera", "--camera-inset", "top-left/50"))
+        {
+            FakeCamera camera = Assert.Single(machine.CamerasOpened);
+            byte[] white = new byte[camera.SizeInBytes];
+            Array.Fill(white, (byte)0xFF);
+            System.Runtime.InteropServices.Marshal.Copy(white, 0, camera.Pixels, white.Length);
+
+            session.Start();
+            Assert.Equal(["screen1", "camera"], SourceIds(session)); // viewers can still watch the camera on its own
+            WaitForFrames([.. machine.Screens, camera]);
+            Assert.True(session.GetPresence().CameraOn);
+            Assert.True(session.GetState().Sources.Single(source => source.Id == "camera").Capturing);
+        }
+
+        Assert.Equal(["take.mp4"], Directory.GetFiles(_directory, "*.mp4").Select(Path.GetFileName)); // no file of the camera's own
+        Mp4File file = Mp4File.Read(Path.Combine(_directory, "take.mp4"));
+        Assert.InRange(file.LastFramePixel(500, 300).Blue, 100, 160);                                      // the screen
+        Assert.True(file.LastFramePixel(166, 96).Blue > 200, $"the camera is not in the corner: {file.LastFramePixel(166, 96)}"); // the camera, white
+    }
+
     /// <summary>Waits until <paramref name="find"/> gives something, and returns it.</summary>
     private static T WaitFor<T>(Func<T?> find, string failure)
         where T : class

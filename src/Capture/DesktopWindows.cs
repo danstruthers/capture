@@ -11,6 +11,12 @@ internal interface IWindowSource
     IReadOnlyList<WindowInfo> List();
 
     /// <summary>
+    /// The window <paramref name="handle"/> (from <see cref="List"/>) as it is now; null when it
+    /// has gone or cannot be seen. Far quicker than listing every window, for following one.
+    /// </summary>
+    WindowInfo? Find(nint handle);
+
+    /// <summary>
     /// Calls <paramref name="changed"/> (on a thread of the source's) whenever a window may have
     /// appeared, gone, moved, been renamed or come to the foreground, until the result is disposed.
     /// It may be called often, and for changes that matter to nobody.
@@ -69,6 +75,19 @@ internal sealed unsafe class DesktopWindows : IWindowSource
         }
 
         return windows;
+    }
+
+    public WindowInfo? Find(nint handle)
+    {
+        var window = (HWND)handle;
+        if (!IsWindow(window) || !IsWindowVisible(window) || IsIconic(window) || IsCloaked(window) || Bounds(window) is not { IsEmpty: false } rect)
+        {
+            return null;
+        }
+
+        uint processId = 0;
+        GetWindowThreadProcessId(window, &processId);
+        return new WindowInfo(handle, Title(window), ProcessName(processId), rect, window == GetForegroundWindow());
     }
 
     public IDisposable Watch(Action changed) => new Watcher(changed);

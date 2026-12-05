@@ -4,9 +4,11 @@ A Windows console application that captures the screens, a camera and audio, rec
 and streams them to viewers. It serves its own web page for watching and remote control.
 
 - **Screens**: each screen as its own stream, or the whole desktop (every screen, arranged as on
-  the desktop) as one stream.
+  the desktop) as one stream; or only a region of the desktop (`--region`), or only one window,
+  followed as it moves (`--window`), for demos, tutorials and smaller files.
 - **Camera**: any camera connected to the PC can be captured as well, as a stream of its own, at
-  a frame rate of its own (30 fps unless you choose another).
+  a frame rate of its own (30 fps unless you choose another); or shown in a corner of the screens'
+  streams (`--camera-inset`), so that one file has both.
 - **Video**: H.264, encoded once per stream and used for both the MP4 files and the live stream.
   A hardware encoder is used when the machine has a working one; otherwise the Microsoft software
   encoder.
@@ -63,6 +65,11 @@ capture --camera 1 --camera-fps 15        # the first camera as well, at 15 fps
 capture --camera 1 --camera-max-height 720   # ... at most 720 tall (1080 unless set)
 capture --layout desktop                  # all screens as one stream
 capture --screens 1                       # only screen 1
+capture --region 0,0,1280,720             # only this part of the desktop (desktop pixels), as one stream
+capture --region 2:0,0,1280,720           # ... the top-left 1280x720 of screen 2
+capture --window "*Notepad*"              # only the first window whose title matches, following it
+capture --window "process=excel"          # ... the first window of Excel
+capture --camera 1 --camera-inset bottom-right/25   # the camera in a corner of the screens' video: one file
 capture --no-record --no-stream           # start idle; begin from the viewer
 capture --fps 15 --max-width 1280         # less CPU and bandwidth
 capture --audio-source both               # default microphone + what the default speakers play
@@ -100,6 +107,7 @@ lists the rest.
   "fps": 30,                     // 1-60; viewers can change it while running
   "camera": "Live Camera",       // a camera to capture as well, by part of the name or number; leave out for none
   "cameraFps": 30,               // 1-60, the camera's own; viewers can change it too
+  "cameraInset": "bottom-right/25", // the camera in a corner of the screens' streams instead of a file of its own
   "videoMode": "h264",           // "h264" (WebRTC) or "jpeg" (pictures over the WebSocket)
   "audioSource": "microphone",   // Windows' default devices: "microphone", "desktop", "both" or "none"
   "audioDevice": ["Headset"],    // particular devices, by part of the name or number (see below)
@@ -126,6 +134,34 @@ whole name, or by part of the name that only one of them has (case and extra spa
 count). Their numbers change as devices are plugged in or out, so a saved setting is better off
 with a name.
 `--camera none` on the command line undoes a camera named in the file (in the file, `"camera": "none"` or `false`).
+
+**A region or a window instead of the screens.** `--region` (`"region"`) makes one part of the
+desktop the one stream of the screens: `left,top,width,height` in desktop pixels (as
+`--list-devices` shows the screens), `screen:left,top,width,height` relative to that screen's
+top-left corner (it moves with the screen), or a screen's number for all of it. It is cut from
+the screens it overlaps; parts on no screen are black, and an odd width or height loses a pixel.
+`--window` (`"window"`) makes one window the stream, followed as it moves: a pattern for its title
+(`"*Notepad*"`; `*` and `?` as in the privacy rules), or `"window=<title>; process=<program>"`
+with either or both. The first window that matches, topmost first, is taken, and followed for as
+long as it can be seen and still matches; then the next that matches. The stream keeps the size
+the window has when it begins (1280 × 720 if none can be seen then; `--max-width` and
+`--max-height` scale it down as for a screen); a window of another size later is scaled to fit,
+keeping its shape, with black bars. While no matching window can be seen, the stream is black
+with "WINDOW NOT FOUND" across it, and never shows another part of the desktop. A window's stream
+is the desktop where the window is, not the window on its own: whatever is in front of it (a menu,
+a notification, another window) shows too, and a minimized window is not found. Either one
+replaces the layout's streams, so `--layout` does not apply and viewers cannot change it;
+`--screens` is refused with them, and only one of the two can be given (each screen can only be
+captured once at a time). `"none"` (or `false`) on either undoes the file's.
+
+**The camera in a corner.** `--camera-inset <corner>[/<percent>]` (`"cameraInset"`) shows the
+camera in a corner of each stream of the screens (`top-left`, `top-right`, `bottom-left` or
+`bottom-right`), as wide as that share of the stream's width (10-50 %, 25 unless set), keeping the
+camera's shape, with a thin frame. The recording then has one file per stream of the screens with
+the camera in it, and no file of the camera's own; viewers can still watch the camera on its own.
+It applies whenever a camera is captured (`--camera`, or chosen in the viewer). While the camera is
+paused on its own, its corner shows its PAUSED card; while the recording is paused, every stream
+shows its card, without the corner; with no camera, or before its first picture, there is no corner.
 
 Audio comes from Windows' default devices unless particular ones are named: `"microphone"` is the
 default recording device, `"desktop"` what the default playback device plays. Each `audioDevice`
@@ -250,6 +286,8 @@ The modules that need no page (`protocol.js`, `format.js`, `page.js`, `connectio
 
 - **Screens**: one tile per stream, side by side in a grid in the order the screens run from left
   to right on the desktop, the camera's last. Each tile shows its size, frame rate and bit rate.
+  A region or a window is one tile, named so under Watch; a window's says over its picture when no
+  matching window can be seen.
 - **Watch**: tick the screens to show in this window. Screens nobody watches are not sent, and if
   nothing else needs them (no recording) they are not captured at all.
 - **Zoom**: scroll the mouse wheel over a screen to zoom in around the pointer, drag to move
@@ -274,7 +312,11 @@ The modules that need no page (`protocol.js`, `format.js`, `page.js`, `connectio
   "REDACTED" across it, in the recording and for every viewer. Click a redaction to select it: drag
   it to move it, drag a corner or edge to resize it, and its bin (or Delete) removes it. Wheel zoom
   still works while drawing, for precise boxes; **Done redacting** (or Esc) stops drawing. Every
-  viewer sees every redaction.
+  viewer sees every redaction. On a region's tile (`--region`) a box drawn covers the same desktop
+  pixels it does on a screen. A window's tile (`--window`) takes no drawing (its tooltip says why):
+  the window moves and is scaled to fit, so a box drawn on it would not stay over what it covered.
+  Redactions made otherwise (**Redact all**, `--redact`, privacy rules) cover it wherever it goes.
+  With a region or a window the layout cannot be changed, and the list is greyed out.
 - **Privacy**: pause one screen, the camera, the microphones or the speakers on their own, for the
   reason chosen there; **Redact all** hides a whole screen and **Redact everything** every screen,
   as chosen above the screens (Blur with Garble sound is a pause that keeps going: a picture and a
@@ -402,6 +444,24 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   desktop rectangle no screen covers (screens of different heights) are black. H.264 encoders take
   at most 4096 × 2304, so a wider desktop is scaled down to fit (two side-by-side screens of 2560
   and 1920 pixels become 4096 × 1316).
+- **A region** (`--region`) is captured the same way, from the screens it overlaps, reading back
+  only the part of each screen it covers (each screen is still duplicated whole on the GPU).
+- **A window** (`--window`) is found by listing the windows (EnumWindows) as the privacy rules
+  do, at most twice a second while there is none; the window found is then looked at for each
+  picture by its handle (where it is, whether it can still be seen and still matches), which is
+  far quicker. The screens under it are captured, reading back only the part under the window, and
+  that part is copied into the stream's picture, or, when the window's size differs from the
+  stream's, scaled on the CPU to fit (each pixel the average of those it covers, so text made
+  smaller stays as readable as it can), with black bars. The mouse pointer is drawn as for a
+  screen. Redactions and paused screens are placed on each picture where it shows them, so they
+  follow the window and its scale. True capture of a window on its own (Windows.Graphics.Capture,
+  which leaves out what is in front of it) is not used.
+- **The camera inset** (`--camera-inset`): each new camera picture (or the camera's PAUSED card)
+  is copied once for the screens' streams; each stream scales it once to its own corner, on the
+  CPU, and copies that into every picture it sends, after the redactions. A screen that has not
+  changed is sent again when the camera's picture has. With the inset the camera is captured
+  whenever a stream of the screens is (it is no longer recorded on its own), and only the
+  viewers that watch the camera's own stream make it be encoded.
 - **HDR screens.** In HDR mode Windows composes the desktop in 16-bit floating point (scRGB), with
   SDR content scaled up to the *SDR content brightness* setting. The 8-bit picture desktop
   duplication normally hands over makes no allowance for that and looks far too bright and pale.
@@ -424,7 +484,10 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
 - **Layout changes** set the streams up again from scratch: viewers get a new WebRTC session with
   the new set of tracks, and a recording in progress carries on with the new streams (see
   [Recording](#recording)). Setting the layout also looks the screens up again, so it picks up
-  screens that were added, removed or rearranged. The camera's stream is not touched.
+  screens that were added, removed or rearranged. The camera's stream is not touched. With a
+  region or a window there is no layout to change, but a change of the screens sets the stream up
+  again the same way: the region is cut again (one given on a screen follows it), and a window's
+  stream takes the size the window has then.
 - **The camera** runs at its own pace on a thread of its own, and its stream reads the newest
   picture at the camera's frame rate. Of the modes the camera offers, among those at least as fast
   as that rate (if none is, the fastest, whose pictures are repeated to make up the rate), it runs
@@ -465,11 +528,12 @@ PCM of the mix is encoded as AAC-LC (96 kbit/s, the lowest rate the Microsoft AA
   has less room than that beyond a 500 MB reserve. Recording stops when only the reserve is left,
   so that the files can still be finalized, and does not start with less than that.
 - One file per stream, each with the audio: `capture-<date>-<time>-screen1.mp4`,
-  `...-screen2.mp4`; with a single stream (one screen, or the desktop layout, and no camera)
-  just `capture-<date>-<time>.mp4`. With `-o name.mp4` the files are named after `name` (`.mp4`
-  is added if it is missing); a relative `-o` is in the output folder, a full path is used as
-  it is.
-- The camera has a file of its own too: `...-camera.mp4`.
+  `...-screen2.mp4` (or `...-region.mp4`, `...-window.mp4`); with a single stream (one screen,
+  the desktop layout, a region or a window, and no camera file) just
+  `capture-<date>-<time>.mp4`. With `-o name.mp4` the files are named after `name` (`.mp4` is
+  added if it is missing); a relative `-o` is in the output folder, a full path is used as it is.
+- The camera has a file of its own too: `...-camera.mp4`; not with `--camera-inset`, which
+  records it in the corner of the screens' files instead.
 - Every start makes new files (`name-2-screen1.mp4`, ...). A change of streams while recording
   touches only the streams that changed; the recording carries on under the same name:
   - switching the camera on adds `name-camera.mp4` (with its id, even when the recording had a
@@ -635,8 +699,17 @@ what was captured before it is not changed.
   With a stream per screen, its stream is not read at all. In the whole-desktop layout it is still
   read with the others, and a PAUSED box covers it in every recording and stream; if every screen
   in it is paused, the stream shows the card, with a screen read during its own pause still covered.
+  A region's or a window's stream is covered the same way where it shows a paused screen (a
+  window's wherever it is now, at its scale), and shows the card when every screen it is cut from
+  is paused (for a window, every screen).
 - **The camera paused on its own** shows the PAUSED card, and is closed: it is not read, and its
-  light goes off until it is resumed. (So does a camera while the recording is paused.)
+  light goes off until it is resumed. (So does a camera while the recording is paused.) With
+  `--camera-inset`, the corner of the screens' streams shows that card too.
+- **Regions and windows** (`--region`, `--window`): redactions, privacy rules and paused screens
+  apply to them as to the screens, in desktop pixels, placed where each picture shows them. A
+  window's stream shows what is in front of the window as well, redactions included; it never
+  shows the rest of the desktop, but it is not a privacy boundary of its own: what is dragged over
+  the window is recorded.
 - **The microphones or the speakers paused on their own**: what the recording devices (or the
   playback devices, recorded as what they play) pick up is left out of the mix; the rest of the
   sound goes on. In split recordings (`--audio-channels split`), their side is silent.
@@ -689,7 +762,7 @@ The parts of the state:
 | `recording` | `state` (`stopped`, `recording`, `paused`), `files` (the file names being written), `folder` (where they are saved, on the capture PC), `seconds` (recorded, pauses included, across all its files: segments, parts and changes of streams), `bytes`, `problem` (why the last recording stopped by itself: a write error or too little space; null once a new one starts), `saved` (how many files this run has finished, plus those moved off the PC by `--copy-to`: when it changes, a client that lists them asks again; the list is at `GET /recordings`, see Security), `pauseReason` (while paused, why: `manual`, `pci`, `privacy` or `break`; otherwise null) |
 | `streaming` | `state` (`stopped`, `streaming`, `paused`), `viewers` (clients being sent media), `clients` (clients connected) |
 | `video` | `mode` (`h264` or `jpeg`), `frameRate` (the screens'), `jpegQuality`, `bitrateKbps` (the bit rate set for every stream; null when each works its own out, which its source's `bitrateKbps` says) |
-| each of `sources` | `id` (`screen1`, `screen2`, …, `desktop` or `camera`), `number` (the screen number, 0 for the desktop, 100 for the camera), `kind` (`screen`, `desktop` or `camera`), `name`, `monitor` (for a screen, the name of the monitor showing it, when Windows has one), `screens`, `primary`, position and size on the desktop (`left`, `top`, `width`, `height`; for the camera 0, 0 and its picture size), the encoded size (`videoWidth`, `videoHeight`), `frameRate`, `bitrateKbps`, `capturing` (whether anything uses it), `viewers` (clients receiving it), `capture` (the capture method, for the camera its mode: `camera, NV12 1920x1080 at 30 fps`), `encoder`, `hardware`, and `problem` (why its pictures are missing, frozen or wrong: the PC is locked, a screen in HDR mode whose picture cannot be converted, a camera that stopped; null when they are fine) |
+| each of `sources` | `id` (`screen1`, `screen2`, …, `desktop`, `region`, `window` or `camera`), `number` (the screen number, 0 for the desktop, 101 for a region, 102 for a window, 100 for the camera), `kind` (`screen`, `desktop`, `region` (`--region`), `window` (`--window`) or `camera`), `name`, `monitor` (for a screen, the name of the monitor showing it, when Windows has one), `screens` (those it is cut from: for a window, every screen), `primary`, position and size on the desktop (`left`, `top`, `width`, `height`; for the camera 0, 0 and its picture size; for a window, where it was when its stream began, and the stream's size: its pictures show it wherever it is now, scaled to fit), the encoded size (`videoWidth`, `videoHeight`), `frameRate`, `bitrateKbps`, `capturing` (whether anything uses it), `viewers` (clients receiving it), `capture` (the capture method, for the camera its mode: `camera, NV12 1920x1080 at 30 fps`), `encoder`, `hardware`, and `problem` (why its pictures are missing, frozen or wrong: the PC is locked, a screen in HDR mode whose picture cannot be converted, a camera that stopped; null when they are fine) |
 | `camera` | `selected` (the id of the camera being captured, or null), `frameRate`, `mode` (how it runs, for display), `problem` (why it is not delivering pictures, or why the last one asked for could not be used), `devices` (each camera's `id`, `name` and whether it is `selected`) |
 | `audio` | `enabled`, `selected` (the ids being recorded), `source` (`microphone`, `desktop`, `both` or `none` when the selection is just default devices, otherwise `devices`), `sampleRate` (of the PCM audio viewers get in JPEG mode: 8000; over WebRTC they get Opus at 48000, and recordings have 48000), `channels` (how the recordings' sound is laid out: `mono`, or `split` with the recording devices on the left and the playback devices on the right; viewers get the mono mix either way; set at startup with `--audio-channels`, and `configure` cannot change it), `devices` |
 | `privacy` | `redactions` (each one's `id`, `kind` (`pci`, `sensitive` or `display`), `left`, `top`, `width`, `height` in desktop pixels, `video` (`blank` or `blur`), `color` (for a blank one: `black`, `white` or `gray`), `audio` (`none`, `mute` or `garble`), `fixed` for those set with `--redact` or kept by a privacy rule, which cannot be changed, and `rule`, the privacy rule that keeps one over a window (null for the others); those set with `--redact` first, then the rules', then the others oldest first: the order they are painted in), `screens` (the screens paused on their own: `screen`, its number, and `reason`), `camera`, `microphone` and `speakers` (why each is paused on its own, or null), `audio` (what the redactions do to the sound now: `none`, `mute` or `garble`; muting wins). See Privacy. |
@@ -711,7 +784,7 @@ To the capture client:
 | `{"type":"select","sources":["screen1"],"audio":true,"video":"jpeg"}` | Which streams this client wants, whether it wants sound, and how it gets its video: `"h264"` (WebRTC) or `"jpeg"` (pictures over the WebSocket) for this client alone, or `null` (or no `video`) for the capture client's video mode. Until a client says, it gets everything, in the capture client's mode. Allowed even when remote control is off. |
 | `{"type":"command","target":"recording","action":"start","id":7}` | `target`: `recording` or `streaming`; `action`: `start`, `stop`, `pause`, `resume`. Pausing a recording can say why: `"reason":"pci"` (`manual`, the default, `pci`, `privacy` or `break`); see Recording. `"action":"mark"` on the recording puts a marker in its event logs, with an optional `"label"` (at most 200 characters). The targets `screen` (with `"screen":2`, its number), `camera`, `microphone` and `speakers` pause and resume just that, also with a reason: `{"type":"command","target":"screen","screen":2,"action":"pause","reason":"pci"}`; see Privacy. |
 | `{"type":"redact","action":"add","kind":"pci","left":100,"top":80,"width":400,"height":120,"id":9}` | Hides an area: `kind` is `pci`, `sensitive` (both also do something to the sound) or `display`; the area is in desktop pixels, or with `"screen":2` relative to that screen, or with `screen` alone all of it; `"screen":"all"` is every screen. `video` is `blank` (the default; `color` `black`, the default, `white` or `gray`) or `blur`; `audio`, for `pci` and `sensitive` only, is `mute` (the default) or `garble`. The area is cut to the screens being captured, and refused if less than 4 pixels each way of it is on them. `"action":"update"` with `"redaction":<id>` moves or resizes one (a new area or screen) or changes any of `kind`, `video`, `color` and `audio`; `"action":"remove"` with `"redaction":<id>` ends one; `"action":"clear"` ends all but those set with `--redact`, which cannot be changed. The new redaction is in the next state, with the highest `id`. |
-| `{"type":"configure","frameRate":15,"id":8}` | Also `"layout":"separate"\|"desktop"`, `"videoMode":"h264"\|"jpeg"`, `"camera":"<id from camera.devices>"\|"none"` (`false` or `null` mean `none` too), `"cameraFrameRate":15`, `"bitrateKbps":2500` (100-100000, or 0 to work it out for each stream again), `"jpegQuality":40` (1-100), `"audioDevices":["default-input","{0.0.0.00000000}.{…}"]` (exactly the devices to record) and `"audioSource":"microphone"\|"desktop"\|"both"\|"none"` (shorthand for the default devices). Every setting is checked before any is applied, against what there is too (audio on, the camera and audio devices connected, the screens there): a request that cannot be carried out changes nothing, and its error names the setting. They are applied in this order: frame rate, bit rate and JPEG quality, camera, video mode, layout, audio; only a device that fails as it is opened can leave the ones before it applied. |
+| `{"type":"configure","frameRate":15,"id":8}` | Also `"layout":"separate"\|"desktop"` (refused when the capture client captures a region or a window), `"videoMode":"h264"\|"jpeg"`, `"camera":"<id from camera.devices>"\|"none"` (`false` or `null` mean `none` too), `"cameraFrameRate":15`, `"bitrateKbps":2500` (100-100000, or 0 to work it out for each stream again), `"jpegQuality":40` (1-100), `"audioDevices":["default-input","{0.0.0.00000000}.{…}"]` (exactly the devices to record) and `"audioSource":"microphone"\|"desktop"\|"both"\|"none"` (shorthand for the default devices). Every setting is checked before any is applied, against what there is too (audio on, the camera and audio devices connected, the screens there): a request that cannot be carried out changes nothing, and its error names the setting. They are applied in this order: frame rate, bit rate and JPEG quality, camera, video mode, layout, audio; only a device that fails as it is opened can leave the ones before it applied. |
 | `{"type":"answer","sdp":"…","session":1}` | WebRTC answer. |
 | `{"candidate":"…","sdpMid":"…","sdpMLineIndex":0,"session":1}` | ICE candidate. |
 | `{"type":"restart","session":1}` | The session failed on this side (or the capture client closed it as `failed`): set up a new one. Ignored if that session has been replaced already. Allowed even when remote control is off. |
@@ -1013,6 +1086,12 @@ on changes.
   Opus. JPEG mode sends 16-bit PCM at 8 kHz.
 - One camera at a time. Its picture is converted to RGB32 and back to NV12 on the CPU, like a
   screen's: cheap at 720p, noticeable at 1080p and above on a machine without a hardware encoder.
+  With `--camera-inset`, each new camera picture is also copied once and scaled once for each
+  stream of the screens, on the CPU (a few milliseconds for a 1080p camera).
+- One region or one window at a time, in place of the screens' streams, not beside them: a screen
+  can be duplicated only once at a time by one program. A window's stream is the desktop where the
+  window is (what is in front of it shows too), not the window's own picture; and a window that
+  changes size is scaled on the CPU, which costs more than a window that keeps the stream's size.
 
 ## Publishing
 

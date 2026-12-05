@@ -209,12 +209,12 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
     }
 
     /// <summary>
-    /// Writes the image picked up by the last successful <see cref="Update"/> to
+    /// Writes <paramref name="part"/> (in the screen's own pixels) of the image picked up by the last successful <see cref="Update"/> to
     /// <paramref name="destination"/> as top-down BGRX rows. Returns false when there is no image
     /// yet (no <see cref="Update"/> has picked one up), or when duplication has been lost: the
     /// instance is then finished and a new one has to be created.
     /// </summary>
-    public bool Read(IntPtr destination, int destinationStride) => _hasImage && ReadStaging((byte*)destination, destinationStride);
+    public bool Read(IntPtr destination, int destinationStride, DesktopRect part) => _hasImage && ReadStaging((byte*)destination, destinationStride, part);
 
     public void Dispose()
     {
@@ -510,7 +510,7 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
         }
     }
 
-    private bool ReadStaging(byte* destination, int destinationStride)
+    private bool ReadStaging(byte* destination, int destinationStride, DesktopRect part)
     {
         // Map waits for the GPU to finish the copy queued above; this read-back is the bulk of the capture time.
         D3D11_MAPPED_SUBRESOURCE mapped = default;
@@ -521,20 +521,22 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
 
         try
         {
-            int rowBytes = _width * 4;
-            byte* source = (byte*)mapped.pData;
+            // Only the part asked for (a region, or the screen under a window) is read back.
+            part = part.Intersect(new DesktopRect(0, 0, _width, _height));
+            int rowBytes = part.Width * 4;
+            byte* source = (byte*)mapped.pData + (long)part.Top * mapped.RowPitch + part.Left * 4;
 
             // One block only when the rows fill the destination's rows exactly: a screen narrower than
             // the area it is copied into (the desktop layout) must not overwrite what lies beside it,
             // nor run past the end of the area from its last row.
             if (mapped.RowPitch == destinationStride && rowBytes == destinationStride)
             {
-                long total = (long)destinationStride * _height;
+                long total = (long)destinationStride * part.Height;
                 Buffer.MemoryCopy(source, destination, total, total);
             }
             else
             {
-                for (int y = 0; y < _height; y++)
+                for (int y = 0; y < part.Height; y++)
                 {
                     Buffer.MemoryCopy(source + (long)y * mapped.RowPitch, destination + (long)y * destinationStride, rowBytes, rowBytes);
                 }

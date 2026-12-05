@@ -4,7 +4,7 @@
 
 import { el, log } from './dom.js';
 import { EMPTY, formatBytes, formatDuration } from './format.js';
-import { commandMessage, configureMessage, PAUSE_REASON_LABEL, PAUSED, recordingsAddress, STOPPED, VIDEO_MODE } from './protocol.js';
+import { commandMessage, configureMessage, layoutApplies, PAUSE_REASON_LABEL, PAUSED, recordingsAddress, STOPPED, VIDEO_MODE } from './protocol.js';
 import { invalidate } from './render-scheduler.js';
 import { sendRequest, session } from './session.js';
 import { ownVideoMode, setOwnVideoMode, videoMode } from './watch.js';
@@ -167,7 +167,9 @@ export function renderControls(state) {
     setValue(reason, state.recording.pauseReason);
   }
 
-  el.layout.disabled = !enabled;
+  // A region or a window is the one stream of the screens: there is no layout to change.
+  el.layout.disabled = !enabled || !layoutApplies(state);
+  el.layout.title = layoutApplies(state) ? '' : 'The capture client captures a region or a window (--region, --window), not the screens in a layout.';
   el.videoMode.disabled = !enabled;
   el.frameRate.disabled = !enabled;
   el.bitrate.disabled = !enabled;

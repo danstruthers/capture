@@ -27,6 +27,22 @@ public sealed class ScreenOutputTests
         Assert.True(output.ImageChanged);
         Assert.True(output.Read(IntPtr.Zero, 4000, At(0.2)));
         Assert.Equal(20 * 4000 + 100 * 4, duplications.Last.ReadAt); // where the screen goes in the bitmap
+        Assert.Equal(new DesktopRect(0, 0, 640, 360), duplications.Last.ReadPart); // all of it
+    }
+
+    [Fact]
+    public void Part_of_a_screen_is_read_into_where_that_part_goes()
+    {
+        // A region that begins 100 pixels into the screen from the left and 50 from the top.
+        var duplications = new Duplications();
+        using var output = new ScreenOutput(Screen, -100, -50, useDuplication: true, duplications.Create);
+        output.Start(At(0), required: false);
+        Assert.True(output.Update(At(0.1)));
+
+        Assert.True(output.Read(IntPtr.Zero, 4000, At(0.1), new DesktopRect(100, 50, 200, 100)));
+
+        Assert.Equal(0, duplications.Last!.ReadAt); // the part's top-left pixel is the region's first
+        Assert.Equal(new DesktopRect(100, 50, 200, 100), duplications.Last.ReadPart);
     }
 
     [Fact]
@@ -165,9 +181,13 @@ public sealed class ScreenOutputTests
 
         public DuplicationStatus Update() => Status;
 
-        public bool Read(IntPtr destination, int destinationStride)
+        /// <summary>The part of the screen the last read asked for.</summary>
+        public DesktopRect ReadPart { get; private set; }
+
+        public bool Read(IntPtr destination, int destinationStride, DesktopRect part)
         {
             ReadAt = destination;
+            ReadPart = part;
             return !ReadFails;
         }
 

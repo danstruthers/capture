@@ -13,6 +13,7 @@ internal sealed unsafe class Mp4File
     private const uint AudioStream = unchecked((uint)MF_SOURCE_READER_FIRST_AUDIO_STREAM);
 
     private byte[] _firstFrame = [];
+    private byte[] _lastFrame = [];
     private int _firstFrameStride;
     private int _decodedStride;
 
@@ -55,13 +56,21 @@ internal sealed unsafe class Mp4File
     public double[] AudioChannelRms { get; private set; } = [];
 
     /// <summary>The blue, green and red values of a pixel of the first decoded frame; (0, 0) is the top-left corner.</summary>
-    public (int Blue, int Green, int Red) FirstFramePixel(int x, int y)
+    public (int Blue, int Green, int Red) FirstFramePixel(int x, int y) => Pixel(_firstFrame, x, y);
+
+    /// <summary>The same of the last decoded frame.</summary>
+    public (int Blue, int Green, int Red) LastFramePixel(int x, int y) => Pixel(_lastFrame, x, y);
+
+    /// <summary>The last decoded frame: top-down BGRX, <see cref="Width"/> * 4 bytes a row.</summary>
+    public byte[] LastFrame => _lastFrame;
+
+    private (int Blue, int Green, int Red) Pixel(byte[] frame, int x, int y)
     {
         int offset = y * _firstFrameStride + x * 4;
-        return (_firstFrame[offset], _firstFrame[offset + 1], _firstFrame[offset + 2]);
+        return (frame[offset], frame[offset + 1], frame[offset + 2]);
     }
 
-    /// <summary>Decodes the whole file: every video frame (keeping the first one's pixels) and all of its audio.</summary>
+    /// <summary>Decodes the whole file: every video frame (keeping the first and the last one's pixels) and all of its audio.</summary>
     public static Mp4File Read(string path)
     {
         var file = new Mp4File();
@@ -70,7 +79,7 @@ internal sealed unsafe class Mp4File
         IMFSourceReader* reader = null;
         try
         {
-            Mf.SetUInt32(attributes, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1); // lets the reader hand out RGB
+            Mf.SetUInt32(attributes, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1); // lets the reader hand out RGB; the simple video processing shears a width that is not a multiple of 16
             fixed (char* url = path)
             {
                 Mf.Check(MFCreateSourceReaderFromURL(url, attributes, &reader), $"Open {path}");
@@ -128,9 +137,10 @@ internal sealed unsafe class Mp4File
             Mf.Check(reader->ReadSample(VideoStream, 0, null, &flags, &time, &sample), "Read video sample");
             if (sample is not null)
             {
+                _lastFrame = CopyFrame(sample);
                 if (VideoFrames == 0)
                 {
-                    CopyFirstFrame(sample);
+                    _firstFrame = _lastFrame;
                 }
 
                 long duration = 0;
@@ -154,29 +164,59 @@ internal sealed unsafe class Mp4File
         VideoSeconds = end / (double)MediaClock.TicksPerSecond;
     }
 
-    private void CopyFirstFrame(IMFSample* sample)
+    private byte[] CopyFrame(IMFSample* sample)
     {
         IMFMediaBuffer* buffer = null;
         Mf.Check(sample->ConvertToContiguousBuffer(&buffer), "ConvertToContiguousBuffer");
         try
         {
             _firstFrameStride = Width * 4;
-            _firstFrame = new byte[_firstFrameStride * Height];
+            byte[] frame = new byte[_firstFrameStride * Height];
 
+            // The decoder's rows can be wider than the picture (a width that is not a multiple of 16
+            // is decoded into rows padded to one): a 2D buffer says how far apart they are.
+            IMF2DBuffer* buffer2D = Com.QueryInterface<IMF2DBuffer>((IUnknown*)buffer);
             byte* memory = null;
-            Mf.Check(buffer->Lock(&memory, null, null), "Lock");
+            int stride = _decodedStride;
+            if (buffer2D is not null)
+            {
+                Mf.Check(buffer2D->Lock2D(&memory, &stride), "IMF2DBuffer.Lock2D");
+            }
+            else
+            {
+                uint length = 0;
+                Mf.Check(buffer->Lock(&memory, null, &length), "Lock");
+
+                // Without one, the rows are as far apart as the picture's length says.
+                if (length > (uint)(_firstFrameStride * Height) && length % (uint)Height == 0)
+                {
+                    stride = Math.Sign(stride) * (int)(length / (uint)Height);
+                }
+
+                memory = stride < 0 ? memory + (Height - 1) * -stride : memory; // a negative stride starts with the bottom row
+            }
+
             try
             {
-                int rowBytes = Math.Abs(_decodedStride);
-                byte* topRow = _decodedStride < 0 ? memory + (Height - 1) * rowBytes : memory;
+                // Lock2D hands over the top row whichever way up the rows are.
                 for (int y = 0; y < Height; y++)
                 {
-                    new ReadOnlySpan<byte>(topRow + y * _decodedStride, _firstFrameStride).CopyTo(_firstFrame.AsSpan(y * _firstFrameStride));
+                    new ReadOnlySpan<byte>(memory + y * stride, _firstFrameStride).CopyTo(frame.AsSpan(y * _firstFrameStride));
                 }
+
+                return frame;
             }
             finally
             {
-                buffer->Unlock();
+                if (buffer2D is not null)
+                {
+                    buffer2D->Unlock2D();
+                    Com.Release(buffer2D);
+                }
+                else
+                {
+                    buffer->Unlock();
+                }
             }
         }
         finally
