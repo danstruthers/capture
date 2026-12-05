@@ -30,34 +30,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot
-$framework = ([xml](Get-Content (Join-Path $root 'src\Capture\Capture.csproj'))).Project.PropertyGroup.TargetFramework | Where-Object { $_ } | Select-Object -First 1
-$captureExe = Join-Path $root "src\Capture\bin\$Configuration\$framework\capture.exe"
-if (-not (Test-Path $captureExe)) { throw "$captureExe is missing. Build first (dotnet build -c $Configuration)." }
-
-$work = Join-Path ([IO.Path]::GetTempPath()) "capture-churn-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
-New-Item -ItemType Directory -Force $work | Out-Null
+. (Join-Path $PSScriptRoot 'TestCommon.ps1')
+$captureExe = Get-CaptureExe $Configuration
+$work = New-WorkFolder 'capture-churn'
 $config = Join-Path $work 'capture.json'
-Set-Content -Path $config -Value '{}'
 $token = "churn-$([Guid]::NewGuid().ToString('N'))"
 $address = "ws://127.0.0.1:$Port/?token=$token"
-$script:failures = 0
-
-function Assert-That([string]$what, [bool]$condition, [string]$detail = '') {
-    if ($condition) { Write-Host "  ok    $what$(if ($detail) { " ($detail)" })" }
-    else { $script:failures++; Write-Host "  FAIL  $what - $detail" -ForegroundColor Red }
-}
-
-function Receive-Message([System.Net.WebSockets.ClientWebSocket]$socket, [Threading.CancellationToken]$token) {
-    $buffer = [byte[]]::new(64KB)
-    $data = [IO.MemoryStream]::new()
-    do {
-        $part = $socket.ReceiveAsync([ArraySegment[byte]]::new($buffer), $token).GetAwaiter().GetResult()
-        if ($part.MessageType -eq 'Close') { return $null }
-        $data.Write($buffer, 0, $part.Count)
-    } while (-not $part.EndOfMessage)
-    if ($part.MessageType -eq 'Text') { [Text.Encoding]::UTF8.GetString($data.ToArray()) } else { $data.ToArray() }
-}
 
 function Send-Text([System.Net.WebSockets.ClientWebSocket]$socket, [string]$text, [Threading.CancellationToken]$token) {
     $bytes = [Text.Encoding]::UTF8.GetBytes($text)
@@ -155,16 +133,7 @@ catch {
 }
 finally {
     if ($capture -and -not $capture.HasExited) { Stop-Process -Id $capture.Id -Force -ErrorAction SilentlyContinue }
-    if ($script:failures -gt 0) {
-        Write-Host "--- capture.log ---"
-        Get-Content (Join-Path $work 'capture.log') -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
-        Write-Host "Output kept in $work"
-    }
-    else {
-        Start-Sleep -Milliseconds 500
-        Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
-    }
+    Complete-Run $work @((Join-Path $work 'capture.log'), (Join-Path $work 'capture.err'))
 }
 
-Write-Host $(if ($script:failures -eq 0) { 'All checks passed.' } else { "$script:failures check(s) failed." })
 exit $script:failures

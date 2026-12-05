@@ -47,28 +47,17 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot
-
-# The build puts each program in a folder named after its target framework, so read that from the project.
-function Get-OutputFolder([string]$project) {
-    $framework = ([xml](Get-Content (Join-Path $root $project))).Project.PropertyGroup.TargetFramework | Where-Object { $_ } | Select-Object -First 1
-    Join-Path $root (Join-Path (Split-Path -Parent $project) "bin\$Configuration\$framework")
-}
-
-$captureExe = Join-Path (Get-OutputFolder 'src\Capture\Capture.csproj') 'capture.exe'
+. (Join-Path $PSScriptRoot 'TestCommon.ps1')
+$captureExe = Get-CaptureExe $Configuration
 $edgeExe = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") |
     Where-Object { Test-Path $_ } | Select-Object -First 1
 
-if (-not (Test-Path $captureExe)) {
-    throw "$captureExe is missing. Build the solution first (dotnet build -c $Configuration)."
-}
 if (-not $edgeExe) { throw 'Microsoft Edge was not found.' }
 
-$work = Join-Path ([IO.Path]::GetTempPath()) "capture-e2e-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
-New-Item -ItemType Directory -Force $work | Out-Null
+$work = New-WorkFolder 'capture-e2e'
+$config = Join-Path $work 'capture.json'
 $captureLog = Join-Path $work 'capture.log'
 
-$script:failures = 0
 $script:commandId = 0
 $script:pages = @{}       # name -> DevTools socket of that page
 $script:current = $null   # the socket Get-Js talks to
@@ -149,16 +138,6 @@ function Get-Js([string]$expression) {
     return $result.result.value
 }
 
-function Write-Result([bool]$passed, [string]$what, [string]$detail = '') {
-    if ($passed) {
-        Write-Host "  ok    $what"
-    }
-    else {
-        $script:failures++
-        Write-Host "  FAIL  $what$(if ($detail) { " - $detail" })" -ForegroundColor Red
-    }
-}
-
 # Passes as soon as the JavaScript condition is true; fails if it is not within the timeout. An
 # exception (say, a stream that has not appeared yet) counts as not true yet; the last one is reported.
 function Assert-Eventually([string]$what, [string]$condition, [int]$timeoutSeconds = 15) {
@@ -182,8 +161,6 @@ function Write-Skipped([string]$what) {
     else { Write-Host "  (skipped: $what)" }
 }
 
-function Assert-That([string]$what, [bool]$condition, [string]$detail = '') { Write-Result $condition $what $detail }
-
 # Connects to the capture client as a plain WebSocket client (no Origin, unless one is given) and
 # returns the first message it sends, and whether it closed the connection straight after.
 function Get-Greeting([string]$url, [string]$origin) {
@@ -192,16 +169,8 @@ function Get-Greeting([string]$url, [string]$origin) {
     try {
         $timeout = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(10))
         $socket.ConnectAsync([Uri]$url, $timeout.Token).GetAwaiter().GetResult()
-        $buffer = [byte[]]::new(64KB)
-        $text = [IO.MemoryStream]::new()
-        do {
-            # A long message (the state) comes in several frames.
-            $part = $socket.ReceiveAsync([ArraySegment[byte]]::new($buffer), $timeout.Token).GetAwaiter().GetResult()
-            $text.Write($buffer, 0, $part.Count)
-        } while (-not $part.EndOfMessage)
-        $message = [Text.Encoding]::UTF8.GetString($text.ToArray()) | ConvertFrom-Json
-        $next = $socket.ReceiveAsync([ArraySegment[byte]]::new($buffer), $timeout.Token).GetAwaiter().GetResult()
-        [pscustomobject]@{ Message = $message; Closed = $next.MessageType -eq 'Close' }
+        $message = Receive-Message $socket $timeout.Token | ConvertFrom-Json
+        [pscustomobject]@{ Message = $message; Closed = $null -eq (Receive-Message $socket $timeout.Token) }
     }
     catch {
         [pscustomobject]@{ Message = $null; Closed = $false; Error = $_.Exception.Message }
@@ -229,9 +198,6 @@ function Switch-AudioDevice([string]$id) {
 
 $processes = @()
 try {
-    # An empty configuration file, so that a local capture.json cannot change what is tested.
-    $config = Join-Path $work 'capture.json'
-    Set-Content -Path $config -Value '{}'
 
     Write-Host 'Options that name a screen, camera or audio device that is not there'
     foreach ($option in @(@('--screens', '64'), @('--audio-device', 'NoDeviceIsCalledThis'), @('--camera', 'NoCameraIsCalledThis'))) {
@@ -796,23 +762,7 @@ finally {
     Get-CimInstance Win32_Process -Filter "Name = 'msedge.exe'" | Where-Object { $_.CommandLine -like "*$work*" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
-    if ($script:failures -gt 0) {
-        foreach ($log in @($captureLog, "$captureLog.err", (Join-Path $work 'capture-2.log'), (Join-Path $work 'capture-2.log.err'))) {
-            if ((Test-Path $log) -and (Get-Item $log).Length -gt 0) {
-                Write-Host "--- $(Split-Path -Leaf $log) ---"
-                Get-Content $log | Select-Object -Last 40 | Write-Host
-            }
-        }
-    }
-
-    if ($KeepOutput -or $script:failures -gt 0) {
-        Write-Host "Output kept in $work"
-    }
-    else {
-        Start-Sleep -Milliseconds 500
-        Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
-    }
+    Complete-Run $work @($captureLog, "$captureLog.err", (Join-Path $work 'capture-2.log'), (Join-Path $work 'capture-2.log.err')) $KeepOutput
 }
 
-Write-Host $(if ($script:failures -eq 0) { 'All checks passed.' } else { "$script:failures check(s) failed." })
 exit $script:failures
