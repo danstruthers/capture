@@ -235,15 +235,20 @@ public sealed class ViewerConnectionTests : IDisposable
         JsonElement error = socket.NextOfType("error");
         Assert.Equal(2, error.GetProperty("request").GetInt32());
         Assert.Equal("Recording is already running.", error.GetProperty("message").GetString());
+        Assert.Equal(JsonValueKind.Null, error.GetProperty("code").ValueKind); // understood, then refused
     }
 
     [Theory]
     [InlineData("""{"type":"dance"}""", "dance")]
+    [InlineData("""{"type":"dance","id":4}""", "dance")]
     [InlineData("""{"type":"select","sources":"screen1"}""", "sources")]
+    [InlineData("""{"type":"command","target":"kettle","action":"start","id":5}""", "kettle")]
+    [InlineData("""{"type":"configure","frameRate":"fast"}""", "frame rate")]
     [InlineData("not json", "could not be read")]
-    public void A_message_that_cannot_be_used_gets_an_error_and_changes_nothing(string message, string why)
+    public void A_message_that_cannot_be_used_gets_an_invalid_error_and_changes_nothing(string message, string why)
     {
-        StreamServer server = Server();
+        var control = new FakeRemoteControl();
+        StreamServer server = Server(control: control);
         var socket = new FakeViewerSocket();
         ViewerConnection connection = server.Open(socket)!;
 
@@ -251,7 +256,9 @@ public sealed class ViewerConnectionTests : IDisposable
 
         JsonElement error = socket.NextOfType("error");
         Assert.Contains(why, error.GetProperty("message").GetString());
+        Assert.Equal(ErrorCodes.Invalid, error.GetProperty("code").GetString()); // with or without an id
         Assert.True(connection.Receives("screen1")); // the selection is as it was: everything
+        Assert.Empty(control.Requests);
         Assert.Equal(1, server.ClientCount);
     }
 

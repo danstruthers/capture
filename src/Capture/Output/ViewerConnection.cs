@@ -298,8 +298,7 @@ internal sealed class ViewerConnection
         {
             string message = ex is RefusedException ? ex.Message : $"The message could not be read: {ex.Message}";
             Log.Warn($"Ignored a message from {Name}: {message}");
-            JsonElement? request = TryGetRequestId(json);
-            SendText(ViewerProtocol.Error(message, request, request is null ? ErrorCodes.Invalid : null));
+            SendText(ViewerProtocol.Error(message, TryGetRequestId(json), ErrorCodes.Invalid));
         }
     }
 
@@ -522,25 +521,45 @@ internal sealed class ViewerConnection
             return;
         }
 
+        // Read first: a request that cannot be is not understood ("invalid"), which is not the same
+        // as one that is understood and refused.
+        object parsed;
         try
         {
-            if (type == "command")
+            parsed = type switch
             {
-                CommandRequest command = CommandRequest.Parse(root);
-                Log.Info($"Remote control from {Name}: {command}");
-                _server.Control.Execute(command);
-            }
-            else if (type == "redact")
+                "command" => CommandRequest.Parse(root),
+                "redact" => RedactRequest.Parse(root),
+                _ => ConfigureRequest.Parse(root),
+            };
+        }
+        catch (Exception ex)
+        {
+            string message = ex is RefusedException ? ex.Message : $"The message could not be read: {ex.Message}";
+            Log.Warn($"Ignored a message from {Name}: {message}");
+            SendText(ViewerProtocol.Error(message, request, ErrorCodes.Invalid));
+            return;
+        }
+
+        try
+        {
+            switch (parsed)
             {
-                RedactRequest redact = RedactRequest.Parse(root);
-                Log.Info($"Remote control from {Name}: {redact}");
-                _server.Control.Redact(redact);
-            }
-            else
-            {
-                string text = root.GetRawText();
-                Log.Info($"Remote control from {Name}: {(text.Length > MaxLoggedRequestLength ? $"{text[..MaxLoggedRequestLength]}..." : text)}");
-                _server.Control.Configure(ConfigureRequest.Parse(root));
+                case CommandRequest command:
+                    Log.Info($"Remote control from {Name}: {command}");
+                    _server.Control.Execute(command);
+                    break;
+
+                case RedactRequest redact:
+                    Log.Info($"Remote control from {Name}: {redact}");
+                    _server.Control.Redact(redact);
+                    break;
+
+                default:
+                    string text = root.GetRawText();
+                    Log.Info($"Remote control from {Name}: {(text.Length > MaxLoggedRequestLength ? $"{text[..MaxLoggedRequestLength]}..." : text)}");
+                    _server.Control.Configure((ConfigureRequest)parsed);
+                    break;
             }
         }
         catch (RefusedException ex)

@@ -269,7 +269,7 @@ internal sealed record AudioDeviceEntry(
 
 /// <summary>A request was refused or failed, or something went wrong that the viewer should know about.</summary>
 /// <param name="Request">The "id" the viewer gave the request, if it gave one.</param>
-/// <param name="Code">For an error that answers no request, what it is about (<see cref="ErrorCodes"/>); null otherwise.</param>
+/// <param name="Code">What kind of error it is (<see cref="ErrorCodes"/>), whether or not it answers a request: "invalid" for a message the capture client could not understand, also when it had an "id". Null for a request that was understood and then refused, or failed.</param>
 internal sealed record ErrorMessage(string Message, JsonElement? Request, string? Code)
 {
     [JsonPropertyOrder(-1)]
@@ -282,7 +282,10 @@ internal static class ErrorCodes
     /// <summary>A WebRTC session could not be set up; the viewer may ask for another ("restart").</summary>
     public const string WebRtc = "webrtc";
 
-    /// <summary>A message from the viewer that this capture client does not understand.</summary>
+    /// <summary>
+    /// A message from the viewer that this capture client does not understand: not JSON, no type or one
+    /// it does not know, or a field it cannot take. It answers the message's "id", if it had one.
+    /// </summary>
     public const string Invalid = "invalid";
 
     /// <summary>
