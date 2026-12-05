@@ -246,56 +246,44 @@ internal sealed class ViewerConnection
 
     public void HandleMessage(string json)
     {
+        JsonElement? id = null;
         try
         {
-            using JsonDocument document = JsonDocument.Parse(json);
-            JsonElement root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
+            switch (ViewerRequest.Read(json, out id))
             {
-                return;
-            }
+                case SelectRequest select:
+                    HandleSelect(select);
+                    break;
 
-            string? type = ViewerProtocol.TypeOf(root);
-            if (type == "select")
-            {
-                HandleSelect(SelectRequest.Parse(root));
-            }
-            else if (ControlRequests.IsControl(type))
-            {
-                HandleControl(type, root);
-            }
-            else if (type == "restart")
-            {
-                HandleRestart(RestartRequest.Parse(root));
-            }
-            else if (root.TryGetProperty("candidate", out JsonElement candidate))
-            {
-                // An empty candidate string is the browser's end-of-candidates marker.
-                if (CurrentPeer(root) is { } peer
-                    && candidate.ValueKind == JsonValueKind.String
-                    && !string.IsNullOrWhiteSpace(candidate.GetString())
-                    && RTCIceCandidateInit.TryParse(json, out RTCIceCandidateInit? init))
-                {
-                    peer.AddIceCandidate(init);
-                }
-            }
-            else if (type == "answer" && root.TryGetProperty("sdp", out _))
-            {
-                if (CurrentPeer(root) is { } peer && RTCSessionDescriptionInit.TryParse(json, out RTCSessionDescriptionInit? answer))
-                {
-                    HandleAnswer(peer, answer);
-                }
-            }
-            else
-            {
-                throw new RefusedException(type is null ? "The message has no type." : $"'{type}' is not a message type this capture client knows.");
+                case ControlRequest control:
+                    HandleControl(control, id);
+                    break;
+
+                case RestartRequest restart:
+                    HandleRestart(restart);
+                    break;
+
+                case IceCandidateMessage candidate when !string.IsNullOrWhiteSpace(candidate.Candidate): // empty: the end of the candidates
+                    if (CurrentPeer(candidate.Session) is { } peer && RTCIceCandidateInit.TryParse(candidate.Json, out RTCIceCandidateInit? init))
+                    {
+                        peer.AddIceCandidate(init);
+                    }
+
+                    break;
+
+                case AnswerMessage answer:
+                    if (CurrentPeer(answer.Session) is { } answered && RTCSessionDescriptionInit.TryParse(answer.Json, out RTCSessionDescriptionInit? description))
+                    {
+                        HandleAnswer(answered, description);
+                    }
+
+                    break;
             }
         }
         catch (Exception ex)
         {
-            string message = ex is RefusedException ? ex.Message : $"The message could not be read: {ex.Message}";
-            Log.Warn($"Ignored a message from {Name}: {message}");
-            SendText(ViewerProtocol.Error(message, TryGetRequestId(json), ErrorCodes.Invalid));
+            ControlError error = ControlRequests.Unreadable(ex, Name);
+            SendText(ViewerProtocol.Error(error.Message, id, error.Code));
         }
     }
 
@@ -332,25 +320,10 @@ internal sealed class ViewerConnection
         }
     }
 
-    /// <summary>The "id" of a request that could not be handled, read again from its text (the parsed one is gone by then); null if it has none.</summary>
-    private static JsonElement? TryGetRequestId(string json)
-    {
-        try
-        {
-            using JsonDocument document = JsonDocument.Parse(json);
-            return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("id", out JsonElement id) ? id.Clone() : null;
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
-    /// <summary>The WebRTC session an answer or ICE candidate from the viewer is for, if it is the current one; null otherwise.</summary>
-    private WebRtcPeer? CurrentPeer(JsonElement message)
+    /// <summary>The WebRTC session an answer or ICE candidate from the viewer is for (its "session"), if it is the current one; null otherwise.</summary>
+    private WebRtcPeer? CurrentPeer(int? session)
     {
         WebRtcPeer? peer = _peer;
-        int? session = ViewerProtocol.SessionOf(message);
         if (peer is null || peer.Session != session)
         {
             Log.Debug($"Ignored WebRTC signaling from {Name} for session {session?.ToString() ?? "(none)"}; the current one is {peer?.Session.ToString() ?? "(none)"}.");
@@ -509,18 +482,18 @@ internal sealed class ViewerConnection
     /// Runs a "command", "configure" or "redact" request. The viewer always hears back about a
     /// request that did not work: with the reason when it was refused, otherwise with what went wrong.
     /// </summary>
-    private void HandleControl(string type, JsonElement root)
+    /// <param name="id">The request's "id", if it had one: the error that answers it carries it.</param>
+    private void HandleControl(ControlRequest request, JsonElement? id)
     {
-        JsonElement? request = root.TryGetProperty("id", out JsonElement id) ? id : null;
         if (!_server.Settings.RemoteControl)
         {
-            SendText(ViewerProtocol.Error("Remote control is turned off on the capture client.", request));
+            SendText(ViewerProtocol.Error("Remote control is turned off on the capture client.", id));
             return;
         }
 
-        if (ControlRequests.Handle(type, root, _server.Control, Name) is { } error)
+        if (ControlRequests.Handle(request, _server.Control, Name) is { } error)
         {
-            SendText(ViewerProtocol.Error(error.Message, request, error.Code));
+            SendText(ViewerProtocol.Error(error.Message, id, error.Code));
         }
     }
 

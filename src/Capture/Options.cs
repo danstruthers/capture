@@ -242,7 +242,7 @@ internal sealed class Options
 
     public IPAddress Bind { get; private set; } = IPAddress.Loopback;
 
-    /// <summary>The secret viewers have to give (--token); null if none was set. Listening beyond this PC without one, the capture session makes one up (<see cref="Output.StreamServer.NewToken"/>).</summary>
+    /// <summary>The secret viewers have to give (--token); null if none was set. Listening beyond this PC without one, the capture session makes one up (<see cref="Output.ViewerAccess.NewToken"/>).</summary>
     public string? Token { get; private set; }
 
     public List<string> AllowedOrigins { get; } = [];

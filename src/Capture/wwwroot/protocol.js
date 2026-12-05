@@ -1,5 +1,6 @@
 // The capture client's WebSocket protocol, as the viewer uses it. The capture client's side is
-// src/Capture/Output/ViewerProtocol.cs; README.md ("WebSocket protocol") describes both.
+// src/Capture/Output/ViewerProtocol.cs, ViewerMessages.cs and ViewerRequests.cs; README.md
+// ("WebSocket protocol") describes both.
 //
 // Text messages are JSON:
 //   capture -> viewer   {"type":"state", version, remoteControl, layout, recording, streaming, video, sources, audio, camera, privacy}
@@ -44,7 +45,7 @@ const MEDIA_HEADER_LENGTH = 10;
 
 // Values in the state that the page compares against: the names of the C# enums given with each, in
 // lower case, kept here once rather than spelled out wherever they are compared. (The enums are
-// found by name: some are in ViewerProtocol.cs, others beside the code that uses them.)
+// found by name: some are in src/Capture/Output/Viewer*.cs, others beside the code that uses them.)
 
 /** recording.state and streaming.state (RecordingState, StreamingState) share these two. */
 export const STOPPED = 'stopped';

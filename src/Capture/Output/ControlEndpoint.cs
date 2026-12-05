@@ -27,7 +27,7 @@ internal static class ControlEndpoint
 
     /// <summary>What to answer a POST with: the status, and the body (null for none).</summary>
     /// <param name="from">Who asked, for the log.</param>
-    /// <param name="thisPc">This PC's names; <see cref="StreamServer.ThisPcNames"/> unless a test says otherwise.</param>
+    /// <param name="thisPc">This PC's names; <see cref="ViewerAccess.ThisPcNames"/> unless a test says otherwise.</param>
     internal static (int Status, string? Body) Decide(string body, string? token, string? origin, string? host, StreamSettings settings, IRemoteControl control, string from, IReadOnlySet<string>? thisPc = null)
     {
         if (ViewerAccess.Refusal("control requests", token, origin, host, settings, thisPc) is { } refused)
@@ -36,25 +36,7 @@ internal static class ControlEndpoint
             return (403, ViewerProtocol.Error(refused, code: ErrorCodes.Refused));
         }
 
-        JsonElement request;
-        try
-        {
-            using JsonDocument document = JsonDocument.Parse(body);
-            request = document.RootElement.Clone();
-        }
-        catch (JsonException ex)
-        {
-            return (400, ViewerProtocol.Error($"The request could not be read: {ex.Message}", code: ErrorCodes.Invalid));
-        }
-
-        string? type = request.ValueKind == JsonValueKind.Object ? ViewerProtocol.TypeOf(request) : null;
-        if (!ControlRequests.IsControl(type))
-        {
-            return (400, ViewerProtocol.Error($"POST {Path} takes a command, configure or redact request.", code: ErrorCodes.Invalid));
-        }
-
-        JsonElement? id = request.TryGetProperty("id", out JsonElement given) ? given : null;
-        return ControlRequests.Handle(type, request, control, from) switch
+        return ControlRequests.Handle(body, control, from, out JsonElement? id) switch
         {
             null => (204, null),
             { Code: not null } error => (400, ViewerProtocol.Error(error.Message, id, error.Code)),

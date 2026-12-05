@@ -31,23 +31,23 @@ public sealed class StreamServerTests : IDisposable
     [InlineData("file:///C:/viewer/index.html", "localhost:8081", false)]
     public void Only_the_page_this_capture_client_serves_may_connect_unless_allowed(string? origin, string? host, bool allowed)
     {
-        Assert.Equal(allowed, StreamServer.IsOriginAllowed(origin, host, [], ThisPc));
+        Assert.Equal(allowed, ViewerAccess.IsOriginAllowed(origin, host, [], ThisPc));
     }
 
     [Fact]
     public void Other_origins_can_be_allowed_one_by_one_or_all_at_once()
     {
-        Assert.True(StreamServer.IsOriginAllowed("http://192.168.1.20:8000", "192.168.1.20:8081", ["http://192.168.1.20:8000"], ThisPc));
-        Assert.True(StreamServer.IsOriginAllowed("HTTP://192.168.1.20:8000", "192.168.1.20:8081", ["http://192.168.1.20:8000"], ThisPc));
-        Assert.False(StreamServer.IsOriginAllowed("http://192.168.1.21:8000", "192.168.1.20:8081", ["http://192.168.1.20:8000"], ThisPc));
-        Assert.True(StreamServer.IsOriginAllowed("https://anywhere.example", "localhost:8081", ["*"], ThisPc));
-        Assert.True(StreamServer.IsOriginAllowed("http://evil.example:8081", "evil.example:8081", ["http://evil.example:8081"], ThisPc));
+        Assert.True(ViewerAccess.IsOriginAllowed("http://192.168.1.20:8000", "192.168.1.20:8081", ["http://192.168.1.20:8000"], ThisPc));
+        Assert.True(ViewerAccess.IsOriginAllowed("HTTP://192.168.1.20:8000", "192.168.1.20:8081", ["http://192.168.1.20:8000"], ThisPc));
+        Assert.False(ViewerAccess.IsOriginAllowed("http://192.168.1.21:8000", "192.168.1.20:8081", ["http://192.168.1.20:8000"], ThisPc));
+        Assert.True(ViewerAccess.IsOriginAllowed("https://anywhere.example", "localhost:8081", ["*"], ThisPc));
+        Assert.True(ViewerAccess.IsOriginAllowed("http://evil.example:8081", "evil.example:8081", ["http://evil.example:8081"], ThisPc));
     }
 
     [Fact]
     public void This_pc_is_known_by_its_computer_name()
     {
-        Assert.Contains(Environment.MachineName, StreamServer.ThisPcNames);
+        Assert.Contains(Environment.MachineName, ViewerAccess.ThisPcNames);
     }
 
     [Theory]
@@ -107,7 +107,7 @@ public sealed class StreamServerTests : IDisposable
     [Fact]
     public void A_made_up_token_is_long_new_each_time_and_fit_for_an_address()
     {
-        string[] tokens = [.. Enumerable.Range(0, 20).Select(_ => StreamServer.NewToken())];
+        string[] tokens = [.. Enumerable.Range(0, 20).Select(_ => ViewerAccess.NewToken())];
 
         Assert.Equal(tokens.Length, tokens.Distinct().Count());
         Assert.All(tokens, token => Assert.Matches("^[A-Za-z0-9_-]{22}$", token)); // 128 bits
@@ -117,10 +117,10 @@ public sealed class StreamServerTests : IDisposable
     [Fact]
     public void Listening_on_every_address_names_each_one_viewers_can_use()
     {
-        Assert.Equal(new (string, string?)[] { ("http://127.0.0.1:8081/", null) }, StreamServer.ViewerAddresses(IPAddress.Loopback, 8081));
-        Assert.Equal(new (string, string?)[] { ("http://192.168.1.20:8081/", null) }, StreamServer.ViewerAddresses(IPAddress.Parse("192.168.1.20"), 8081));
+        Assert.Equal(new (string, string?)[] { ("http://127.0.0.1:8081/", null) }, ServerAddresses.ViewerAddresses(IPAddress.Loopback, 8081));
+        Assert.Equal(new (string, string?)[] { ("http://192.168.1.20:8081/", null) }, ServerAddresses.ViewerAddresses(IPAddress.Parse("192.168.1.20"), 8081));
 
-        IReadOnlyList<(string Url, string? Adapter)> all = StreamServer.ViewerAddresses(IPAddress.Any, 8081);
+        IReadOnlyList<(string Url, string? Adapter)> all = ServerAddresses.ViewerAddresses(IPAddress.Any, 8081);
         Assert.Equal(("http://127.0.0.1:8081/", "this PC"), all[0]);
         Assert.All(all.Skip(1), address => Assert.Matches(@"^http://\d+\.\d+\.\d+\.\d+:8081/$", address.Url));
         Assert.All(all.Skip(1), address => Assert.False(string.IsNullOrEmpty(address.Adapter)));
@@ -129,10 +129,10 @@ public sealed class StreamServerTests : IDisposable
     [Fact]
     public void Media_goes_through_the_one_adapter_the_server_listens_on_and_otherwise_through_any()
     {
-        Assert.Equal(IPAddress.Parse("192.168.1.20"), StreamServer.MediaBindAddress(IPAddress.Parse("192.168.1.20")));
-        Assert.Null(StreamServer.MediaBindAddress(IPAddress.Any));
-        Assert.Null(StreamServer.MediaBindAddress(IPAddress.IPv6Any));
-        Assert.Null(StreamServer.MediaBindAddress(IPAddress.Loopback)); // a browser on this PC may use any of its addresses
+        Assert.Equal(IPAddress.Parse("192.168.1.20"), ServerAddresses.MediaBindAddress(IPAddress.Parse("192.168.1.20")));
+        Assert.Null(ServerAddresses.MediaBindAddress(IPAddress.Any));
+        Assert.Null(ServerAddresses.MediaBindAddress(IPAddress.IPv6Any));
+        Assert.Null(ServerAddresses.MediaBindAddress(IPAddress.Loopback)); // a browser on this PC may use any of its addresses
     }
 
     [Fact]

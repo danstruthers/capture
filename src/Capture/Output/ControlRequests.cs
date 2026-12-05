@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 
 namespace Capture.Output;
@@ -9,63 +8,63 @@ namespace Capture.Output;
 internal sealed record ControlError(string Message, string? Code, bool Failed = false);
 
 /// <summary>
-/// The requests that change the capture ("command", "configure" and "redact"), however they come:
-/// from a viewer over the WebSocket, as an HTTP POST (<see cref="ControlEndpoint"/>), or from
-/// <c>capture --pause</c> on this PC (<see cref="ControlPipe"/>). Each is read first, so that one
-/// that cannot be understood ("invalid") is told apart from one that is understood and refused;
-/// then it is carried out, and logged as coming from whoever sent it.
+/// The requests that change the capture (<see cref="ControlRequest"/>: "command", "configure" and
+/// "redact"), however they come: from a viewer over the WebSocket, as an HTTP POST
+/// (<see cref="ControlEndpoint"/>), or from <c>capture --pause</c> on this PC
+/// (<see cref="ControlPipe"/>). Each is read first, so that one that cannot be understood
+/// ("invalid") is told apart from one that is understood and refused; then it is carried out, and
+/// logged as coming from whoever sent it.
 /// </summary>
 internal static class ControlRequests
 {
+    /// <summary>The refusal for a message that is not a control request.</summary>
+    public const string NotControl = "That is not a command, configure or redact request.";
+
     private const int MaxLoggedRequestLength = 200;
 
-    /// <summary>Whether a message of this type is a control request.</summary>
-    public static bool IsControl([NotNullWhen(true)] string? type) => type is "command" or "configure" or "redact";
-
     /// <summary>
-    /// Reads and carries out one control request (<paramref name="type"/> is one that
-    /// <see cref="IsControl"/> takes). Returns null when it was done, or the error to answer with.
-    /// Never throws.
+    /// Reads a control request from its JSON text and carries it out. Returns null when it was
+    /// done, or the error to answer with. Never throws.
     /// </summary>
-    /// <param name="from">Who sent it, for the log: a viewer's name, "an HTTP client at ...", "this PC".</param>
-    public static ControlError? Handle(string type, JsonElement request, IRemoteControl control, string from)
+    /// <param name="from">Who sent it, for the log: "an HTTP client at ...", "this PC's command line".</param>
+    /// <param name="id">The request's "id", if it could be read, for the answer.</param>
+    public static ControlError? Handle(string json, IRemoteControl control, string from, out JsonElement? id)
     {
-        object parsed;
+        id = null;
+        ControlRequest request;
         try
         {
-            parsed = type switch
-            {
-                "command" => CommandRequest.Parse(request),
-                "redact" => RedactRequest.Parse(request),
-                _ => ConfigureRequest.Parse(request),
-            };
+            request = ViewerRequest.Read(json, out id) as ControlRequest ?? throw new RefusedException(NotControl);
         }
         catch (Exception ex)
         {
-            string message = ex is RefusedException ? ex.Message : $"The message could not be read: {ex.Message}";
-            Log.Warn($"Ignored a message from {from}: {message}");
-            return new ControlError(message, ErrorCodes.Invalid);
+            return Unreadable(ex, from);
         }
 
+        return Handle(request, control, from);
+    }
+
+    /// <summary>Carries out a control request that has been read. Returns null when it was done, or the error to answer with. Never throws.</summary>
+    /// <param name="from">Who sent it, for the log: a viewer's name, "an HTTP client at ...", "this PC's command line".</param>
+    public static ControlError? Handle(ControlRequest request, IRemoteControl control, string from)
+    {
         try
         {
             using RequestContext.Scope asking = RequestContext.Asking(from); // the recordings' event logs say who asked
-            switch (parsed)
+            string text = request.ToString();
+            Log.Info($"Remote control from {from}: {(text.Length > MaxLoggedRequestLength ? $"{text[..MaxLoggedRequestLength]}..." : text)}");
+            switch (request)
             {
                 case CommandRequest command:
-                    Log.Info($"Remote control from {from}: {command}");
                     control.Execute(command);
                     break;
 
                 case RedactRequest redact:
-                    Log.Info($"Remote control from {from}: {redact}");
                     control.Redact(redact);
                     break;
 
-                default:
-                    string text = request.GetRawText();
-                    Log.Info($"Remote control from {from}: {(text.Length > MaxLoggedRequestLength ? $"{text[..MaxLoggedRequestLength]}..." : text)}");
-                    control.Configure((ConfigureRequest)parsed);
+                case ConfigureRequest configure:
+                    control.Configure(configure);
                     break;
             }
 
@@ -81,5 +80,13 @@ internal static class ControlRequests
             Log.Error($"Remote control request failed: {ex.Message}", ex);
             return new ControlError($"The capture client could not do that: {ex.Message}", null, Failed: true);
         }
+    }
+
+    /// <summary>The "invalid" error for a message that could not be read (<see cref="ViewerRequest.Read"/> threw <paramref name="exception"/>), logged.</summary>
+    public static ControlError Unreadable(Exception exception, string from)
+    {
+        string message = exception is RefusedException ? exception.Message : $"The message could not be read: {exception.Message}";
+        Log.Warn($"Ignored a message from {from}: {message}");
+        return new ControlError(message, ErrorCodes.Invalid);
     }
 }

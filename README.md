@@ -508,7 +508,10 @@ pictures from the start; its pop-out windows do the same.
 A client connects to `ws://<host>:8081/`, or `ws://<host>:8081/?token=<token>` when the capture
 client has a token (see Security). Text messages are JSON, with camelCase names and
 values (`"h264"`). The code that defines them is
-[`ViewerProtocol.cs`](src/Capture/Output/ViewerProtocol.cs); this section describes the same.
+[`ViewerProtocol.cs`](src/Capture/Output/ViewerProtocol.cs) (the framing), with
+[`ViewerMessages.cs`](src/Capture/Output/ViewerMessages.cs) (what the capture client sends) and
+[`ViewerRequests.cs`](src/Capture/Output/ViewerRequests.cs) (what viewers send); this section
+describes the same.
 
 From the capture client:
 
@@ -770,8 +773,9 @@ Adding an option:
 
 Adding a field to the protocol:
 
-1. `ViewerProtocol.cs`: the record and its doc comment. JSON names are the property names in
-   camelCase.
+1. `ViewerMessages.cs` (the state) or `ViewerRequests.cs` (a request): the record and its doc
+   comment. JSON names are the property names in camelCase. A new request type also goes in
+   `ViewerRequest.Read`.
 2. `CaptureSession`: `GetState` fills the state; a `configure` setting is checked in `Check` before
    `Configure` applies anything.
 3. `protocol.js`: the header comment, and a helper if the page sends it; `viewer.js` reads it.

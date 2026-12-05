@@ -132,7 +132,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             if (options.Server)
             {
                 // Beyond this PC a token is a must: one is made up if none was set.
-                _viewerToken = options.Token ?? (System.Net.IPAddress.IsLoopback(options.Bind) ? null : StreamServer.NewToken());
+                _viewerToken = options.Token ?? (System.Net.IPAddress.IsLoopback(options.Bind) ? null : ViewerAccess.NewToken());
                 var settings = new StreamSettings(options.Bind, options.Port, options.AllowedOrigins, options.Stun, options.Profile, options.RemoteControl, _viewerToken);
                 StreamingState initial = options.Stream ? StreamingState.Streaming : StreamingState.Stopped;
                 _server = new StreamServer(settings, this, initial, options.VideoMode, _audio is not null);
@@ -195,7 +195,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             _server.Start();
             string control = _options.RemoteControl ? "watch and control" : "watch";
             string streaming = $"Streaming is {(_options.Stream ? $"on ({Describe(_options.VideoMode)})" : "off until a viewer starts it")}.";
-            IReadOnlyList<(string Url, string? Adapter)> addresses = StreamServer.ViewerAddresses(_options.Bind, _options.Port);
+            IReadOnlyList<(string Url, string? Adapter)> addresses = ServerAddresses.ViewerAddresses(_options.Bind, _options.Port);
             string query = _viewerToken is null ? string.Empty : $"?token={_viewerToken}";
             if (addresses.Count == 1)
             {

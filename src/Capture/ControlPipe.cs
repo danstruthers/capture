@@ -70,22 +70,7 @@ internal static class ControlPipe
     /// <summary>The answer to one line: <see cref="Done"/>, or why not.</summary>
     internal static string Answer(string? line, IRemoteControl control)
     {
-        try
-        {
-            using JsonDocument document = JsonDocument.Parse(line ?? string.Empty);
-            JsonElement request = document.RootElement;
-            string? type = request.ValueKind == JsonValueKind.Object ? ViewerProtocol.TypeOf(request) : null;
-            if (!ControlRequests.IsControl(type))
-            {
-                return "That is not a command, configure or redact request.";
-            }
-
-            return ControlRequests.Handle(type, request, control, "this PC's command line") is { } error ? error.Message : Done;
-        }
-        catch (JsonException ex)
-        {
-            return $"The request could not be read: {ex.Message}";
-        }
+        return ControlRequests.Handle(line ?? string.Empty, control, "this PC's command line", out _) is { } error ? error.Message : Done;
     }
 
     private static string Name<T>(T value)

@@ -26,7 +26,7 @@ internal static class RecordingDownloads
     /// </summary>
     /// <param name="origin">The Origin header: present when a page asked (fetch), absent for a link followed.</param>
     /// <param name="host">The Host header: how the client reached this server.</param>
-    /// <param name="thisPc">This PC's names; <see cref="StreamServer.ThisPcNames"/> unless a test says otherwise.</param>
+    /// <param name="thisPc">This PC's names; <see cref="ViewerAccess.ThisPcNames"/> unless a test says otherwise.</param>
     internal static Answer Decide(string path, string? token, string? origin, string? host, StreamSettings settings, IRemoteControl control, IReadOnlySet<string>? thisPc = null)
     {
         if (ViewerAccess.Refusal("the recordings", token, origin, host, settings, thisPc) is { } refused)

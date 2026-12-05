@@ -1,0 +1,211 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Capture.Audio;
+using Capture.Video;
+
+namespace Capture.Output;
+
+// The messages the capture client sends its viewers (see ViewerProtocol): the state and the parts
+// it is made of, errors, and WebRTC signaling; and the answer to GET /recordings.
+
+/// <summary>What the capture client is doing and what it offers.</summary>
+internal sealed record StateMessage(
+    bool RemoteControl,
+    ScreenLayout Layout,
+    RecordingInfo Recording,
+    StreamingInfo Streaming,
+    VideoInfo Video,
+    IReadOnlyList<SourceInfo> Sources,
+    AudioInfo Audio,
+    CameraState Camera,
+    PrivacyInfo Privacy)
+{
+    [JsonPropertyOrder(-1)]
+    public string Type => "state";
+
+    /// <summary>The capture client's version, as <c>capture --version</c> prints it.</summary>
+    [JsonPropertyOrder(-1)]
+    public string Version => AppVersion.Text;
+}
+
+/// <param name="Files">The file names (without folder) being written.</param>
+/// <param name="Folder">The folder on the capture PC the files are saved in.</param>
+/// <param name="Seconds">Recorded so far, pauses included, across all the recording's files.</param>
+/// <param name="Problem">Why the last recording stopped by itself (a write error, a full disk); null once a new one starts.</param>
+/// <param name="Saved">How many files this run of the capture client has finished: when it changes, a viewer that lists them (GET /recordings) asks again.</param>
+/// <param name="PauseReason">Why it is paused (the reason the PAUSED card shows); null unless it is.</param>
+internal sealed record RecordingInfo(RecordingState State, IReadOnlyList<string> Files, string Folder, double Seconds, long Bytes, string? Problem, int Saved = 0, PauseReason? PauseReason = null);
+
+/// <summary>The answer to GET /recordings: the files this run of the capture client has recorded, newest first.</summary>
+/// <param name="Folder">Where they are saved, on the capture PC.</param>
+internal sealed record RecordingsList(string Folder, IReadOnlyList<RecordingFileInfo> Files);
+
+/// <param name="Id">For downloading it: GET /recordings/{Id}.</param>
+/// <param name="Name">The file name, without its folder.</param>
+/// <param name="Bytes">Its size now.</param>
+/// <param name="Finished">Whether it is complete. Only complete files can be downloaded.</param>
+internal sealed record RecordingFileInfo(int Id, string Name, long Bytes, DateTimeOffset Started, bool Finished);
+
+/// <param name="Viewers">Clients being sent media right now.</param>
+/// <param name="Clients">Clients connected.</param>
+internal sealed record StreamingInfo(StreamingState State, int Viewers, int Clients);
+
+/// <param name="BitrateKbps">The H.264 bit rate set for every stream; null when each stream's is worked out from its size and frame rate (each source says what it is).</param>
+internal sealed record VideoInfo(VideoMode Mode, int FrameRate, int JpegQuality, int? BitrateKbps = null);
+
+/// <summary>One video stream: a screen, the whole desktop, or the camera.</summary>
+/// <param name="Id">"screen1", "screen2", ..., "desktop" or "camera".</param>
+/// <param name="Number">Identifies the stream in binary messages: the screen number, 0 for the desktop, 100 for the camera.</param>
+/// <param name="Name">"Screen 1", "Desktop", or the camera's name.</param>
+/// <param name="Screens">The numbers of the screens it shows (none for the camera).</param>
+/// <param name="Left">Position and size on the desktop, in pixels; for the camera, 0, 0 and its picture size.</param>
+/// <param name="VideoWidth">The encoded size (smaller when scaled down).</param>
+/// <param name="FrameRate">The frame rate it is captured and encoded at.</param>
+/// <param name="Capturing">Whether anything uses it, so that it is being captured.</param>
+/// <param name="Viewers">Clients receiving it.</param>
+/// <param name="Capture">How it is read: "DXGI desktop duplication", "GDI", or "camera, NV12 1920x1080 at 30 fps".</param>
+/// <param name="Hardware">Whether the encoder is a hardware one.</param>
+/// <param name="Problem">Why its pictures are missing, frozen or wrong ("the PC is locked or showing a secure prompt"); null when they are fine.</param>
+/// <param name="Monitor">For a screen, the name of the monitor showing it ("DELL U2720Q"), when Windows has one.</param>
+internal sealed record SourceInfo(
+    string Id,
+    int Number,
+    SourceKind Kind,
+    string Name,
+    IReadOnlyList<int> Screens,
+    bool Primary,
+    int Left,
+    int Top,
+    int Width,
+    int Height,
+    int VideoWidth,
+    int VideoHeight,
+    int FrameRate,
+    int BitrateKbps,
+    bool Capturing,
+    int Viewers,
+    string Capture,
+    string Encoder,
+    bool Hardware,
+    string? Problem,
+    string? Monitor = null);
+
+/// <param name="Source">"microphone", "desktop", "both" or "none" when the selection is just Windows' default devices; otherwise "devices".</param>
+/// <param name="Selected">The entries being recorded: device ids, "default-input", "default-output".</param>
+internal sealed record AudioInfo(bool Enabled, string Source, IReadOnlyList<string> Selected, int SampleRate, IReadOnlyList<AudioDeviceEntry> Devices)
+{
+    public static AudioInfo Off { get; } = new(false, "none", [], StreamFormat.SampleRate, []);
+}
+
+/// <summary>The camera: which one is captured, if any, and which ones there are.</summary>
+/// <param name="Selected">The id of the camera being captured; null when none is.</param>
+/// <param name="FrameRate">The camera's frame rate, separate from the screens'.</param>
+/// <param name="Mode">How the camera runs, for display: "NV12 1920x1080 at 30 fps".</param>
+/// <param name="Problem">Why the camera is not delivering pictures, or why the last one asked for could not be used.</param>
+internal sealed record CameraState(string? Selected, int FrameRate, string? Mode, string? Problem, IReadOnlyList<CameraEntry> Devices);
+
+/// <param name="Id">What to send as "camera" in a configure request to capture it.</param>
+internal sealed record CameraEntry(string Id, string Name, bool Selected);
+
+/// <summary>What is kept out of the capture apart from pausing the recording (see <see cref="Capture.Privacy"/>).</summary>
+/// <param name="Redactions">The areas of the screens hidden, in desktop pixels (as the sources' left, top, width and height are): those set in the options (--redact) first, then the others, oldest first. They are painted in this order.</param>
+/// <param name="Screens">The screens paused on their own, by number.</param>
+/// <param name="Camera">Why the camera is paused on its own; null if it is not.</param>
+/// <param name="Microphone">Why the recording devices are paused on their own; null if they are not.</param>
+/// <param name="Speakers">Why the playback devices are paused on their own; null if they are not.</param>
+/// <param name="Audio">What the redactions do to the sound now: "none", "mute" or "garble" (muting wins over garbling).</param>
+internal sealed record PrivacyInfo(
+    IReadOnlyList<Redaction> Redactions,
+    IReadOnlyList<PausedScreen> Screens,
+    PauseReason? Camera,
+    PauseReason? Microphone,
+    PauseReason? Speakers,
+    RedactionAudio Audio)
+{
+    public static PrivacyInfo None { get; } = new([], [], null, null, null, RedactionAudio.None);
+}
+
+internal enum AudioDeviceStatus
+{
+    /// <summary>Not selected, and not recorded through the default-device entry either.</summary>
+    Off,
+
+    /// <summary>Selected; nothing is being recorded or watched, so it is not open.</summary>
+    Idle,
+
+    /// <summary>Selected and being opened.</summary>
+    Starting,
+
+    /// <summary>Being recorded.</summary>
+    Capturing,
+
+    /// <summary>Selected but cannot be recorded; the entry's problem says why.</summary>
+    Unavailable,
+}
+
+/// <summary>One choice in the audio device list.</summary>
+/// <param name="Id">The Windows endpoint ID, or "default-input" / "default-output" for the entries that stand for Windows' default devices.</param>
+/// <param name="Device">For the default-device entries: the name of the device they stand for now.</param>
+/// <param name="IsDefault">Whether it is Windows' default device of its kind.</param>
+/// <param name="Present">Whether it is connected (for a default-device entry: whether there is a default device).</param>
+/// <param name="Format">What the device delivers, while it is recorded.</param>
+internal sealed record AudioDeviceEntry(
+    string Id,
+    AudioDeviceKind Kind,
+    string Name,
+    string? Device,
+    [property: JsonPropertyName("default")] bool IsDefault,
+    bool Present,
+    bool Selected,
+    AudioDeviceStatus Status,
+    string? Problem,
+    string? Format);
+
+/// <summary>A request was refused or failed, or something went wrong that the viewer should know about.</summary>
+/// <param name="Request">The "id" the viewer gave the request, if it gave one.</param>
+/// <param name="Code">What kind of error it is (<see cref="ErrorCodes"/>), whether or not it answers a request: "invalid" for a message the capture client could not understand, also when it had an "id". Null for a request that was understood and then refused, or failed.</param>
+internal sealed record ErrorMessage(string Message, JsonElement? Request, string? Code)
+{
+    [JsonPropertyOrder(-1)]
+    public string Type => "error";
+}
+
+/// <summary>The "code" of an error that answers no request.</summary>
+internal static class ErrorCodes
+{
+    /// <summary>A WebRTC session could not be set up; the viewer may ask for another ("restart").</summary>
+    public const string WebRtc = "webrtc";
+
+    /// <summary>
+    /// A message from the viewer that this capture client does not understand: not JSON, no type or one
+    /// it does not know, or a field it cannot take. It answers the message's "id", if it had one.
+    /// </summary>
+    public const string Invalid = "invalid";
+
+    /// <summary>
+    /// The connection is not accepted (no token or the wrong one, too many clients); the capture
+    /// client closes it straight after. Trying again with the same address will not help.
+    /// </summary>
+    public const string Refused = "refused";
+}
+
+/// <summary>A WebRTC offer (H.264 mode).</summary>
+/// <param name="Session">
+/// Numbers this viewer's WebRTC sessions, counting up from 1. The answer and ICE candidates echo
+/// it, so that ones meant for an earlier session are told apart and ignored.
+/// </param>
+/// <param name="Sources">Which stream each video section carries, by the section's media id (mid).</param>
+internal sealed record OfferMessage(int Session, string Sdp, IReadOnlyDictionary<string, string> Sources)
+{
+    [JsonPropertyOrder(-1)]
+    public string Type => "offer";
+}
+
+/// <summary>The capture client ended a WebRTC session: the viewer closes its side of it.</summary>
+/// <param name="Reason">For people: "streaming stopped", "the connection failed".</param>
+/// <param name="Failed">Whether it ended because it failed; the viewer may then ask for another ("restart").</param>
+internal sealed record CloseMessage(int Session, string Reason, bool Failed)
+{
+    [JsonPropertyOrder(-1)]
+    public string Type => "close";
+}

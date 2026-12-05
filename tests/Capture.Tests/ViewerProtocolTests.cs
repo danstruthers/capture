@@ -162,6 +162,35 @@ public sealed class ViewerProtocolTests
     }
 
     [Fact]
+    public void A_message_is_read_once_by_its_type_or_its_fields_and_keeps_its_id_even_when_refused()
+    {
+        Assert.Equal(new CommandRequest(CommandTarget.Recording, CommandAction.Start), ViewerRequest.Read("""{"type":"command","target":"recording","action":"start","id":7}""", out JsonElement? id));
+        Assert.Equal(7, id!.Value.GetInt32());
+        Assert.IsType<SelectRequest>(ViewerRequest.Read("""{"type":"select"}""", out id));
+        Assert.Null(id);
+
+        var answer = Assert.IsType<AnswerMessage>(ViewerRequest.Read("""{"type":"answer","sdp":"v=0","session":2}""", out _));
+        Assert.Equal(2, answer.Session);
+        var candidate = Assert.IsType<IceCandidateMessage>(ViewerRequest.Read("""{"candidate":"","sdpMid":"0","session":2}""", out _));
+        Assert.Equal(("", 2), (candidate.Candidate, candidate.Session));
+
+        // Refused, but answered by its id.
+        id = null;
+        Assert.Throws<RefusedException>(() => ViewerRequest.Read("""{"type":"command","target":"recording","action":"jump","id":"a"}""", out id));
+        Assert.Equal("a", id!.Value.GetString());
+        Assert.Throws<RefusedException>(() => ViewerRequest.Read("""{"type":"dance"}""", out _));
+        Assert.Throws<RefusedException>(() => ViewerRequest.Read("[1, 2]", out _));
+        Assert.ThrowsAny<JsonException>(() => ViewerRequest.Read("not json", out _));
+    }
+
+    [Fact]
+    public void A_configure_request_is_logged_as_the_settings_it_gives()
+    {
+        Assert.Equal("configure frameRate 10, layout desktop, audioDevices [default-input]", ConfigureRequest.Parse(Json("""{"type":"configure","frameRate":10,"layout":"desktop","audioDevices":["default-input"]}""")).ToString());
+        Assert.Equal("configure nothing", new ConfigureRequest().ToString());
+    }
+
+    [Fact]
     public void The_state_has_the_names_and_values_the_viewer_reads()
     {
         var state = new StateMessage(
