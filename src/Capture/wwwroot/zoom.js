@@ -30,6 +30,7 @@ export class Zoom {
 
   onWheel(event) {
     event.preventDefault(); // the wheel zooms the picture here instead of scrolling the page
+    // The wheel moves in pixels, lines (about 16 px) or pages; every 350 px or so of it doubles or halves the size.
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.view.clientHeight : 1;
     const factor = Math.exp(-event.deltaY * unit * 0.002);
     const rect = this.view.getBoundingClientRect();

@@ -55,7 +55,7 @@ export class PcmPlayer {
     }
 
     if (this.draining) {
-      if (ahead > 0.15) {
+      if (ahead > 0.15) { // a margin a little above the usual 0.1 s
         return;
       }
       this.draining = false;

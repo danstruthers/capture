@@ -13,11 +13,40 @@
 import { describeCodec, EMPTY, formatBitRate, formatBytes, formatCount, formatDuration, formatFrameRate, formatMilliseconds } from './format.js';
 import { PcmPlayer } from './pcm-player.js';
 import {
-  addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, DEVICE_KIND, DEVICE_STATUS, isDefaultDeviceEntry, LAYOUT, NO_CAMERA, parseMediaMessage, PAUSE_REASON_LABEL, PAUSED, pcmSamples,
-  PICTURE_MESSAGE, recordingsAddress, redactMessage, REDACTION_KIND_LABEL, restartMessage, selectMessage, SOURCE_KIND, STOPPED, VIDEO_MODE,
+  addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, DEVICE_KIND, DEVICE_STATUS, ERROR_CODE, isDefaultDeviceEntry, LAYOUT, NO_CAMERA, parseMediaMessage, PAUSE_REASON_LABEL, PAUSED, pcmSamples,
+  PICTURE_MESSAGE, recordingsAddress, redactMessage, REDACTION_AUDIO, REDACTION_KIND, REDACTION_KIND_LABEL, REDACTION_VIDEO, restartMessage, selectMessage,
+  SOURCE_KIND, STOPPED, VIDEO_MODE,
 } from './protocol.js';
 import { MIN_REDACTION_SIZE, pointOnDesktop, RedactionLayer } from './redaction.js';
 import { Zoom } from './zoom.js';
+
+// How long the page shows a change it asked for before the state confirms it (a camera takes a
+// while to open; the rest are quick), and then goes back to what the state says.
+const CAMERA_CONFIRM_MS = 10000;
+const AUDIO_CONFIRM_MS = 3000;
+const MOVE_CONFIRM_MS = 3000;
+
+// A pop-out window's size: at most 1280 wide or 60% of the screen, the picture's shape, and room
+// for the window's title.
+const POPOUT_MAX_WIDTH = 1280;
+const POPOUT_SHARE_OF_SCREEN = 0.6;
+const POPOUT_TITLE_HEIGHT = 40;
+
+// The sound level meter: 16-bit samples peak at 32768; between blocks the level falls by a fifth,
+// and at each statistics poll by half, so that it dies away when no sound comes.
+const PCM_FULL_SCALE = 32768;
+const LEVEL_DECAY = 0.8;
+const LEVEL_FALL_PER_POLL = 0.5;
+
+/** Why the page cannot change something: said in several places, the same way. */
+const REMOTE_CONTROL_OFF = 'Remote control is turned off on the capture client';
+
+/** What the redactions do to the sound now, for people; null when they leave it alone. */
+function describeSoundPrivacy(audio) {
+  return audio === REDACTION_AUDIO.mute ? 'The sound is muted while card details or other sensitive data are redacted.'
+    : audio === REDACTION_AUDIO.garble ? 'The sound is garbled while card details or other sensitive data are redacted.'
+    : null;
+}
 
 /** Where to connect when the page was not served by a capture client (opened as a file). */
 const FALLBACK_URL = 'ws://localhost:8081/';
@@ -677,8 +706,8 @@ function popOut(id) {
     return;
   }
 
-  const width = Math.min(1280, Math.round(screen.availWidth * 0.6));
-  const height = Math.round((width * source.videoHeight) / source.videoWidth) + 40;
+  const width = Math.min(POPOUT_MAX_WIDTH, Math.round(screen.availWidth * POPOUT_SHARE_OF_SCREEN));
+  const height = Math.round((width * source.videoHeight) / source.videoWidth) + POPOUT_TITLE_HEIGHT;
   const url = new URL(location.pathname, location.href);
   url.searchParams.set('popout', id);
   url.searchParams.set('url', s.url);
@@ -971,7 +1000,7 @@ async function handleMessage(s, data) {
     if (message.type === 'state') {
       applyState(s, message);
     } else if (message.type === 'error') {
-      if (message.code === 'refused') {
+      if (message.code === ERROR_CODE.refused) {
         // Not let in (no token, the wrong one, too many viewers): the capture client closes the
         // connection next, and trying the same address again would only be refused again.
         fail(s, `The capture client refused the connection: ${message.message}`);
@@ -988,7 +1017,7 @@ async function handleMessage(s, data) {
         s.cameraError = message.message;
       } else if (message.request !== null && message.request !== undefined) {
         s.controlError = message.message;
-      } else if (message.code === 'webrtc') {
+      } else if (message.code === ERROR_CODE.webrtc) {
         webrtcFailed(s, message.message, s.rtc.session);
       }
       // Any other error answers no request of this page's: the log above is where it belongs.
@@ -1138,9 +1167,9 @@ function applyState(s, state) {
   if (previous && (previous.privacy?.redactions.length ?? 0) !== redactions) {
     log(redactions ? `Redactions: ${redactions}` : 'Nothing is redacted');
   }
-  const audio = state.privacy?.audio ?? 'none';
-  if ((previous?.privacy?.audio ?? 'none') !== audio) {
-    log(audio === 'none' ? 'The sound is back' : `The sound is ${audio === 'garble' ? 'garbled' : 'muted'}: card details or other sensitive data are redacted`, audio === 'none' ? 'good' : 'error');
+  const audio = state.privacy?.audio ?? REDACTION_AUDIO.none;
+  if ((previous?.privacy?.audio ?? REDACTION_AUDIO.none) !== audio) {
+    log(describeSoundPrivacy(audio) ?? 'The sound is back', audio === REDACTION_AUDIO.none ? 'good' : 'error');
   }
 
 
@@ -1321,7 +1350,7 @@ function showControls(state) {
   // Why the panel cannot be used, or why the last request was refused.
   const error = enabled ? session?.controlError ?? null : null;
   showControlNote(!state ? 'Connect to control the capture client.'
-    : !state.remoteControl ? 'Remote control is turned off on the capture client.'
+    : !state.remoteControl ? `${REMOTE_CONTROL_OFF}.`
     : error ?? '', error ? 'error' : 'info');
 }
 
@@ -1358,7 +1387,7 @@ function describeCamera(state, s) {
   if (camera.devices.length === 0) {
     return ['The capture client has no camera.', 'info'];
   }
-  return [state.remoteControl ? 'Choose a camera to capture it as well.' : 'Remote control is turned off on the capture client, so this cannot be changed here.', 'info'];
+  return [state.remoteControl ? 'Choose a camera to capture it as well.' : `${REMOTE_CONTROL_OFF}, so this cannot be changed here.`, 'info'];
 }
 
 function renderCamera(state) {
@@ -1393,7 +1422,7 @@ function chooseCamera(value) {
   }
   log(`Request: camera ${value === NO_CAMERA ? 'off' : cameraName(s.state, value)}`);
   const request = sendRequest(configureMessage({ camera: value }));
-  s.cameraPending = { value, request, until: performance.now() + 10000 };
+  s.cameraPending = { value, request, until: performance.now() + CAMERA_CONFIRM_MS };
   s.cameraError = null;
   render();
 }
@@ -1510,7 +1539,7 @@ function renderAudioDevices(state) {
     note = s.audioError;
     kind = 'error';
   } else if (!state.remoteControl) {
-    note = 'Remote control is turned off on the capture client, so these cannot be changed here.';
+    note = `${REMOTE_CONTROL_OFF}, so these cannot be changed here.`;
   } else if (selected.size === 0) {
     note = 'Nothing is ticked: the audio is silence.';
   }
@@ -1528,7 +1557,7 @@ function renderAudioDevices(state) {
   // The list is rebuilt; keep the keyboard focus on the device that had it.
   const focused = el.audioDevices.contains(document.activeElement) ? document.activeElement.dataset.device : undefined;
   el.audioInputs.replaceChildren(...devices.filter((device) => device.kind === DEVICE_KIND.input).map((device) => audioDeviceItem(device, selected.has(device.id), canChange)));
-  el.audioOutputs.replaceChildren(...devices.filter((device) => device.kind === 'output').map((device) => audioDeviceItem(device, selected.has(device.id), canChange)));
+  el.audioOutputs.replaceChildren(...devices.filter((device) => device.kind === DEVICE_KIND.output).map((device) => audioDeviceItem(device, selected.has(device.id), canChange)));
   if (focused !== undefined) {
     [...el.audioDevices.querySelectorAll('input')].find((box) => box.dataset.device === focused)?.focus();
   }
@@ -1549,7 +1578,7 @@ function chooseAudioDevice(device, record) {
   // Until the capture client confirms, the page shows what was asked for, and a second click builds on it.
   log(`Request: ${record ? 'record' : 'stop recording'} ${audioDeviceLabel(device)}`);
   const request = sendRequest(configureMessage({ audioDevices: ids }));
-  s.audioPending = { ids, request, until: performance.now() + 3000 };
+  s.audioPending = { ids, request, until: performance.now() + AUDIO_CONFIRM_MS };
   s.audioError = null;
   render();
 }
@@ -1614,13 +1643,13 @@ function describeRect(rect) {
 function chosenStyle() {
   const kind = el.redactKind.value;
   const look = el.redactLook.value;
-  const style = look === 'blur' ? { kind, video: 'blur' } : { kind, video: 'blank', color: look };
-  return kind === 'display' ? style : { ...style, audio: el.redactSound.value };
+  const style = look === REDACTION_VIDEO.blur ? { kind, video: REDACTION_VIDEO.blur } : { kind, video: REDACTION_VIDEO.blank, color: look };
+  return kind === REDACTION_KIND.display ? style : { ...style, audio: el.redactSound.value };
 }
 
 /** "black", "white", "gray" or "blur": how a redaction (or a style) looks. */
 function lookOf(redaction) {
-  return redaction.video === 'blur' ? 'blur' : redaction.color ?? 'black';
+  return redaction.video === REDACTION_VIDEO.blur ? REDACTION_VIDEO.blur : redaction.color ?? 'black';
 }
 
 /** "PCI · blur · garbled": what a redaction (or a style) is, for people. */
@@ -1679,7 +1708,7 @@ function renderRedactions() {
     control.hidden = !role.hasControls;
     control.disabled = !editable;
   }
-  el.redactSound.disabled = !editable || el.redactKind.value === 'display'; // a display redaction leaves the sound alone
+  el.redactSound.disabled = !editable || el.redactKind.value === REDACTION_KIND.display; // a display redaction leaves the sound alone
   el.redactDraw.disabled = !editable;
   el.redactDraw.setAttribute('aria-pressed', String(redacting.drawing));
   el.redactDraw.textContent = redacting.drawing ? 'Done redacting' : 'Redact an area';
@@ -1709,7 +1738,7 @@ const redactionHandlers = {
     } else if (redacting.moved?.id === Number(key)) {
       const moved = redacting.moved;
       moved.dragging = false;
-      moved.until = performance.now() + 3000;
+      moved.until = performance.now() + MOVE_CONFIRM_MS;
       const redaction = redactionById(session?.state, moved.id);
       if (redaction && !sameRect(redaction, moved.rect) && moved.rect.width >= MIN_REDACTION_SIZE && moved.rect.height >= MIN_REDACTION_SIZE) {
         const { left, top, width, height } = moved.rect;
@@ -1841,15 +1870,13 @@ function renderPrivacy(state) {
   const privacy = state?.privacy ?? null;
   el.privacy.reason.disabled = !enabled;
   el.privacy.note.textContent = !state ? 'Connect to keep things out of the capture.'
-    : !state.remoteControl ? 'Remote control is turned off on the capture client.'
-    : privacy?.audio === 'mute' ? 'The sound is muted while card details or other sensitive data are redacted.'
-    : privacy?.audio === 'garble' ? 'The sound is garbled while card details or other sensitive data are redacted.'
-    : 'Redact an area over the screens, or pause a screen, the camera or the sound on its own.';
+    : !state.remoteControl ? `${REMOTE_CONTROL_OFF}.`
+    : describeSoundPrivacy(privacy?.audio) ?? 'Redact an area over the screens, or pause a screen, the camera or the sound on its own.';
 
   // The badge over the screens: whatever is kept out right now.
   const badge = [];
-  if (privacy?.audio === 'mute' || privacy?.audio === 'garble') {
-    badge.push(privacy.audio === 'mute' ? 'Sound muted' : 'Sound garbled');
+  if (privacy?.audio === REDACTION_AUDIO.mute || privacy?.audio === REDACTION_AUDIO.garble) {
+    badge.push(privacy.audio === REDACTION_AUDIO.mute ? 'Sound muted' : 'Sound garbled');
   }
   for (const paused of privacy?.screens ?? []) {
     badge.push(`Screen ${paused.screen} paused`);
@@ -1866,7 +1893,8 @@ function renderPrivacy(state) {
   el.privacyBadge.hidden = badge.length === 0;
   el.privacyBadge.textContent = badge.join(' · ');
 
-  const key = JSON.stringify([enabled, privacy, screenNumbers(state), state?.camera?.selected ?? null, state?.audio.enabled ?? false]);
+  // The style chosen is in it too: the Redact all buttons say which kind, and how.
+  const key = JSON.stringify([enabled, privacy, screenNumbers(state), state?.camera?.selected ?? null, state?.audio.enabled ?? false, chosenStyle()]);
   if (key === privacyKey) {
     return;
   }
@@ -2179,7 +2207,7 @@ function playPcm(s, samples) {
   for (let i = 0; i < samples.length; i++) {
     peak = Math.max(peak, Math.abs(samples[i]));
   }
-  s.media.pcmCounters.level = Math.max(peak / 32768, s.media.pcmCounters.level * 0.8);
+  s.media.pcmCounters.level = Math.max(peak / PCM_FULL_SCALE, s.media.pcmCounters.level * LEVEL_DECAY);
 
   s.media.pcm.play(samples);
 }
@@ -2461,7 +2489,7 @@ function measureSocketMedia(s) {
   };
 
   const level = pcmCounters.level;
-  pcmCounters.level *= 0.5; // dies away unless new audio raises it
+  pcmCounters.level *= LEVEL_FALL_PER_POLL; // dies away unless new audio raises it
 
   return {
     sources,
@@ -2594,17 +2622,10 @@ el.redactDraw.addEventListener('click', () => {
   }
   renderRedactions();
 });
-el.redactKind.addEventListener('change', () => {
-  privacyKey = ''; // the Redact all buttons say which kind
-  render();
-});
 el.privacy.clear.addEventListener('click', () => sendRedact('clear', {}, 'stop every redaction'));
 el.redactEverything.addEventListener('click', () => sendRedact('add', { ...chosenStyle(), screen: 'all' }, `redact every screen (${describeStyle(chosenStyle())})`));
-for (const control of [el.redactLook, el.redactSound]) {
-  control.addEventListener('change', () => {
-    privacyKey = ''; // the Redact all buttons say how
-    render();
-  });
+for (const control of [el.redactKind, el.redactLook, el.redactSound]) {
+  control.addEventListener('change', render); // the Redact all buttons say which kind, and how
 }
 
 // Esc forgets the box drawn, then the selection, then stops drawing; Enter sends the box; Delete

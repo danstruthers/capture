@@ -66,8 +66,20 @@ export const DEVICE_STATUS = Object.freeze({ off: 'off', idle: 'idle', starting:
 /** recording.pauseReason, and the reason a pause command gives (PauseReason), with what the PAUSED card calls each. */
 export const PAUSE_REASON_LABEL = Object.freeze({ manual: 'Manual', pci: 'PCI', privacy: 'Privacy', break: 'Break' });
 
-/** privacy.redactions[].kind (RedactionKind): what a redaction hides, and what the page calls it. pci and sensitive mute or garble the sound. */
+/** privacy.redactions[].kind (RedactionKind): what a redaction hides. pci and sensitive mute or garble the sound. */
+export const REDACTION_KIND = Object.freeze({ pci: 'pci', sensitive: 'sensitive', display: 'display' });
+
+/** What the page calls each kind. */
 export const REDACTION_KIND_LABEL = Object.freeze({ pci: 'PCI', sensitive: 'Sensitive', display: 'Display only' });
+
+/** privacy.redactions[].video (RedactionVideo): how a redaction hides its area. */
+export const REDACTION_VIDEO = Object.freeze({ blank: 'blank', blur: 'blur' });
+
+/** privacy.redactions[].audio and privacy.audio (RedactionAudio): what redactions do to the sound. */
+export const REDACTION_AUDIO = Object.freeze({ none: 'none', mute: 'mute', garble: 'garble' });
+
+/** error.code (ErrorCodes): what kind of error it is. */
+export const ERROR_CODE = Object.freeze({ invalid: 'invalid', webrtc: 'webrtc', refused: 'refused' });
 
 /** What the page's camera list and a configure request say for no camera (ConfigureRequest.NoCamera). */
 export const NO_CAMERA = 'none';
