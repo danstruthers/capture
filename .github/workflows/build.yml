@@ -1,6 +1,7 @@
-# Builds the solution and runs the tests that need no hardware. Tests that need a screen, a camera,
-# audio devices or Media Foundation skip themselves on a runner without them, saying why. The
-# end-to-end run (tests/EndToEnd.ps1) needs an interactive desktop and is not run here.
+# Builds the solution and runs the tests. Tests that need a screen, a camera or audio devices skip
+# themselves on a runner without them, saying why. The runner has Media Foundation, so the tests
+# that need it are required (CAPTURE_TEST_REQUIRE): if it went missing they would fail, not skip.
+# The end-to-end run (tests/EndToEnd.ps1) needs an interactive desktop and is not run here.
 name: build
 
 on:
@@ -27,4 +28,6 @@ jobs:
         run: dotnet build Capture.sln -c Release
 
       - name: Test
+        env:
+          CAPTURE_TEST_REQUIRE: MediaFoundation
         run: dotnet test Capture.sln -c Release --no-build --logger "console;verbosity=normal"

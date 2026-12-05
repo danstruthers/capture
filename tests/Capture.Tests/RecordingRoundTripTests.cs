@@ -45,13 +45,11 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
         Assert.Equal(45, file.VideoFrames);
         Assert.Equal(0, file.FirstVideoFrameStart);
 
-        // Every frame is in the file, each 1/15 s long, with no gap between them (the fragments'
-        // own durations add up to 3 s). But Microsoft's fragments say no start time (no tfdt),
-        // and when this test hands over the sound in bursts, so that a fragment holds more sound
-        // than picture, Media Foundation's reader can place a later fragment up to a few frames
-        // late. Real recordings, whose sound comes evenly, read back exact (600 frames in 20.000 s).
-        double longest = Format(container) == ContainerFormat.Fmp4 ? 3.3 : 3.1;
-        Assert.True(file.VideoSeconds >= 2.9 && file.VideoSeconds <= longest, $"{file.VideoSeconds:0.000} s of video: the first frame starts at {file.FirstVideoFrameStart:0.000} s, the last at {file.LastVideoFrame.Start:0.000} s and lasts {file.LastVideoFrame.Duration:0.000} s; {file.AudioSeconds:0.000} s of audio");
+        // Every frame is in the file, each 1/15 s long, with no gap between them. Each fragment of a
+        // fragmented file says when it starts (tfdt), so it reads back exact; the usual layout,
+        // written by Media Foundation, comes back within a frame or so.
+        double slack = Format(container) == ContainerFormat.Fmp4 ? 0.01 : 0.1;
+        Assert.True(Math.Abs(file.VideoSeconds - 3.0) <= slack, $"{file.VideoSeconds:0.000} s of video: the first frame starts at {file.FirstVideoFrameStart:0.000} s, the last at {file.LastVideoFrame.Start:0.000} s and lasts {file.LastVideoFrame.Duration:0.000} s; {file.AudioSeconds:0.000} s of audio");
 
         // Orientation and colour order: each quadrant has to come back as the colour it was drawn in.
         AssertColour(file, x: 160, y: 60, red: true, green: false, blue: false);   // top-left
@@ -142,8 +140,9 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
     {
         // Windows' own MP4 reader (Media Foundation's, which Windows' players use) puts a fragment
         // that has a key frame part way through it at that key frame's time, so the frames before
-        // the key frame play late and the video ends late. A key frame every 25 frames falls part
-        // way through the writer's fragments, unless each fragment starts with one.
+        // the key frame play late and the video ends late. The writer cuts a fragment every third of
+        // a second (6 frames here); a key frame every 28 frames would fall part way through one,
+        // unless the writer starts a fragment at each key frame. (Not every 30: those would line up.)
         string path = Path.Combine(_directory, "keys.mp4");
         var recorder = new Mp4Recorder(_directory, path, null, overwrite: false, hasAudio: true, format: ContainerFormat.Fmp4);
         using (var rig = new Rig(recorder, TestFrames.Config with { GopFrames = 28 }))
@@ -236,7 +235,7 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
                 try
                 {
                     unfinished = Mp4File.Read(leftOver);
-                    if (unfinished.VideoFrames >= 30 || Environment.TickCount64 > deadline)
+                    if (unfinished.VideoFrames >= 40 || Environment.TickCount64 > deadline)
                     {
                         break;
                     }
@@ -249,9 +248,10 @@ public sealed unsafe class RecordingRoundTripTests : IDisposable
             }
         }
 
-        // Everything but the last fragment or so (Windows writes one about every 10 frames).
+        // Everything but the last fragment, which is still being gathered: one every third of a
+        // second (6 frames at 15 fps), and one at each key frame (every 30 frames).
         Assert.NotNull(unfinished);
-        Assert.InRange(unfinished.VideoFrames, 30, 45);
+        Assert.InRange(unfinished.VideoFrames, 40, 44);
         Assert.True(unfinished.HasAudio);
         Assert.InRange(unfinished.AudioSeconds, 1.5, 3.2);
         Assert.InRange(unfinished.AudioRms, 4000, 7000);
