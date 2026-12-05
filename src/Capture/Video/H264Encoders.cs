@@ -20,51 +20,67 @@ internal static unsafe class H264Encoders
     /// has to pass a short self-test; the Microsoft software encoder is the fallback. With
     /// <see cref="EncoderPreference.Hardware"/> there is no fallback: throws if no hardware encoder works.
     /// </summary>
-    public static H264Encoder Create(H264EncoderConfig config, EncoderPreference preference)
+    public static H264Encoder Create(H264EncoderConfig config, EncoderPreference preference) =>
+        Choose(config, preference, EnumerateHardware, CreateSoftware);
+
+    /// <summary>
+    /// <see cref="Create"/> with the hardware encoders to try (in order) and the software encoder
+    /// given: the first candidate that can be made for <paramref name="config"/> is used, and the
+    /// others are released. The candidates are listed only when a hardware encoder may be used.
+    /// </summary>
+    internal static H264Encoder Choose(
+        H264EncoderConfig config,
+        EncoderPreference preference,
+        Func<IReadOnlyList<IHardwareEncoderCandidate>> listHardware,
+        Func<H264EncoderConfig, H264Encoder> createSoftware)
     {
-        if (preference != EncoderPreference.Software)
+        if (preference == EncoderPreference.Software)
         {
-            List<(ComPtr<IMFActivate> Activate, string Name)> candidates = EnumerateHardware();
-            IMFActivate* chosen = null;
-            try
+            return createSoftware(config);
+        }
+
+        IReadOnlyList<IHardwareEncoderCandidate> candidates = listHardware();
+        IHardwareEncoderCandidate? chosen = null;
+        try
+        {
+            foreach (IHardwareEncoderCandidate candidate in candidates)
             {
-                foreach ((ComPtr<IMFActivate> activate, string name) in candidates)
+                try
                 {
-                    if (TryCreateHardware(activate.Get(), name, config) is { } encoder)
-                    {
-                        chosen = activate.Get();
-                        return encoder;
-                    }
+                    H264Encoder encoder = candidate.Create(config);
+                    chosen = candidate;
+                    return encoder;
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn($"Hardware encoder '{candidate.Name}' cannot be used: {ex.Message}");
                 }
             }
-            finally
+        }
+        finally
+        {
+            // The chosen encoder owns what it was made from; the other candidates are done with.
+            foreach (IHardwareEncoderCandidate candidate in candidates.Where(candidate => candidate != chosen))
             {
-                // The chosen encoder owns its activation object; the other candidates are done with.
-                foreach ((ComPtr<IMFActivate> activate, _) in candidates)
-                {
-                    if (activate.Get() != chosen)
-                    {
-                        Com.Release(activate.Get());
-                    }
-                }
-            }
-
-            if (preference == EncoderPreference.Hardware)
-            {
-                throw new InvalidOperationException(candidates.Count == 0
-                    ? "No hardware H.264 encoder is installed on this machine."
-                    : "None of the hardware H.264 encoders on this machine could be used with these settings.");
-            }
-
-            if (Interlocked.Exchange(ref s_reportedSoftwareFallback, 1) == 0)
-            {
-                Log.Info(candidates.Count == 0
-                    ? "No hardware H.264 encoder found; using the software encoder."
-                    : "No usable hardware H.264 encoder; falling back to the software encoder.");
+                candidate.Release();
             }
         }
 
-        return CreateSoftware(config);
+        if (preference == EncoderPreference.Hardware)
+        {
+            throw new InvalidOperationException(candidates.Count == 0
+                ? "No hardware H.264 encoder is installed on this machine."
+                : "None of the hardware H.264 encoders on this machine could be used with these settings.");
+        }
+
+        if (Interlocked.Exchange(ref s_reportedSoftwareFallback, 1) == 0)
+        {
+            Log.Info(candidates.Count == 0
+                ? "No hardware H.264 encoder found; using the software encoder."
+                : "No usable hardware H.264 encoder; falling back to the software encoder.");
+        }
+
+        return createSoftware(config);
     }
 
     public static H264Encoder CreateSoftware(H264EncoderConfig config) =>
@@ -73,45 +89,17 @@ internal static unsafe class H264Encoders
     /// <summary>Friendly names of the hardware H.264 encoder MFTs registered on this machine.</summary>
     public static IReadOnlyList<string> ListHardware()
     {
-        List<(ComPtr<IMFActivate> Activate, string Name)> candidates = EnumerateHardware();
-        foreach ((ComPtr<IMFActivate> activate, _) in candidates)
+        IReadOnlyList<IHardwareEncoderCandidate> candidates = EnumerateHardware();
+        foreach (IHardwareEncoderCandidate candidate in candidates)
         {
-            Com.Release(activate.Get());
+            candidate.Release();
         }
 
-        return candidates.ConvertAll(c => c.Name);
+        return [.. candidates.Select(candidate => candidate.Name)];
     }
 
-    private static H264Encoder? TryCreateHardware(IMFActivate* activate, string name, H264EncoderConfig config)
-    {
-        try
-        {
-            // The self-test runs on a throwaway instance so the live stream starts from a clean encoder.
-            // Both use the same activation object; only the encoder that is kept owns (and releases) it.
-            using (var probe = new H264Encoder(Activate(activate), activate, name, isHardware: true, config, ownsActivate: false))
-            {
-                probe.SelfTest();
-                probe.Close(drain: false);
-            }
-
-            return new H264Encoder(Activate(activate), activate, name, isHardware: true, config, ownsActivate: true);
-        }
-        catch (Exception ex)
-        {
-            Log.Warn($"Hardware encoder '{name}' cannot be used: {ex.Message}");
-            activate->ShutdownObject();
-            return null;
-        }
-    }
-
-    private static IMFTransform* Activate(IMFActivate* activate)
-    {
-        IMFTransform* transform = null;
-        Mf.Check(activate->ActivateObject(__uuidof<IMFTransform>(), (void**)&transform), "Activate encoder MFT");
-        return transform;
-    }
-
-    private static List<(ComPtr<IMFActivate> Activate, string Name)> EnumerateHardware()
+    /// <summary>The hardware H.264 encoder MFTs registered on this machine, best first (merit order).</summary>
+    private static IReadOnlyList<IHardwareEncoderCandidate> EnumerateHardware()
     {
         var outputType = new MFT_REGISTER_TYPE_INFO { guidMajorType = MFMediaType_Video, guidSubtype = MFVideoFormat.MFVideoFormat_H264 };
         IMFActivate** activates = null;
@@ -125,7 +113,7 @@ internal static unsafe class H264Encoders
             &activates,
             &count);
 
-        var result = new List<(ComPtr<IMFActivate>, string)>();
+        var result = new List<IHardwareEncoderCandidate>();
         if (hr.FAILED)
         {
             return result;
@@ -135,10 +123,60 @@ internal static unsafe class H264Encoders
         foreach (ComPtr<IMFActivate> activate in Mf.TakeActivates(activates, count))
         {
             string name = Mf.GetString(activate.Get(), MFT_FRIENDLY_NAME_Attribute) ?? $"Hardware H.264 encoder {index}";
-            result.Add((activate, name));
+            result.Add(new MftCandidate(activate, name));
             index++;
         }
 
         return result;
     }
+
+    /// <summary>A registered hardware encoder MFT, by its activation object, which this holds a reference to.</summary>
+    private sealed class MftCandidate(ComPtr<IMFActivate> activate, string name) : IHardwareEncoderCandidate
+    {
+        public string Name { get; } = name;
+
+        public H264Encoder Create(H264EncoderConfig config)
+        {
+            IMFActivate* activation = activate.Get();
+            try
+            {
+                // The self-test runs on a throwaway instance so the live stream starts from a clean encoder.
+                // Both use the same activation object; only the encoder that is kept owns (and releases) it.
+                using (var probe = new H264Encoder(Activate(activation), activation, Name, isHardware: true, config, ownsActivate: false))
+                {
+                    probe.SelfTest();
+                    probe.Close(drain: false);
+                }
+
+                return new H264Encoder(Activate(activation), activation, Name, isHardware: true, config, ownsActivate: true);
+            }
+            catch
+            {
+                activation->ShutdownObject();
+                throw;
+            }
+        }
+
+        public void Release() => Com.Release(activate.Get());
+
+        private static IMFTransform* Activate(IMFActivate* activate)
+        {
+            IMFTransform* transform = null;
+            Mf.Check(activate->ActivateObject(__uuidof<IMFTransform>(), (void**)&transform), "Activate encoder MFT");
+            return transform;
+        }
+    }
+}
+
+/// <summary>A hardware encoder that <see cref="H264Encoders.Choose"/> can try.</summary>
+internal interface IHardwareEncoderCandidate
+{
+    /// <summary>Its friendly name, for the log and the state.</summary>
+    string Name { get; }
+
+    /// <summary>An encoder for these settings, once it has passed a short self-test; throws if it cannot be used. The encoder then owns what it was made from.</summary>
+    H264Encoder Create(H264EncoderConfig config);
+
+    /// <summary>Lets go of a candidate that was not used.</summary>
+    void Release();
 }
