@@ -1,5 +1,7 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json.Serialization;
 using Capture.Audio;
+using Capture.Video;
 
 namespace Capture;
 
@@ -173,6 +175,9 @@ internal sealed class Privacy
 {
     /// <summary>The smallest width and height of a redaction, in pixels.</summary>
     public const int MinSize = 4;
+
+    /// <summary>Whether an area is big enough to redact: at least <see cref="MinSize"/> pixels each way.</summary>
+    public static bool Hides(DesktopRect area) => area.Width >= MinSize && area.Height >= MinSize;
 
     private readonly object _lock = new();
     private readonly PauseTimeline _muted;    // while a redaction mutes the sound
@@ -404,7 +409,7 @@ internal sealed class Privacy
 
     private static void CheckSize(DesktopRect area)
     {
-        if (area.Width < MinSize || area.Height < MinSize)
+        if (!Hides(area))
         {
             throw new ArgumentOutOfRangeException(nameof(area), $"A redaction has to be at least {MinSize}x{MinSize} pixels.");
         }
@@ -460,8 +465,8 @@ internal sealed class Privacy
 /// <summary>
 /// Where a redaction goes, as given: an area in desktop pixels, an area on a screen (relative to its
 /// top-left corner), a whole screen, or every screen captured (<see cref="AllScreens"/>).
-/// <see cref="Privacy"/> keeps redactions in desktop pixels; the capture session works those out
-/// from this, again whenever the screens change.
+/// <see cref="Privacy"/> keeps redactions in desktop pixels; <see cref="TryResolve"/> works those
+/// out from this, again whenever the screens change.
 /// </summary>
 internal readonly record struct RedactionPlace(DesktopRect? Area, int? Screen)
 {
@@ -500,6 +505,44 @@ internal readonly record struct RedactionPlace(DesktopRect? Area, int? Screen)
 
         return new RedactionPlace(new DesktopRect(Number(values[0]), Number(values[1]), Number(values[2], min: 1), Number(values[3], min: 1)), screen);
     }
+
+    /// <summary>
+    /// Where this goes on the desktop, cut to the screens being captured (<paramref name="displays"/>).
+    /// False, with why, if a screen it names is not captured, or if less than
+    /// <see cref="Privacy.MinSize"/> pixels of it each way are on the screens: it would hide nothing.
+    /// </summary>
+    public bool TryResolve(IReadOnlyList<DisplayInfo> displays, out DesktopRect area, [NotNullWhen(false)] out string? problem)
+    {
+        DesktopRect bounds;
+        DesktopRect wanted;
+        if (Screen is { } number and not AllScreens)
+        {
+            DisplayInfo? display = displays.FirstOrDefault(d => d.Number == number);
+            if (display is null)
+            {
+                area = default;
+                problem = NotCaptured(number, displays);
+                return false;
+            }
+
+            bounds = display.Rect;
+            wanted = Area?.Offset(display.Left, display.Top) ?? bounds;
+        }
+        else
+        {
+            // On the desktop, or (with no area) every screen: all of what is captured.
+            bounds = DesktopRect.Bounds(displays.Select(display => display.Rect));
+            wanted = Area ?? bounds;
+        }
+
+        area = wanted.Intersect(bounds);
+        problem = Privacy.Hides(area) ? null : $"The area to redact ({this}) has to cover at least {Privacy.MinSize}x{Privacy.MinSize} pixels of the screens being captured ({bounds}).";
+        return problem is null;
+    }
+
+    /// <summary>The refusal for a screen that is not among those captured (<paramref name="displays"/>).</summary>
+    public static string NotCaptured(int number, IReadOnlyList<DisplayInfo> displays) =>
+        $"Screen {number} is not being captured (screens: {string.Join(", ", displays.Select(display => display.Number))}).";
 
     public override string ToString() => (Area, Screen) switch
     {

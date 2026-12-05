@@ -1,3 +1,5 @@
+using Capture.Video;
+
 namespace Capture.Tests;
 
 /// <summary>What is kept out of the capture apart from pausing the recording: redactions, and screens, camera and audio paused on their own.</summary>
@@ -153,5 +155,51 @@ public sealed class PrivacyTests
         Assert.Equal(new FixedRedaction(new RedactionPlace(null, RedactionPlace.AllScreens), new RedactionLook(RedactionVideo.Blur)), FixedRedaction.Parse("all/blur"));
         Assert.Equal(new FixedRedaction(new RedactionPlace(null, 2), default), FixedRedaction.Parse("2"));
         Assert.Throws<FormatException>(() => FixedRedaction.Parse("2/pink"));
+    }
+
+    // Two 1920x1080 screens side by side, the second one higher up: screen 2 at (1920,-200).
+    private static readonly DisplayInfo[] TwoScreens =
+    [
+        new(0, @"\\.\DISPLAY1", 0, 0, 1920, 1080, true),
+        new(1, @"\\.\DISPLAY2", 1920, -200, 1920, 1080, false),
+    ];
+
+    [Fact]
+    public void A_place_on_a_screen_is_moved_to_the_desktop_and_cut_to_that_screen()
+    {
+        Assert.True(new RedactionPlace(new DesktopRect(100, 50, 300, 40), 2).TryResolve(TwoScreens, out DesktopRect area, out _));
+        Assert.Equal(new DesktopRect(2020, -150, 300, 40), area);
+
+        // Past its right edge: cut there, not carried onto the next screen.
+        Assert.True(new RedactionPlace(new DesktopRect(1800, 0, 400, 40), 1).TryResolve(TwoScreens, out area, out _));
+        Assert.Equal(new DesktopRect(1800, 0, 120, 40), area);
+
+        Assert.True(new RedactionPlace(null, 2).TryResolve(TwoScreens, out area, out _));
+        Assert.Equal(new DesktopRect(1920, -200, 1920, 1080), area);
+    }
+
+    [Fact]
+    public void A_place_on_the_desktop_or_every_screen_is_cut_to_all_of_what_is_captured()
+    {
+        Assert.True(new RedactionPlace(null, RedactionPlace.AllScreens).TryResolve(TwoScreens, out DesktopRect area, out _));
+        Assert.Equal(new DesktopRect(0, -200, 3840, 1280), area);
+
+        // Over both screens: kept whole, as one area of the desktop.
+        Assert.True(new RedactionPlace(new DesktopRect(1800, 900, 300, 500), null).TryResolve(TwoScreens, out area, out _));
+        Assert.Equal(new DesktopRect(1800, 900, 300, 180), area);
+    }
+
+    [Fact]
+    public void A_place_that_would_hide_nothing_or_names_a_screen_not_captured_is_refused()
+    {
+        Assert.False(new RedactionPlace(null, 3).TryResolve(TwoScreens, out _, out string? problem));
+        Assert.Equal("Screen 3 is not being captured (screens: 1, 2).", problem);
+
+        // Only 2 pixels of it are on screen 1.
+        Assert.False(new RedactionPlace(new DesktopRect(1918, 0, 100, 100), 1).TryResolve(TwoScreens, out _, out problem));
+        Assert.Contains($"at least {Privacy.MinSize}x{Privacy.MinSize} pixels", problem);
+
+        Assert.False(new RedactionPlace(new DesktopRect(-500, 0, 100, 100), null).TryResolve(TwoScreens, out _, out problem));
+        Assert.NotNull(problem);
     }
 }
