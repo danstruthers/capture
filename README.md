@@ -13,10 +13,11 @@ and streams them to viewers. It serves its own web page for watching and remote 
 - **Audio**: mixed from any number of audio devices, recording devices (microphones, line in) and
   playback devices (recorded as what they play), into 16-bit PCM at 48 kHz mono; by default, the
   Windows default microphone. A limiter keeps loud sound from clipping. That is stored as AAC in
-  the MP4 files, and cut down to 8 kHz for viewers: sent as G.711 over WebRTC, or as PCM over the
-  WebSocket. With `--audio-channels split` the files are stereo instead, the recording devices
-  (the agent) on the left and the playback devices (the customer) on the right.
-- **Streaming**: WebRTC (H.264 + G.711), or as a fallback JPEG pictures and raw PCM over a WebSocket.
+  the MP4 files, and sent to viewers as Opus at 48 kHz over WebRTC, so that they hear what the
+  recording has (G.711 at 8 kHz to a browser that does not take Opus), or cut down to 8 kHz as PCM
+  over the WebSocket. With `--audio-channels split` the files are stereo instead, the recording
+  devices (the agent) on the left and the playback devices (the customer) on the right.
+- **Streaming**: WebRTC (H.264 + Opus), or as a fallback JPEG pictures and raw PCM over a WebSocket.
 - **Remote control**: viewers can start, stop, pause and resume recording and streaming, change the
   frame rate, switch the screen layout and the video method, switch the camera on or off, choose
   which camera and set its frame rate, and see every audio device and choose which ones are
@@ -378,7 +379,8 @@ the camera, if one is chosen:
 
 each recording device (MF source reader) ─► resampler MFT ─┐
 each playback device (WASAPI loopback) ───► resampler MFT ─┴─► mixer: 20 ms frames, 48 kHz PCM ┬─► AAC in every MP4
-                                                                                               └─► low-pass, every 6th sample: 8 kHz ┬─► G.711 over WebRTC
+                                                                                               ├─► Opus encoder (48 kHz) ──────────────► Opus over WebRTC
+                                                                                               └─► low-pass, every 6th sample: 8 kHz ┬─► G.711 over WebRTC (browsers without Opus)
                                                                                                                                      └─► PCM over WebSocket
 ```
 
@@ -647,7 +649,7 @@ The console window's title lists what is redacted or paused.
 |---|---|---|
 | Transport | WebRTC (UDP) | the WebSocket (TCP) |
 | Video | H.264, one RTP track per stream | one JPEG per picture |
-| Audio | G.711 µ-law, 8 kHz | 16-bit PCM, 8 kHz |
+| Audio | Opus, 48 kHz mono, 48 kbit/s (G.711 µ-law, 8 kHz, if the browser does not take Opus) | 16-bit PCM, 8 kHz |
 | Use | normal viewing | where WebRTC or H.264 is not available |
 
 JPEG pictures are far larger than H.264 frames: a full-size 2560×1440 screen at 10 fps is around
@@ -689,7 +691,7 @@ The parts of the state:
 | `video` | `mode` (`h264` or `jpeg`), `frameRate` (the screens'), `jpegQuality`, `bitrateKbps` (the bit rate set for every stream; null when each works its own out, which its source's `bitrateKbps` says) |
 | each of `sources` | `id` (`screen1`, `screen2`, …, `desktop` or `camera`), `number` (the screen number, 0 for the desktop, 100 for the camera), `kind` (`screen`, `desktop` or `camera`), `name`, `monitor` (for a screen, the name of the monitor showing it, when Windows has one), `screens`, `primary`, position and size on the desktop (`left`, `top`, `width`, `height`; for the camera 0, 0 and its picture size), the encoded size (`videoWidth`, `videoHeight`), `frameRate`, `bitrateKbps`, `capturing` (whether anything uses it), `viewers` (clients receiving it), `capture` (the capture method, for the camera its mode: `camera, NV12 1920x1080 at 30 fps`), `encoder`, `hardware`, and `problem` (why its pictures are missing, frozen or wrong: the PC is locked, a screen in HDR mode whose picture cannot be converted, a camera that stopped; null when they are fine) |
 | `camera` | `selected` (the id of the camera being captured, or null), `frameRate`, `mode` (how it runs, for display), `problem` (why it is not delivering pictures, or why the last one asked for could not be used), `devices` (each camera's `id`, `name` and whether it is `selected`) |
-| `audio` | `enabled`, `selected` (the ids being recorded), `source` (`microphone`, `desktop`, `both` or `none` when the selection is just default devices, otherwise `devices`), `sampleRate` (of the audio viewers get: 8000; recordings have 48000), `channels` (how the recordings' sound is laid out: `mono`, or `split` with the recording devices on the left and the playback devices on the right; viewers get the mono mix either way; set at startup with `--audio-channels`, and `configure` cannot change it), `devices` |
+| `audio` | `enabled`, `selected` (the ids being recorded), `source` (`microphone`, `desktop`, `both` or `none` when the selection is just default devices, otherwise `devices`), `sampleRate` (of the PCM audio viewers get in JPEG mode: 8000; over WebRTC they get Opus at 48000, and recordings have 48000), `channels` (how the recordings' sound is laid out: `mono`, or `split` with the recording devices on the left and the playback devices on the right; viewers get the mono mix either way; set at startup with `--audio-channels`, and `configure` cannot change it), `devices` |
 | `privacy` | `redactions` (each one's `id`, `kind` (`pci`, `sensitive` or `display`), `left`, `top`, `width`, `height` in desktop pixels, `video` (`blank` or `blur`), `color` (for a blank one: `black`, `white` or `gray`), `audio` (`none`, `mute` or `garble`), `fixed` for those set with `--redact` or kept by a privacy rule, which cannot be changed, and `rule`, the privacy rule that keeps one over a window (null for the others); those set with `--redact` first, then the rules', then the others oldest first: the order they are painted in), `screens` (the screens paused on their own: `screen`, its number, and `reason`), `camera`, `microphone` and `speakers` (why each is paused on its own, or null), `audio` (what the redactions do to the sound now: `none`, `mute` or `garble`; muting wins). See Privacy. |
 
 Each entry of `audio.devices`:
@@ -860,6 +862,10 @@ can stop reading or fail: who is let in (the token, the limit on clients), what 
 up front and later, what a slow viewer is sent (the newest picture of each stream, the last
 second of audio), letting go of a viewer that stopped reading or whose send failed, remote
 control and its refusals, and that a real WebRTC offer names the stream of each video section.
+The sound over WebRTC is tested too: the Opus encoder (a sound comes back from Concentus's
+decoder as it went in), the offer (Opus first, as `opus/48000/2`, then G.711), and, with a
+SIPSorcery peer on 127.0.0.1 in the browser's place, that a session whose browser takes Opus is
+sent Opus packets 960 apart in RTP time, and one whose browser takes only G.711 is sent G.711.
 
 The capture session is tested on a stand-in machine (`FakeSessionHost`: screens and a camera that
 exist only in the test, with the real encoder and recorder): a layout change, and the recording
@@ -997,6 +1003,14 @@ on changes.
 - A playback device is recorded as what Windows sends to it; a device nothing is playing on
   records silence.
 - WebRTC sending has no congestion control: it suits a LAN, not a constrained link.
+- Live sound over WebRTC is Opus at 48 kbit/s, mono, in 20 ms packets, with variable bit rate:
+  full band, close to the recording's AAC. It is encoded once, on the mixer's thread, for every
+  viewer whose browser took Opus, by Concentus, a managed port of the Opus reference encoder (about
+  1 ms of CPU per 20 ms frame, measured in a debug build). In-band error correction and
+  discontinuous transmission are not used: on a LAN little is lost, and a packet of silence takes
+  only a few bytes anyway. A browser that does not take Opus gets G.711 µ-law at 8 kHz instead,
+  cut down from the same mix (telephone quality, up to 3.5 kHz); every current browser takes
+  Opus. JPEG mode sends 16-bit PCM at 8 kHz.
 - One camera at a time. Its picture is converted to RGB32 and back to NV12 on the CPU, like a
   screen's: cheap at 720p, noticeable at 1080p and above on a machine without a hardware encoder.
 
@@ -1027,6 +1041,9 @@ MIT: see [LICENSE](LICENSE). The components below have licences of their own.
   of the Windows SDK, used for all the native calls (Media Foundation, Direct3D, Core Audio, Win32).
 - [SIPSorcery](https://github.com/sipsorcery-org/sipsorcery) (WebRTC). Its licence is BSD 3-Clause
   with an additional use restriction; read its `LICENSE.md` before distributing.
+- [Concentus](https://github.com/lostromb/concentus) (BSD 3-Clause, as the Opus reference library
+  it is ported from): the Opus encoder for viewers' sound over WebRTC. SIPSorcery depends on the
+  same version.
 - System.Drawing.Common (GDI+ JPEG encoding).
 - ASP.NET Core (MIT), part of .NET: Kestrel serves the viewer page, its WebSocket, the HTTP
   endpoints and TLS.

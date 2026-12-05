@@ -275,7 +275,7 @@ try {
     $hasAudio = (Get-Js "$state.audio.enabled") -eq $true
     if ($hasAudio) {
         Assert-Eventually 'audio packets arrive' "${stats}?.audio?.packetsReceived > 50"
-        Assert-That 'the audio codec is G.711' ((Get-Js "$stats.audio.codec") -like 'G.711*')
+        Assert-That 'the audio codec is Opus, at 48 kHz' ((Get-Js "$stats.audio.codec") -eq 'Opus, 48 kHz') (Get-Js "$stats.audio.codec")
     }
     else {
         Write-Skipped 'the audio checks: the capture client has no audio'
@@ -726,9 +726,9 @@ try {
     Assert-That 'the page shows no control error' ((Get-Js "document.getElementById('control-note').dataset.kind") -ne 'error') (Get-Js "document.getElementById('control-note').textContent")
 
     Write-Host 'The page''s own helpers'
-    $codecs = "{mimeType:'video/H264', sdpFmtpLine:'profile-level-id=42e01f'}, {mimeType:'video/H264', sdpFmtpLine:'profile-level-id=4d001f'}, {mimeType:'video/H264', sdpFmtpLine:'profile-level-id=64001f'}, {mimeType:'audio/PCMU', clockRate:8000}"
+    $codecs = "{mimeType:'video/H264', sdpFmtpLine:'profile-level-id=42e01f'}, {mimeType:'video/H264', sdpFmtpLine:'profile-level-id=4d001f'}, {mimeType:'video/H264', sdpFmtpLine:'profile-level-id=64001f'}, {mimeType:'audio/PCMU', clockRate:8000}, {mimeType:'audio/opus', clockRate:48000}"
     $shown = Get-Js "import('./format.js').then(f => [f.formatBitRate(2500000), f.formatBitRate(96000), f.formatBytes(3 * 1048576), f.formatBytes(2048), f.formatDuration(3725000), f.formatDuration(65000), ...[$codecs].map(f.describeCodec)].join('|'))"
-    Assert-That 'rates, sizes, times and codecs are shown as people read them' ($shown -eq "2.50 Mbit/s|96 kbit/s|3.0 MB|2 KB|1:02:05|01:05|H.264 Constrained Baseline|H.264 Main|H.264 High|G.711 $([char]0xB5)-law, 8 kHz") $shown
+    Assert-That 'rates, sizes, times and codecs are shown as people read them' ($shown -eq "2.50 Mbit/s|96 kbit/s|3.0 MB|2 KB|1:02:05|01:05|H.264 Constrained Baseline|H.264 Main|H.264 High|G.711 $([char]0xB5)-law, 8 kHz|Opus, 48 kHz") $shown
     $read = Get-Js "import('./protocol.js').then(p => { const m = p.parseMediaMessage(new Uint8Array([1, 3, 16, 0, 0, 0, 0, 0, 0, 0, 0xAB, 0xCD]).buffer); return [m.type, m.number, m.payload.length, m.payload[0], p.parseMediaMessage(new Uint8Array(9).buffer) === null].join('|'); })"
     Assert-That 'binary media messages are read by their header, and a short one is not read at all' ($read -eq '1|3|2|171|true') $read
     $addresses = Get-Js "import('./protocol.js').then(p => [p.recordingsAddress('ws://pc:8081/?token=abc&select=screen1'), p.recordingsAddress('wss://pc/', 3), String(p.recordingsAddress('http://pc/')), String(p.recordingsAddress('not an address'))].join('|'))"

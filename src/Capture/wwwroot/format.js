@@ -60,7 +60,7 @@ export function describeCodec(codec) {
   }
 
   const rate = codec.clockRate ? `, ${codec.clockRate / 1000} kHz` : '';
-  const friendly = { PCMU: 'G.711 µ-law', PCMA: 'G.711 A-law' }[name.toUpperCase()];
+  const friendly = { PCMU: 'G.711 µ-law', PCMA: 'G.711 A-law', OPUS: 'Opus' }[name.toUpperCase()];
   return friendly ? `${friendly}${rate}` : `${name}${rate}`;
 }
 

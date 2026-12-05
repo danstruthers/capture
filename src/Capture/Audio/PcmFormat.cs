@@ -3,8 +3,9 @@ namespace Capture.Audio;
 /// <summary>
 /// The audio format the capture works in: 16-bit linear PCM, 48 kHz, mono. Each device is
 /// converted to it, the mix is made in it, and the recordings have it, as AAC: in one channel, or
-/// in two side by side when they are split (<see cref="AudioChannels.Split"/>). Viewers get the mix
-/// cut down to <see cref="StreamFormat"/>.
+/// in two side by side when they are split (<see cref="AudioChannels.Split"/>). Viewers over
+/// WebRTC get the mix as Opus at this rate (<see cref="Capture.Output.WebRtcAudio"/>), or cut down to
+/// <see cref="StreamFormat"/> as G.711, and viewers in JPEG mode get it cut down to that as PCM.
 /// </summary>
 internal static class PcmFormat
 {
@@ -39,9 +40,9 @@ internal static class PcmFormat
 }
 
 /// <summary>
-/// The audio viewers get: 16-bit PCM at 8 kHz, mono, in the same 20 ms frames. G.711 over WebRTC
-/// takes only 8 kHz, and PCM over the WebSocket is kept as small. Made from the mix by
-/// <see cref="StreamDownsampler"/>.
+/// The audio viewers get in JPEG mode, and over WebRTC from a browser that does not take Opus:
+/// 16-bit PCM at 8 kHz, mono, in the same 20 ms frames. G.711 over WebRTC takes only 8 kHz, and PCM
+/// over the WebSocket is kept as small. Made from the mix by <see cref="StreamDownsampler"/>.
 /// </summary>
 internal static class StreamFormat
 {

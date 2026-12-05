@@ -34,9 +34,9 @@ internal sealed class Options
         capture - records the screens, and a camera, to MP4 and streams them to viewers.
 
         Video is H.264. Audio is mixed from the chosen devices as 16-bit PCM at 48 kHz mono (AAC in
-        the MP4 files; cut down to 8 kHz for viewers, as G.711 over WebRTC). Viewers open the page it
-        serves (http://localhost:8081/), which connects over a WebSocket, watches over WebRTC (or as
-        JPEG pictures), and can control the capture.
+        the MP4 files; Opus for viewers over WebRTC, or G.711 at 8 kHz where Opus is not taken).
+        Viewers open the page it serves (http://localhost:8081/), which connects over a WebSocket,
+        watches over WebRTC (or as JPEG pictures), and can control the capture.
 
         Usage: capture [options]
 

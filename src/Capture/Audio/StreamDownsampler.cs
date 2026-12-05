@@ -1,7 +1,7 @@
 namespace Capture.Audio;
 
 /// <summary>
-/// Cuts the 48 kHz mix down to the 8 kHz viewers get (<see cref="StreamFormat"/>), one 20 ms frame
+/// Cuts the 48 kHz mix down to the 8 kHz of JPEG mode and G.711 (<see cref="StreamFormat"/>), one 20 ms frame
 /// at a time: a low-pass filter (a Blackman-windowed sinc, flat to about 3 kHz, half way down at
 /// 3.5 kHz, and stopping what would fold back from above 4 kHz) and then
 /// every sixth sample. The filter carries its last samples from one frame to the next, so frames

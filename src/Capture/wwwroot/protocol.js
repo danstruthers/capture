@@ -39,7 +39,8 @@
 //
 // Media arrives in one of two ways, chosen by the capture client's video mode, unless a window
 // chose its own ("video" in its select message, or ?video= in the address):
-//   h264  a WebRTC session offered by the capture client: one H.264 track per stream, G.711 audio
+//   h264  a WebRTC session offered by the capture client: one H.264 track per stream, Opus audio
+//        (G.711 if the browser does not take Opus)
 //   jpeg  binary messages on the socket (see parseMediaMessage)
 
 export const PICTURE_MESSAGE = 1;

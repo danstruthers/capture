@@ -108,7 +108,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             {
                 var supervisor = new AudioDeviceSupervisor(_clock, _host.AudioEndpoints, audioSelection);
                 _audio = new AudioMixer(_clock, supervisor, _pauses, _privacy, options.AudioChannels);
-                Log.Info($"Audio: {DescribeAudioSelection(supervisor)} -> 16-bit PCM, {PcmFormat.SampleRate} Hz, {DescribeChannels(options.AudioChannels)} ({StreamFormat.SampleRate} Hz mono for viewers)");
+                Log.Info($"Audio: {DescribeAudioSelection(supervisor)} -> 16-bit PCM, {PcmFormat.SampleRate} Hz, {DescribeChannels(options.AudioChannels)} (mono for viewers: Opus, {PcmFormat.SampleRate} Hz, over WebRTC; {StreamFormat.SampleRate} Hz in JPEG mode)");
             }
             else
             {

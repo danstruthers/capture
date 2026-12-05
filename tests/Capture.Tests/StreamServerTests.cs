@@ -187,8 +187,10 @@ public sealed class StreamServerTests : IDisposable
         // The shape of an offer the capture client makes for two screens and audio (abridged).
         const string sdp = "v=0\r\n" +
             "a=group:BUNDLE 0 1 2\r\n" +
-            "m=audio 9 UDP/TLS/RTP/SAVPF 0 101\r\n" +
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111 0 101\r\n" +
             "a=mid:0\r\n" +
+            "a=rtpmap:111 OPUS/48000/2\r\n" +
+            "a=fmtp:111 minptime=10;useinbandfec=1\r\n" +
             "a=rtpmap:0 PCMU/8000\r\n" +
             "a=rtpmap:101 telephone-event/8000\r\n" +
             "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n" +

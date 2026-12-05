@@ -93,7 +93,10 @@ internal sealed record SourceInfo(
 
 /// <param name="Source">"microphone", "desktop", "both" or "none" when the selection is just Windows' default devices; otherwise "devices".</param>
 /// <param name="Selected">The entries being recorded: device ids, "default-input", "default-output".</param>
-/// <param name="SampleRate">The rate of the audio viewers get (8000); the recordings have 48000.</param>
+/// <param name="SampleRate">
+/// The rate of the PCM audio viewers get over the WebSocket in JPEG mode (8000). Over WebRTC they get
+/// Opus at 48000 (G.711 at 8000 if the browser does not take Opus); the recordings have 48000.
+/// </param>
 /// <param name="Channels">
 /// How the recordings' sound is laid out: "mono", or "split" (the recording devices on the left, the
 /// playback devices on the right). Viewers get the mono mix either way. Set at startup only

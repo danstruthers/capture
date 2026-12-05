@@ -82,7 +82,8 @@ internal sealed record StreamSettings(
 /// unencrypted.
 /// <para>
 /// Media reaches viewers in one of two ways. In H.264 mode each viewer gets a WebRTC session
-/// (<see cref="WebRtcPeer"/>) with a track per stream; only the streams it selected are sent. In
+/// (<see cref="WebRtcPeer"/>) with a track per stream, and the sound as Opus at 48 kHz (or G.711 at
+/// 8 kHz, if its browser does not take Opus); only the streams it selected are sent. In
 /// JPEG mode nothing but the WebSocket is used: binary messages hold either a JPEG picture of one
 /// stream or a block of 8 kHz PCM (<see cref="StreamFormat"/>).
 /// </para>
@@ -107,6 +108,7 @@ internal sealed class StreamServer : IDisposable
     private readonly ConcurrentDictionary<ViewerConnection, byte> _connections = new();
     private readonly object _stateLock = new();
     private readonly StreamDownsampler _downsampler = new(); // on the mixer's thread only (SendAudio)
+    private readonly OpusStreamEncoder _opusEncoder = new(); // likewise
     private WebApplication? _server;
     private StreamingState _state;
     private VideoMode _mode;
@@ -386,22 +388,34 @@ internal sealed class StreamServer : IDisposable
             return;
         }
 
-        // Viewers get the mix at 8 kHz: PCM over the WebSocket for those in JPEG mode, G.711 over
-        // WebRTC for the others; each made once, if anyone wants it.
-        short[] samples = _downsampler.Process(frame);
+        // Viewers in JPEG mode get the mix at 8 kHz as PCM over the WebSocket. Over WebRTC each gets
+        // what its session agreed on: Opus at 48 kHz, or G.711 at 8 kHz. Each is made once, and
+        // only if a viewer wants it.
+        short[]? samples = null;
         byte[]? pcm = null;
         byte[]? muLaw = null;
+        byte[]? opus = null;
         foreach (ViewerConnection connection in _connections.Keys)
         {
             if (connection.Mode == VideoMode.Jpeg)
             {
+                samples ??= _downsampler.Process(frame);
                 pcm ??= ViewerProtocol.MediaMessage(ViewerProtocol.AudioMessage, 0, frame.Timestamp, MemoryMarshal.AsBytes(samples.AsSpan()));
                 connection.QueueAudio(pcm);
+                continue;
             }
-            else
+
+            switch (connection.WebRtcAudioCodec)
             {
-                muLaw ??= MuLaw(samples);
-                connection.SendAudio(muLaw, frame.Timestamp);
+                case WebRtcAudioCodec.Opus:
+                    opus ??= _opusEncoder.Encode(frame);
+                    connection.SendAudio(WebRtcAudioCodec.Opus, opus, frame.Timestamp);
+                    break;
+                case WebRtcAudioCodec.G711:
+                    samples ??= _downsampler.Process(frame);
+                    muLaw ??= MuLaw(samples);
+                    connection.SendAudio(WebRtcAudioCodec.G711, muLaw, frame.Timestamp);
+                    break;
             }
         }
     }

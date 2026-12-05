@@ -175,11 +175,19 @@ internal sealed class ViewerConnection
         }
     }
 
-    public void SendAudio(byte[] muLaw, long captureTime)
+    /// <summary>
+    /// The audio codec this viewer's WebRTC session agreed on, if it is to be sent audio over
+    /// WebRTC now; otherwise <see cref="WebRtcAudioCodec.None"/>.
+    /// </summary>
+    public WebRtcAudioCodec WebRtcAudioCodec =>
+        Mode == VideoMode.H264 && ReceivesAudio && _peer is { } peer ? peer.AudioCodec : WebRtcAudioCodec.None;
+
+    /// <summary>Sends 20 ms of audio, encoded in <paramref name="codec"/>, over the WebRTC session if that is the codec it agreed on.</summary>
+    public void SendAudio(WebRtcAudioCodec codec, byte[] payload, long captureTime)
     {
         if (Mode == VideoMode.H264 && ReceivesAudio)
         {
-            _peer?.SendAudio(muLaw, captureTime);
+            _peer?.SendAudio(codec, payload, captureTime);
         }
     }
 

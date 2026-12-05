@@ -15,7 +15,7 @@ internal enum StreamingState
 
 internal enum VideoMode
 {
-    /// <summary>H.264 video and G.711 audio over WebRTC.</summary>
+    /// <summary>H.264 video and Opus audio (G.711 for a browser that does not take Opus) over WebRTC.</summary>
     H264,
 
     /// <summary>JPEG pictures and raw PCM audio over the WebSocket itself.</summary>

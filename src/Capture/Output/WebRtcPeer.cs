@@ -6,9 +6,11 @@ using SIPSorceryMedia.Abstractions;
 namespace Capture.Output;
 
 /// <summary>
-/// One viewer's WebRTC session, offered from this side: one H.264 video track per stream, and a
-/// G.711 mu-law audio track (the WebRTC codec for 8 kHz PCM). Each video track gets its own payload
-/// type, which is what ties the browser's tracks (known to it by mid) back to the streams.
+/// One viewer's WebRTC session, offered from this side: one H.264 video track per stream, and an
+/// audio track that offers Opus at 48 kHz and, for a browser that does not take that, G.711 mu-law
+/// at 8 kHz (<see cref="WebRtcAudio"/>). The browser's answer chooses, and the session is sent only
+/// packets of the codec it chose. Each video track gets its own payload type, which is what ties
+/// the browser's tracks (known to it by mid) back to the streams.
 /// <para>
 /// Threads: SIPSorcery raises connection events and RTCP reports on its own threads; video and
 /// audio come from the encoder and mixer threads. <c>_sendLock</c> lets one RTP send through at a
@@ -19,7 +21,7 @@ namespace Capture.Output;
 internal sealed class WebRtcPeer
 {
     private const int FirstVideoPayloadType = 96;
-    private const int TelephoneEventPayloadType = 101; // taken by the audio track
+    private const int TelephoneEventPayloadType = 101; // taken by the audio track, as is WebRtcAudio.OpusPayloadType
     private const int VideoClockRate = 90000;
 
     private readonly RTCPeerConnection _connection;
@@ -34,6 +36,7 @@ internal sealed class WebRtcPeer
     private readonly uint _audioTimestampBase = (uint)Random.Shared.Next();
     private bool _offerSent;
     private int _audioPayloadType;
+    private volatile WebRtcAudioCodec _audioCodec;
     private volatile bool _connected;
     private int _ended;
 
@@ -68,12 +71,16 @@ internal sealed class WebRtcPeer
             _connection.addTrack(track);
             _videos[source.Id] = new VideoTrack(source, track, payloadType);
             _sourceByPayloadType[payloadType] = source.Id;
-            payloadType = payloadType + 1 == TelephoneEventPayloadType ? payloadType + 2 : payloadType + 1;
+            do
+            {
+                payloadType++;
+            }
+            while (payloadType is TelephoneEventPayloadType or WebRtcAudio.OpusPayloadType);
         }
 
         if (hasAudio)
         {
-            _connection.addTrack(new MediaStreamTrack(new AudioFormat(SDPWellKnownMediaFormatsEnum.PCMU), MediaStreamStatusEnum.SendOnly));
+            _connection.addTrack(new MediaStreamTrack(WebRtcAudio.Formats(), MediaStreamStatusEnum.SendOnly));
         }
 
         _connection.onicecandidate += OnIceCandidate;
@@ -88,6 +95,12 @@ internal sealed class WebRtcPeer
     public event Action<WebRtcPeer, bool>? Ended;
 
     public bool IsConnected => _connected;
+
+    /// <summary>
+    /// The audio codec the viewer agreed on in its answer, known once the session is connected;
+    /// <see cref="WebRtcAudioCodec.None"/> until then, and in a session without audio.
+    /// </summary>
+    public WebRtcAudioCodec AudioCodec => _audioCodec;
 
     /// <summary>The session's number among the viewer's.</summary>
     public int Session { get; }
@@ -224,10 +237,14 @@ internal sealed class WebRtcPeer
         }
     }
 
-    /// <summary>Sends 20 ms of G.711 mu-law audio captured at <paramref name="captureTime"/>.</summary>
-    public void SendAudio(byte[] muLaw, long captureTime)
+    /// <summary>
+    /// Sends 20 ms of audio captured at <paramref name="captureTime"/>, encoded in
+    /// <paramref name="codec"/>: one Opus packet, or 160 bytes of G.711 mu-law. Nothing is sent
+    /// unless that is the codec the viewer agreed on (<see cref="AudioCodec"/>).
+    /// </summary>
+    public void SendAudio(WebRtcAudioCodec codec, byte[] payload, long captureTime)
     {
-        if (!_connected || !_hasAudio)
+        if (!_connected || codec == WebRtcAudioCodec.None || codec != _audioCodec)
         {
             return;
         }
@@ -236,8 +253,8 @@ internal sealed class WebRtcPeer
         {
             lock (_sendLock)
             {
-                uint timestamp = unchecked(_audioTimestampBase + (uint)(captureTime * StreamFormat.SampleRate / MediaClock.TicksPerSecond));
-                _connection.SendRtpRaw(SDPMediaTypesEnum.audio, muLaw, timestamp, 0, _audioPayloadType);
+                uint timestamp = WebRtcAudio.RtpTimestamp(codec, _audioTimestampBase, captureTime);
+                _connection.SendRtpRaw(SDPMediaTypesEnum.audio, payload, timestamp, 0, _audioPayloadType);
             }
         }
         catch (Exception ex)
@@ -317,7 +334,12 @@ internal sealed class WebRtcPeer
                     video.WaitingForKeyFrame = true;
                 }
 
-                _audioPayloadType = _hasAudio ? _connection.AudioStream?.GetSendingFormat().ID ?? 0 : 0;
+                if (_hasAudio && _connection.AudioStream?.GetSendingFormat() is { } audio)
+                {
+                    _audioPayloadType = audio.ID;
+                    _audioCodec = WebRtcAudio.CodecOf(audio.ToAudioFormat());
+                    Log.Debug($"Client {_viewer}: audio as {_audioCodec}, payload type {_audioPayloadType}");
+                }
             }
 
             _connected = true;
