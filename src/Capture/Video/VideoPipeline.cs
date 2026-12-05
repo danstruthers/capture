@@ -27,8 +27,23 @@ internal sealed record VideoSettings(
     int? MaxHeight,
     int JpegQuality)
 {
+    /// <summary>The lowest frame rate, for --fps, --camera-fps and viewers alike.</summary>
     public const int MinFps = 1;
+
+    /// <summary>The highest frame rate.</summary>
     public const int MaxFps = 60;
+
+    /// <summary>The lowest H.264 bit rate, in kbit/s, for --bitrate and viewers alike.</summary>
+    public const int MinBitrateKbps = 100;
+
+    /// <summary>The highest H.264 bit rate, in kbit/s.</summary>
+    public const int MaxBitrateKbps = 100_000;
+
+    /// <summary>The lowest JPEG quality, for --jpeg-quality and viewers alike.</summary>
+    public const int MinJpegQuality = 1;
+
+    /// <summary>The highest JPEG quality.</summary>
+    public const int MaxJpegQuality = 100;
 }
 
 /// <summary>Running totals for the video path; subtract two snapshots to get rates.</summary>

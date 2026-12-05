@@ -104,12 +104,6 @@ internal static class ViewerProtocol
 
     internal static string? GetString(JsonElement message, string name) =>
         message.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-
-    /// <summary>One enum value given by its name ("desktop"): not a number, and not a combination ("separate,desktop").</summary>
-    internal static T? ParseName<T>(string? text) where T : struct, Enum =>
-        text is not null && !text.Contains(',') && !int.TryParse(text, out _) && Enum.TryParse(text, ignoreCase: true, out T value) && Enum.IsDefined(value)
-            ? value
-            : null;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -362,16 +356,14 @@ internal sealed record SelectRequest(IReadOnlySet<string>? Sources, bool Audio, 
     {
         JsonValueKind.Null => null,
         JsonValueKind.String => ParseVideoMode(value.GetString()),
-        _ => throw new RefusedException("select: video has to be \"h264\", \"jpeg\" or null."),
+        _ => throw VideoModeRefused(),
     };
 
-    public static VideoMode? ParseVideoMode(string? text) => text switch
-    {
-        null or "" => null,
-        "h264" => VideoMode.H264,
-        "jpeg" => VideoMode.Jpeg,
-        _ => throw new RefusedException("select: video has to be \"h264\", \"jpeg\" or null."),
-    };
+    /// <summary>"h264", "jpeg" (in any letter case), or null or empty for the capture client's own mode.</summary>
+    public static VideoMode? ParseVideoMode(string? text) =>
+        string.IsNullOrEmpty(text) ? null : EnumNames.Parse<VideoMode>(text) ?? throw VideoModeRefused();
+
+    private static RefusedException VideoModeRefused() => new($"video has to be {EnumNames.List<VideoMode>()}, or null for the capture client's own.");
 }
 
 /// <summary>
@@ -427,7 +419,7 @@ internal sealed record CommandRequest(CommandTarget Target, CommandAction Action
     {
         string? target = ViewerProtocol.GetString(message, "target");
         string? action = ViewerProtocol.GetString(message, "action");
-        if (ViewerProtocol.ParseName<CommandTarget>(target) is not { } t || ViewerProtocol.ParseName<CommandAction>(action) is not { } a)
+        if (EnumNames.Parse<CommandTarget>(target) is not { } t || EnumNames.Parse<CommandAction>(action) is not { } a)
         {
             throw new RefusedException($"'{action} {target}' is not a command this capture client knows.");
         }
@@ -455,10 +447,9 @@ internal sealed record CommandRequest(CommandTarget Target, CommandAction Action
             throw new RefusedException("Only pausing takes a reason, and pausing streaming does not.");
         }
 
-        string reasons = string.Join(", ", Enum.GetNames<PauseReason>().Select(name => name.ToLowerInvariant()));
-        return given.ValueKind == JsonValueKind.String && ViewerProtocol.ParseName<PauseReason>(given.GetString()) is { } reason
+        return given.ValueKind == JsonValueKind.String && EnumNames.Parse<PauseReason>(given.GetString()) is { } reason
             ? new CommandRequest(t, a, reason, screen)
-            : throw new RefusedException($"The reason for a pause has to be one of: {reasons}.");
+            : throw new RefusedException($"The reason for a pause has to be {EnumNames.List<PauseReason>()}.");
     }
 
     public override string ToString() =>
@@ -509,9 +500,9 @@ internal sealed record RedactRequest(
     public static RedactRequest Parse(JsonElement message)
     {
         string? action = ViewerProtocol.GetString(message, "action");
-        if (ViewerProtocol.ParseName<RedactAction>(action) is not { } a)
+        if (EnumNames.Parse<RedactAction>(action) is not { } a)
         {
-            throw new RefusedException("redact: action has to be add, update, remove or clear.");
+            throw new RefusedException($"redact: action has to be {EnumNames.List<RedactAction>()}.");
         }
 
         int? redaction = WholeNumber(message, "redaction", "redact: redaction has to be the id of one of the state's privacy.redactions.");
@@ -523,10 +514,10 @@ internal sealed record RedactRequest(
             throw new RefusedException("redact: screen has to be a screen's number, as in the sources' screens, or \"all\".");
         }
 
-        RedactionKind? kind = Name<RedactionKind>(message, "kind", "redact: kind has to be pci, sensitive or display.");
-        RedactionVideo? video = Name<RedactionVideo>(message, "video", "redact: video has to be blank or blur.");
-        RedactionColor? color = Name<RedactionColor>(message, "color", "redact: color has to be black, white or gray.");
-        RedactionAudio? audio = Name<RedactionAudio>(message, "audio", "redact: audio has to be mute or garble (or none, for a display redaction).");
+        RedactionKind? kind = Name<RedactionKind>(message, "kind", $"redact: kind has to be {EnumNames.List<RedactionKind>()}.");
+        RedactionVideo? video = Name<RedactionVideo>(message, "video", $"redact: video has to be {EnumNames.List<RedactionVideo>()}.");
+        RedactionColor? color = Name<RedactionColor>(message, "color", $"redact: color has to be {EnumNames.List<RedactionColor>()}.");
+        RedactionAudio? audio = Name<RedactionAudio>(message, "audio", $"redact: audio has to be {EnumNames.List<RedactionAudio>()} (none only for a display redaction).");
         bool styled = video is not null || color is not null || audio is not null;
 
         DesktopRect? area = ParseArea(message);
@@ -547,7 +538,7 @@ internal sealed record RedactRequest(
 
     private static T? Name<T>(JsonElement message, string name, string refusal) where T : struct, Enum =>
         !message.TryGetProperty(name, out JsonElement value) || value.ValueKind == JsonValueKind.Null ? null
-            : (value.ValueKind == JsonValueKind.String ? ViewerProtocol.ParseName<T>(value.GetString()) : null) ?? throw new RefusedException(refusal);
+            : (value.ValueKind == JsonValueKind.String ? EnumNames.Parse<T>(value.GetString()) : null) ?? throw new RefusedException(refusal);
 
     private static int? WholeNumber(JsonElement message, string name, string refusal) =>
         !message.TryGetProperty(name, out JsonElement value) || value.ValueKind == JsonValueKind.Null ? null
@@ -628,11 +619,6 @@ internal sealed record ConfigureRequest
     /// <summary>The value of <see cref="BitrateKbps"/> that lets each stream's bit rate follow its size and frame rate.</summary>
     public const int AutomaticBitrate = 0;
 
-    /// <summary>The bit rates a viewer may ask for, in kbit/s: as --bitrate allows.</summary>
-    public const int MinBitrateKbps = 100;
-
-    public const int MaxBitrateKbps = 100_000;
-
     /// <summary>The JPEG pictures' quality, 1-100.</summary>
     public int? JpegQuality { get; init; }
 
@@ -663,16 +649,16 @@ internal sealed record ConfigureRequest
                 },
                 "videoMode" => request with
                 {
-                    VideoMode = ViewerProtocol.ParseName<VideoMode>(Text(value)) ?? throw new RefusedException("The video mode has to be h264 or jpeg."),
+                    VideoMode = EnumNames.Parse<VideoMode>(Text(value)) ?? throw new RefusedException($"The video mode has to be {EnumNames.List<VideoMode>()}."),
                 },
                 "layout" => request with
                 {
-                    Layout = ViewerProtocol.ParseName<ScreenLayout>(Text(value)) ?? throw new RefusedException("The layout has to be separate or desktop."),
+                    Layout = EnumNames.Parse<ScreenLayout>(Text(value)) ?? throw new RefusedException($"The layout has to be {EnumNames.List<ScreenLayout>()}."),
                 },
                 "audioSource" => request with
                 {
-                    AudioDevices = AudioSelection.For(ViewerProtocol.ParseName<AudioSourceKind>(Text(value))
-                        ?? throw new RefusedException("The audio source has to be microphone, desktop, both or none.")),
+                    AudioDevices = AudioSelection.For(EnumNames.Parse<AudioSourceKind>(Text(value))
+                        ?? throw new RefusedException($"The audio source has to be {EnumNames.List<AudioSourceKind>()}.")),
                 },
                 "audioDevices" => request with
                 {
@@ -682,15 +668,15 @@ internal sealed record ConfigureRequest
                 },
                 "bitrateKbps" => request with
                 {
-                    BitrateKbps = value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int kbps) && (kbps == AutomaticBitrate || kbps is >= MinBitrateKbps and <= MaxBitrateKbps)
+                    BitrateKbps = value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int kbps) && (kbps == AutomaticBitrate || kbps is >= VideoSettings.MinBitrateKbps and <= VideoSettings.MaxBitrateKbps)
                         ? kbps
-                        : throw new RefusedException($"bitrateKbps has to be a whole number from {MinBitrateKbps} to {MaxBitrateKbps}, or {AutomaticBitrate} for automatic."),
+                        : throw new RefusedException($"bitrateKbps has to be a whole number from {VideoSettings.MinBitrateKbps} to {VideoSettings.MaxBitrateKbps}, or {AutomaticBitrate} for automatic."),
                 },
                 "jpegQuality" => request with
                 {
-                    JpegQuality = value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int quality) && quality is >= 1 and <= 100
+                    JpegQuality = value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int quality) && quality is >= VideoSettings.MinJpegQuality and <= VideoSettings.MaxJpegQuality
                         ? quality
-                        : throw new RefusedException("jpegQuality has to be a whole number from 1 to 100."),
+                        : throw new RefusedException($"jpegQuality has to be a whole number from {VideoSettings.MinJpegQuality} to {VideoSettings.MaxJpegQuality}."),
                 },
                 _ => throw new RefusedException($"'{setting.Name}' is not a setting this capture client knows."),
             };

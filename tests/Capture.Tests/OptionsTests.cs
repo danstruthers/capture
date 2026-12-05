@@ -124,7 +124,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal(ContainerFormat.Mp4, Load("--container", "mp4").Container);
         Assert.Equal(ContainerFormat.Mp4, Options.Load(["--config", Config("""{ "container": "MP4" }""")]).Container);
         Assert.Equal(ContainerFormat.Fmp4, Options.Load(["--config", Config("""{ "container": "mp4" }"""), "--container=fmp4"]).Container);
-        Assert.Contains("fmp4, mp4", Assert.Throws<ArgumentException>(() => Load("--container", "mkv")).Message);
+        Assert.Contains("fmp4 or mp4", Assert.Throws<ArgumentException>(() => Load("--container", "mkv")).Message);
     }
 
     [Fact]

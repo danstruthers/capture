@@ -92,7 +92,7 @@ public sealed class ViewerProtocolTests
             CommandRequest.Parse(Json("""{"type":"command","target":"recording","action":"pause","reason":null}""")));
 
         RefusedException unknown = Assert.Throws<RefusedException>(() => CommandRequest.Parse(Json("""{"type":"command","target":"recording","action":"pause","reason":"lunch"}""")));
-        Assert.Equal("The reason for a pause has to be one of: manual, pci, privacy, break.", unknown.Message);
+        Assert.Equal("The reason for a pause has to be manual, pci, privacy or break.", unknown.Message);
         Assert.Throws<RefusedException>(() => CommandRequest.Parse(Json("""{"type":"command","target":"streaming","action":"pause","reason":"pci"}""")));
         Assert.Throws<RefusedException>(() => CommandRequest.Parse(Json("""{"type":"command","target":"recording","action":"stop","reason":"pci"}""")));
     }

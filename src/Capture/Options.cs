@@ -19,6 +19,14 @@ internal sealed class Options
 {
     public const string ConfigFileName = "capture.json";
 
+    // The defaults, each written once: the settings start at them, and the help shows them.
+    internal const int DefaultFps = 30;
+    internal const int DefaultJpegQuality = 60;
+    internal const double DefaultGopSeconds = 2;
+    internal const int DefaultCameraMaxHeight = 1080;
+    internal const int DefaultPort = 8081;
+    internal const double DefaultStatsSeconds = 5;
+
     private const int HelpWidth = 88;
     private const int HelpIndent = 25;
 
@@ -54,19 +62,19 @@ internal sealed class Options
         ]),
         ("Video",
         [
-            Value("--fps", "<n>", $"Frames per second, {VideoSettings.MinFps}-{VideoSettings.MaxFps} (default: 30). Viewers can change it while the capture is running.",
+            Value("--fps", "<n>", $"Frames per second, {VideoSettings.MinFps}-{VideoSettings.MaxFps} (default: {DefaultFps}). Viewers can change it while the capture is running.",
                 (o, name, value) => o.Fps = ParseInt(name, value, VideoSettings.MinFps, VideoSettings.MaxFps)),
             Value("--video-mode", "<mode>", "How viewers get video: h264 (WebRTC) or jpeg (pictures over the WebSocket, for when WebRTC or H.264 cannot be used). Default: h264. Viewers can switch it.",
                 (o, name, value) => o.VideoMode = ParseEnum<VideoMode>(name, value)),
             Value("--bitrate", "<kbps>", "H.264 bit rate of each stream (default: from its size and the frame rate)",
-                (o, name, value) => o.BitrateKbps = ParseInt(name, value, 100, 100_000)),
-            Value("--jpeg-quality", "<n>", "JPEG quality, 1-100 (default: 60)",
-                (o, name, value) => o.JpegQuality = ParseInt(name, value, 1, 100)),
+                (o, name, value) => o.BitrateKbps = ParseInt(name, value, VideoSettings.MinBitrateKbps, VideoSettings.MaxBitrateKbps)),
+            Value("--jpeg-quality", "<n>", $"JPEG quality, {VideoSettings.MinJpegQuality}-{VideoSettings.MaxJpegQuality} (default: {DefaultJpegQuality})",
+                (o, name, value) => o.JpegQuality = ParseInt(name, value, VideoSettings.MinJpegQuality, VideoSettings.MaxJpegQuality)),
             Value("--max-width", "<px>", "Scale each screen's stream down to at most this width",
                 (o, name, value) => o.MaxWidth = ParseInt(name, value, VideoSize.MinSide, 8192)),
             Value("--max-height", "<px>", "... and at most this height (the shape is kept)",
                 (o, name, value) => o.MaxHeight = ParseInt(name, value, VideoSize.MinSide, 8192)),
-            Value("--gop", "<seconds>", "Key frame interval (default: 2)",
+            Value("--gop", "<seconds>", $"Key frame interval (default: {DefaultGopSeconds})",
                 (o, name, value) => o.GopSeconds = ParseDouble(name, value, 0.1, 60)),
             Value("--profile", "<name>", "H.264 profile: baseline, main or high (default: baseline)",
                 (o, name, value) => o.Profile = ParseEnum<H264Profile>(name, value)),
@@ -80,9 +88,9 @@ internal sealed class Options
         [
             Value("--camera", "<camera>", "Also capture this camera, as a stream of its own: part of its name, or a number from --list-devices; none for no camera (default). Viewers can switch it on or off and choose another.",
                 (o, name, value) => o.CameraSelector = ParseCamera(name, value)),
-            Value("--camera-fps", "<n>", $"The camera's frames per second, {VideoSettings.MinFps}-{VideoSettings.MaxFps}, separate from the screens' (default: 30). Viewers can change it.",
+            Value("--camera-fps", "<n>", $"The camera's frames per second, {VideoSettings.MinFps}-{VideoSettings.MaxFps}, separate from the screens' (default: {DefaultFps}). Viewers can change it.",
                 (o, name, value) => o.CameraFps = ParseInt(name, value, VideoSettings.MinFps, VideoSettings.MaxFps)),
-            Value("--camera-max-height", "<px>", "The camera's video is at most this tall, its shape kept (default: 1080). The screens' --max-width and --max-height do not apply to it.",
+            Value("--camera-max-height", "<px>", $"The camera's video is at most this tall, its shape kept (default: {DefaultCameraMaxHeight}). The screens' --max-width and --max-height do not apply to it.",
                 (o, name, value) => o.CameraMaxHeight = ParseInt(name, value, VideoSize.MinSide, VideoSize.MaxEncodeHeight)),
         ]),
         ("Audio",
@@ -108,7 +116,7 @@ internal sealed class Options
         ]),
         ("Streaming and remote control",
         [
-            Value("--port", "<n>", "Port of the viewer page (http://host:port/) and of the WebSocket it connects to (default: 8081)",
+            Value("--port", "<n>", $"Port of the viewer page (http://host:port/) and of the WebSocket it connects to (default: {DefaultPort})",
                 (o, name, value) => o.Port = ParseInt(name, value, 1, 65535)),
             Value("--bind", "<address>", "Listen address (default: 127.0.0.1, also called localhost; use 0.0.0.0 to accept viewers from other PCs, which also need the firewall to let them in: see the README)",
                 (o, name, value) => o.Bind = ParseAddress(name, value)),
@@ -128,11 +136,11 @@ internal sealed class Options
                 (_, _, _) => { }, commandLineOnly: true), // read before everything else, by FindConfigFile
             Value("--duration", "<seconds>", "Stop after this long (default: run until Ctrl+C)",
                 (o, name, value) => o.DurationSeconds = ParseDouble(name, value, 0.1, MaxDurationSeconds)),
-            Value("--stats", "<seconds>", "Status line interval; 0 turns it off (default: 5)",
+            Value("--stats", "<seconds>", $"Status line interval; 0 turns it off (default: {DefaultStatsSeconds})",
                 (o, name, value) => o.StatsSeconds = ParseDouble(name, value, 0, 3600)),
             Value("--log-file", "<file>", "Also write the log to this file, added to the end, with dates and the full details of errors. Environment variables work: %LOCALAPPDATA%\\capture.log",
                 (o, name, value) => o.LogFile = ParseFile(name, value)),
-            Switch("--stop", "Stop the capture client that listens on --port (default 8081) as Ctrl+C would, and wait until its recordings are saved",
+            Switch("--stop", $"Stop the capture client that listens on --port (default {DefaultPort}) as Ctrl+C would, and wait until its recordings are saved",
                 (o, on) => o.Stop = on, commandLineOnly: true),
             Switch("--list-devices", "List screens, cameras, audio devices and H.264 encoders", (o, on) => o.ListDevices = on, commandLineOnly: true),
             Switch("-v|--verbose", "Detailed logging", (o, on) => o.Verbose = on),
@@ -163,19 +171,19 @@ internal sealed class Options
     /// <summary>The areas always hidden (--redact), as given: blank in a colour, or blurred.</summary>
     public List<FixedRedaction> Redact { get; } = [];
 
-    public int Fps { get; private set; } = 30;
+    public int Fps { get; private set; } = DefaultFps;
 
     public VideoMode VideoMode { get; private set; } = VideoMode.H264;
 
     public int? BitrateKbps { get; private set; }
 
-    public int JpegQuality { get; private set; } = 60;
+    public int JpegQuality { get; private set; } = DefaultJpegQuality;
 
     public int? MaxWidth { get; private set; }
 
     public int? MaxHeight { get; private set; }
 
-    public double GopSeconds { get; private set; } = 2;
+    public double GopSeconds { get; private set; } = DefaultGopSeconds;
 
     public H264Profile Profile { get; private set; } = H264Profile.Baseline;
 
@@ -188,9 +196,9 @@ internal sealed class Options
     /// <summary>The camera to capture (--camera), as given: a number or part of a name; null for none. Looked up when capture starts.</summary>
     public string? CameraSelector { get; private set; }
 
-    public int CameraFps { get; private set; } = 30;
+    public int CameraFps { get; private set; } = DefaultFps;
 
-    public int CameraMaxHeight { get; private set; } = 1080;
+    public int CameraMaxHeight { get; private set; } = DefaultCameraMaxHeight;
 
     public AudioSourceKind AudioSource { get; private set; } = AudioSourceKind.Microphone;
 
@@ -213,7 +221,7 @@ internal sealed class Options
 
     public bool Record { get; private set; } = true;
 
-    public int Port { get; private set; } = 8081;
+    public int Port { get; private set; } = DefaultPort;
 
     public IPAddress Bind { get; private set; } = IPAddress.Loopback;
 
@@ -235,7 +243,7 @@ internal sealed class Options
     /// <summary>About 23 days: waiting for longer than about 24.8 days (int.MaxValue milliseconds) is not possible.</summary>
     internal const double MaxDurationSeconds = 2_000_000;
 
-    public double StatsSeconds { get; private set; } = 5;
+    public double StatsSeconds { get; private set; } = DefaultStatsSeconds;
 
     public bool ListDevices { get; private set; }
 
@@ -534,16 +542,9 @@ internal sealed class Options
     }
 
     /// <summary>One of the enum's names: not a number, and not a combination ("separate,desktop").</summary>
-    private static T ParseEnum<T>(string name, string text) where T : struct, Enum
-    {
-        if (!text.Contains(',') && !int.TryParse(text, out _) && Enum.TryParse(text, ignoreCase: true, out T value) && Enum.IsDefined(value))
-        {
-            return value;
-        }
-
-        string choices = string.Join(", ", Enum.GetNames<T>().Select(n => n.ToLowerInvariant()));
-        throw new ArgumentException($"{name} must be one of: {choices} (got '{text}').");
-    }
+    private static T ParseEnum<T>(string name, string text)
+        where T : struct, Enum =>
+        EnumNames.Parse<T>(text) ?? throw new ArgumentException($"{name} must be {EnumNames.List<T>()} (got '{text}').");
 
     private static AudioSourceKind ParseAudioSource(string name, string text) => text.ToLowerInvariant() switch
     {
