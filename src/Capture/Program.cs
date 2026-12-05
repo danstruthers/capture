@@ -253,7 +253,7 @@ internal static class Program
                 Console.WriteLine($"     {line}");
             }
 
-            if (CameraDevices.ChooseMode(modes, options.CameraFps, VideoPipeline.MaxEncodeWidth, options.CameraMaxHeight) is { } chosen)
+            if (CameraDevices.ChooseMode(modes, options.CameraFps, VideoSize.MaxEncodeWidth, options.CameraMaxHeight) is { } chosen)
             {
                 Console.WriteLine($"     Used at --camera-fps {options.CameraFps} and --camera-max-height {options.CameraMaxHeight}: {chosen}");
             }

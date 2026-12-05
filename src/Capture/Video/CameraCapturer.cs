@@ -76,8 +76,8 @@ internal sealed unsafe class CameraCapturer : ICameraSource
 
         Modes = modes;
         Mode = ModeFor(fps) ?? throw new InvalidOperationException($"{device.Name} offers no video format.");
-        Width = Mode.Width & ~1; // 4:2:0 video needs even sizes
-        Height = Mode.Height & ~1;
+        Width = VideoSize.Even(Mode.Width);
+        Height = VideoSize.Even(Mode.Height);
 
         _pixels = (IntPtr)NativeMemory.AllocZeroed((nuint)SizeInBytes);
         _latest = (IntPtr)NativeMemory.AllocZeroed((nuint)SizeInBytes);
@@ -259,7 +259,7 @@ internal sealed unsafe class CameraCapturer : ICameraSource
 
     private void ReadLoop()
     {
-        long retryAt = 0;
+        var retry = new Backoff(RetryInterval, RetryInterval);
         try
         {
             while (!_stopping)
@@ -274,7 +274,7 @@ internal sealed unsafe class CameraCapturer : ICameraSource
 
                     // Whatever went wrong while it was wanted is no longer true of it, and its last
                     // picture is no longer live: it starts afresh the next time it is wanted.
-                    retryAt = 0;
+                    retry.Succeeded();
                     Forget();
 
                     _wake.Wait();
@@ -284,10 +284,11 @@ internal sealed unsafe class CameraCapturer : ICameraSource
 
                 if (_reader is not { } reader)
                 {
-                    long now = Environment.TickCount64;
-                    if (now < retryAt)
+                    TimeSpan now = TimeSpan.FromMilliseconds(Environment.TickCount64);
+                    if (retry.IsWaiting(now))
                     {
-                        _wake.Wait(TimeSpan.FromMilliseconds(Math.Min(retryAt - now, 200)));
+                        // In short steps, so that being closed or disposed is noticed soon.
+                        _wake.Wait(TimeSpan.FromTicks(Math.Min((retry.DueAt - now).Ticks, TimeSpan.FromMilliseconds(200).Ticks)));
                         _wake.Reset();
                         continue;
                     }
@@ -309,7 +310,7 @@ internal sealed unsafe class CameraCapturer : ICameraSource
                     {
                         CloseReader();
                         SetProblem($"the camera cannot be opened: {ex.Message}");
-                        retryAt = Environment.TickCount64 + (long)RetryInterval.TotalMilliseconds;
+                        retry.Failed(TimeSpan.FromMilliseconds(Environment.TickCount64));
                         continue;
                     }
                 }
@@ -325,7 +326,7 @@ internal sealed unsafe class CameraCapturer : ICameraSource
                 {
                     CloseReader();
                     SetProblem($"the camera stopped delivering pictures: {ex.Message}");
-                    retryAt = Environment.TickCount64 + (long)RetryInterval.TotalMilliseconds;
+                    retry.Failed(TimeSpan.FromMilliseconds(Environment.TickCount64));
                 }
             }
         }
@@ -673,7 +674,7 @@ internal sealed unsafe class CameraCapturer : ICameraSource
             if (Mf.GetGuid(type, MF_MT_SUBTYPE, out Guid subtype).FAILED
                 || Mf.GetSize(type, MF_MT_FRAME_SIZE, out int width, out int height).FAILED
                 || Mf.GetRatio(type, MF_MT_FRAME_RATE, out int numerator, out int denominator).FAILED
-                || width < 64 || height < 64 || numerator <= 0 || denominator <= 0)
+                || width < VideoSize.MinSide || height < VideoSize.MinSide || numerator <= 0 || denominator <= 0)
             {
                 return null;
             }

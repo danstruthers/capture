@@ -841,7 +841,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         var pipeline = new VideoPipeline(capturer, fps, settings, _clock, _host.CreateEncoder, _pauses, _privacy);
         Log.Info("Video: the camera");
         LogPipeline(pipeline);
-        if (capturer.Mode.Fps + 0.1 < fps)
+        if (!CameraDevices.Delivers(capturer.Mode.Fps, fps))
         {
             Log.Info($"  {device.Name} delivers at most {capturer.Mode.Fps:0.##} fps; its pictures are repeated to make {fps} fps.");
         }

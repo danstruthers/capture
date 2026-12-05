@@ -29,9 +29,9 @@ internal enum CaptureMethod
 internal sealed unsafe class ScreenCapturer : IScreenSource
 {
     // Desktop duplication that failed is tried again after 1 s, 2 s, 4 s, ... up to 30 s: each try
-    // makes a Direct3D device on the capture thread.
-    private static readonly long FirstRetryInterval = Stopwatch.Frequency;
-    private static readonly long MaxRetryInterval = 30 * Stopwatch.Frequency;
+    // makes a Direct3D device on the capture thread. Soon at first: the lock screen passes quickly.
+    private static readonly TimeSpan FirstRetryDelay = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(30);
 
     private readonly CaptureArea _area;
     private readonly bool _drawCursor;
@@ -311,7 +311,7 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
 
         // Duplication is lost whenever the desktop changes under it; keep trying to get it back,
         // unless the screen has changed so that it cannot work (the session sets the streams up again then).
-        if (output.Duplication is null && (output.GiveUp || now < output.NextAttempt || !TryDuplicate(output, now, required: false)))
+        if (output.Duplication is null && (output.GiveUp || output.Retry.IsWaiting(Stopwatch.GetElapsedTime(0, now)) || !TryDuplicate(output, now, required: false)))
         {
             return false;
         }
@@ -363,7 +363,7 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
             }
 
             output.GiveUp = lasting;
-            RetryLater(output, now);
+            output.Retry.Failed(Stopwatch.GetElapsedTime(0, now));
             return false;
         }
 
@@ -373,17 +373,9 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
         }
 
         output.LastFailure = null;
-        output.Failures = 0;
+        output.Retry.Succeeded();
         ReportHdr(output);
         return true;
-    }
-
-    /// <summary>The next attempt: soon after a first failure (the lock screen passes quickly), then less and less often, up to <see cref="MaxRetryInterval"/>.</summary>
-    private static void RetryLater(Output output, long now)
-    {
-        long interval = Math.Min(FirstRetryInterval << Math.Min(output.Failures, 8), MaxRetryInterval);
-        output.Failures++;
-        output.NextAttempt = now + interval;
     }
 
     /// <summary>Says when a screen's HDR mode starts or stops mattering to its capture (HDR is switched in Windows' display settings).</summary>
@@ -419,8 +411,8 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
         output.Duplication?.Dispose();
         output.Duplication = null;
         output.HdrProblem = null; // GDI copies show the screen as Windows draws it for SDR
-        output.Failures = 0;      // lost after working: the first attempt to get it back comes soon
-        RetryLater(output, now);
+        output.Retry.Succeeded(); // lost after working: the first attempt to get it back comes soon
+        output.Retry.Failed(Stopwatch.GetElapsedTime(0, now));
     }
 
     /// <summary>The mouse pointer: its shape, and where its top-left corner is in the area; null when it is hidden.</summary>
@@ -485,10 +477,8 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
         /// <summary>Why the screen's HDR picture cannot be converted, while it is duplicated. Read from other threads.</summary>
         public volatile string? HdrProblem;
 
-        public long NextAttempt { get; set; }
-
-        /// <summary>Failed attempts in a row, for the backoff.</summary>
-        public int Failures { get; set; }
+        /// <summary>When to try duplication again after it failed (on the <see cref="Stopwatch"/> clock).</summary>
+        public Backoff Retry = new(FirstRetryDelay, MaxRetryDelay);
 
         /// <summary>Why the last attempt failed, so that it is logged only when it changes.</summary>
         public string? LastFailure { get; set; }

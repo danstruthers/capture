@@ -51,6 +51,11 @@ internal sealed record OpenAudioSources(IReadOnlyList<IAudioSource> Sources, lon
 internal sealed class AudioDeviceSupervisor : IDisposable
 {
     private static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(2);
+    /// <summary>
+    /// The wait before a device that would not open is first tried again: a check interval, always
+    /// this one, even when a test turns the periodic check off (an infinite checkInterval).
+    /// </summary>
+    private static readonly TimeSpan FirstRetryDelay = CheckInterval;
     private static readonly TimeSpan DefaultMaxRetryDelay = TimeSpan.FromMinutes(1);
 
     /// <summary>How long a device has to record before it counts as working again (see MarkProvenLocked).</summary>
@@ -109,6 +114,9 @@ internal sealed class AudioDeviceSupervisor : IDisposable
     public OpenAudioSources Current => _current;
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    /// <summary>The same time, as the retries count it (<see cref="Backoff"/>).</summary>
+    private TimeSpan RetryClock => TimeSpan.FromTicks(Now.Ticks);
 
     /// <summary>The entries being recorded: device IDs and the stand-ins for the default devices.</summary>
     public IReadOnlyList<string> Selection
@@ -245,7 +253,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
             {
                 foreach (DeviceSlot slot in _devices.Values)
                 {
-                    slot.Retry = null;
+                    slot.Retry.Succeeded();
                 }
 
                 _resolved = ResolveAll(_selection);
@@ -390,7 +398,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
     {
         if (!_devices.TryGetValue(id, out DeviceSlot? slot))
         {
-            _devices[id] = slot = new DeviceSlot();
+            _devices[id] = slot = new DeviceSlot(new Backoff(FirstRetryDelay, _maxRetryDelay));
         }
 
         return slot;
@@ -557,18 +565,18 @@ internal sealed class AudioDeviceSupervisor : IDisposable
                     // failed soon after opening waits, longer each time, as if it had not opened.
                     if (proven)
                     {
-                        slot.Retry = null;
+                        slot.Retry.Succeeded();
                     }
                     else
                     {
                         slot.Failure = failure.Message;
-                        RetryLaterLocked(slot);
+                        slot.Retry.Failed(RetryClock);
                     }
                 }
 
                 CloseLater(source);
             }
-            else if (proven && (slot.Retry is not null || _problems.Any))
+            else if (proven && (slot.Retry.Failures > 0 || _problems.Any))
             {
                 MarkProvenLocked(id, slot, source);
             }
@@ -577,7 +585,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
         foreach (AudioDeviceInfo device in wanted.Values)
         {
             DeviceSlot slot = SlotLocked(device.Id);
-            bool waiting = slot.Retry is { } retry && now < retry.At;
+            bool waiting = slot.Retry.IsWaiting(RetryClock);
             if (slot.Source is null && !slot.Opening && !waiting)
             {
                 slot.Opening = true;
@@ -610,7 +618,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
             if (slot.Opening)
             {
                 slot.Failure = null;
-                slot.Retry = null;
+                slot.Retry.Succeeded();
             }
             else
             {
@@ -682,7 +690,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
             else if (error is not null && wanted)
             {
                 slot.Failure = error.Message;
-                RetryLaterLocked(slot);
+                slot.Retry.Failed(RetryClock);
                 _problems.Report(device.Id, $"{device.Name} cannot be recorded: {error.Message.TrimEnd('.')}. It is tried again from time to time.");
             }
 
@@ -712,7 +720,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
     /// </summary>
     private void MarkProvenLocked(string id, DeviceSlot slot, IAudioSource source)
     {
-        slot.Retry = null;
+        slot.Retry.Succeeded();
 
         // Problems logged for the device, or for an entry that stands for it, are over.
         bool recovered = _problems.Clear(id);
@@ -727,24 +735,15 @@ internal sealed class AudioDeviceSupervisor : IDisposable
         }
     }
 
-    /// <summary>Waits before the device is opened again: a check interval at first, then twice as long each time. Called holding _lock.</summary>
-    private void RetryLaterLocked(DeviceSlot slot)
-    {
-        TimeSpan delay = slot.Retry is { } previous
-            ? TimeSpan.FromTicks(Math.Min(previous.Delay.Ticks * 2, _maxRetryDelay.Ticks))
-            : CheckInterval;
-        slot.Retry = new Retry(Now + delay, delay);
-    }
-
     /// <summary>The device an entry stands for, and why it cannot be recorded if it cannot.</summary>
     private readonly record struct Resolution(AudioDeviceInfo? Device, string? Problem);
 
-    /// <summary>When to try opening a device that failed again, and how long the last wait was.</summary>
-    private readonly record struct Retry(DateTime At, TimeSpan Delay);
-
     /// <summary>How one wanted device is doing. Kept only while it is wanted, or still opening.</summary>
-    private sealed class DeviceSlot
+    private sealed class DeviceSlot(Backoff retry)
     {
+        /// <summary>When to try it again after it failed to open, or stopped soon after opening (on <see cref="RetryClock"/>).</summary>
+        public Backoff Retry = retry;
+
         /// <summary>Its source while open (one that stopped by itself has a <see cref="IAudioSource.Failure"/> until the next check closes it).</summary>
         public IAudioSource? Source { get; set; }
 
@@ -759,9 +758,6 @@ internal sealed class AudioDeviceSupervisor : IDisposable
 
         /// <summary>Why it is not open: the last attempt failed, or it stopped soon after opening.</summary>
         public string? Failure { get; set; }
-
-        /// <summary>When to try it again after a failure; null to try at once.</summary>
-        public Retry? Retry { get; set; }
     }
 
     /// <summary>

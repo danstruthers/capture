@@ -810,8 +810,9 @@ class Session {
   }
 }
 
-/** How long to wait before connecting again after a connection was lost, by attempts in a row. */
-const RECONNECT_SECONDS = [1, 2, 5, 10];
+/** How long to wait before trying again after <attempts> failures in a row: connecting, or asking for a WebRTC session. */
+const RETRY_SECONDS = [1, 2, 5, 10];
+const retrySeconds = (attempts) => RETRY_SECONDS[Math.min(attempts, RETRY_SECONDS.length - 1)];
 
 /** The capture client sends its state at least once a second; this long without one, the connection is taken as lost. */
 const SILENCE_LIMIT_MS = 10000;
@@ -917,7 +918,7 @@ function connectionLost(s, reason) {
     return;
   }
 
-  const seconds = RECONNECT_SECONDS[Math.min(link.attempts, RECONNECT_SECONDS.length - 1)];
+  const seconds = retrySeconds(link.attempts);
   link.attempts++;
   link.lostReason = reason;
   link.retrySeconds = seconds;
@@ -1916,9 +1917,6 @@ function renderPrivacy(state) {
 // H.264 mode: WebRTC
 // ---------------------------------------------------------------------------------------------
 
-/** How long to wait before asking for a new WebRTC session after one failed, by failures in a row. */
-const RTC_RETRY_SECONDS = [1, 2, 5, 10];
-
 /** How long a WebRTC connection that dropped ("disconnected") gets to come back by itself. */
 const RTC_DISCONNECTED_GRACE_MS = 5000;
 
@@ -1941,7 +1939,7 @@ function webrtcFailed(s, reason, session) {
 
   s.rtcFailure = { reason, session };
   clearTimeout(s.rtcRetryTimer);
-  const seconds = RTC_RETRY_SECONDS[Math.min(s.rtcAttempts, RTC_RETRY_SECONDS.length - 1)];
+  const seconds = retrySeconds(s.rtcAttempts);
   s.rtcAttempts++;
   log(`Asking for a new WebRTC session in ${seconds} s`);
   s.rtcRetryTimer = setTimeout(() => {

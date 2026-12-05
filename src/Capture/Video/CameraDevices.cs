@@ -100,10 +100,9 @@ internal static unsafe partial class CameraDevices
             return null;
         }
 
-        // A rate of 29.97 counts as 30.
-        double target = Math.Min(fps, modes.Max(mode => mode.Fps)) - 0.1;
+        double target = Math.Min(fps, modes.Max(mode => mode.Fps));
         return modes
-            .Where(mode => mode.Fps >= target)
+            .Where(mode => Delivers(mode.Fps, target))
             .OrderByDescending(mode => VideoArea(mode, maxWidth, maxHeight))
             .ThenBy(mode => (long)mode.Width * mode.Height)
             .ThenBy(mode => FormatRank(mode.Subtype))
@@ -126,11 +125,14 @@ internal static unsafe partial class CameraDevices
                 .ThenBy(format => format.Rank)
                 .Select(format => $"{format.Name} {format.Fps:0.##} fps")));
 
+    /// <summary>Whether a camera running at <paramref name="modeFps"/> delivers <paramref name="fps"/> frames a second: 29.97 counts as 30.</summary>
+    public static bool Delivers(double modeFps, double fps) => modeFps >= fps - 0.1;
+
     /// <summary>The size of the video a mode gives: its picture, scaled down (keeping its shape) to fit the maximum.</summary>
     private static long VideoArea(CameraMode mode, int maxWidth, int maxHeight)
     {
-        double scale = Math.Min(1, Math.Min(maxWidth / (double)mode.Width, maxHeight / (double)mode.Height));
-        return (long)((int)Math.Round(mode.Width * scale) & ~1) * ((int)Math.Round(mode.Height * scale) & ~1);
+        double scale = VideoSize.FitScale(mode.Width, mode.Height, maxWidth, maxHeight);
+        return (long)VideoSize.Even(mode.Width * scale) * VideoSize.Even(mode.Height * scale);
     }
 
     /// <summary>A media subtype's four-character code: "NV12" for MFVideoFormat_NV12.</summary>

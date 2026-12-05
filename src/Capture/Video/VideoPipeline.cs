@@ -80,10 +80,6 @@ internal readonly record struct VideoStats(
 /// </summary>
 internal sealed unsafe class VideoPipeline : IDisposable
 {
-    // Limits of the Microsoft software H.264 encoder, the encoder that must always be able to take over.
-    internal const int MaxEncodeWidth = 4096;
-    internal const int MaxEncodeHeight = 2304;
-
     private static readonly TimeSpan IdleCheckInterval = TimeSpan.FromMilliseconds(250);
 
     /// <summary>
@@ -411,39 +407,26 @@ internal sealed unsafe class VideoPipeline : IDisposable
     }
 
     /// <summary>
-    /// The video size: the picture's own size, scaled down (never up, keeping the shape, though
-    /// never below 64 pixels a side) to fit within the configured maximums and within what H.264
-    /// encoders accept.
+    /// The video size: the picture's own size, scaled down (never up, keeping the shape) to fit
+    /// within the configured maximums and what H.264 encoders accept, with the rules of
+    /// <see cref="VideoSize"/>.
     /// </summary>
     internal static (int Width, int Height) ChooseOutputSize(int width, int height, string name, VideoSettings settings)
     {
-        double scale = 1;
-        if (settings.MaxWidth is { } maxWidth)
-        {
-            scale = Math.Min(scale, maxWidth / (double)width);
-        }
-
-        if (settings.MaxHeight is { } maxHeight)
-        {
-            scale = Math.Min(scale, maxHeight / (double)height);
-        }
-
-        double encoderLimit = Math.Min(MaxEncodeWidth / (double)width, MaxEncodeHeight / (double)height);
+        double scale = VideoSize.FitScale(width, height, settings.MaxWidth ?? int.MaxValue, settings.MaxHeight ?? int.MaxValue);
+        double encoderLimit = VideoSize.FitScale(width, height, VideoSize.MaxEncodeWidth, VideoSize.MaxEncodeHeight);
         if (encoderLimit < scale)
         {
             scale = encoderLimit;
-            Log.Info($"{name} is larger than H.264 encoders accept; its video is scaled to {ToEven(width * scale)}x{ToEven(height * scale)}.");
+            Log.Info($"{name} is larger than H.264 encoders accept; its video is scaled to {VideoSize.Even(width * scale)}x{VideoSize.Even(height * scale)}.");
         }
 
-        return (ToEven(width * scale), ToEven(height * scale));
+        return (VideoSize.Even(width * scale), VideoSize.Even(height * scale));
     }
 
     /// <summary>The largest video the settings allow: their maximums, within what H.264 encoders accept (see <see cref="ChooseOutputSize"/>).</summary>
     internal static (int Width, int Height) MaxOutputSize(VideoSettings settings) =>
-        (Math.Min(settings.MaxWidth ?? int.MaxValue, MaxEncodeWidth), Math.Min(settings.MaxHeight ?? int.MaxValue, MaxEncodeHeight));
-
-    /// <summary>A dimension rounded to even, as 4:2:0 video needs, and at least 64 pixels: the smallest the encoders take.</summary>
-    private static int ToEven(double value) => Math.Max(64, (int)Math.Round(value) & ~1);
+        (Math.Min(settings.MaxWidth ?? int.MaxValue, VideoSize.MaxEncodeWidth), Math.Min(settings.MaxHeight ?? int.MaxValue, VideoSize.MaxEncodeHeight));
 
     /// <summary>The encoder settings for <paramref name="fps"/> and a requested bit rate (<see cref="AutomaticBitrate"/>, or bits per second).</summary>
     private H264EncoderConfig CreateConfig(int fps, int chosen)
