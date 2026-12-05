@@ -133,6 +133,31 @@ public sealed unsafe class VideoPipelineTests
     }
 
     [FactNeeding(Needs.MediaFoundation)]
+    public void After_a_refused_frame_rate_an_automatic_bit_rate_still_follows_the_frame_rate()
+    {
+        int created = 0;
+        using var frames = new BlockingCollection<EncodedVideoFrame>();
+        using VideoPipeline pipeline = StartPipeline(
+            new FakeFrameSource(width: 1920, height: 1080), // big enough that the automatic rate is not its minimum
+            frames,
+            EncoderPreference.Hardware,
+            (config, _) => Interlocked.Increment(ref created) == 2
+                ? throw new InvalidOperationException("Not at that frame rate")
+                : new H264Encoder(new AsyncTransformSimulator().AsTransform(), activate: null, "simulated hardware encoder", isHardware: true, config));
+        Assert.True(frames.TryTake(out _, Patience), "no video");
+        int at15 = pipeline.Config.BitrateBps;
+
+        pipeline.SetFrameRate(5);
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref created) == 3, Patience), "no encoder was made after the refusal");
+        Assert.Equal(at15, pipeline.Config.BitrateBps);
+
+        // The refusal did not turn the automatic rate into a fixed one: at 10 fps it is two thirds.
+        pipeline.SetFrameRate(10);
+        Assert.True(SpinWait.SpinUntil(() => pipeline.Config.Fps == 10, Patience), "the new frame rate was not taken");
+        Assert.InRange(pipeline.Config.BitrateBps, at15 * 2 / 3 - 1000, at15 * 2 / 3 + 1000);
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
     public void A_JPEG_picture_that_fails_is_skipped_and_the_stream_goes_on()
     {
         var source = new FakeFrameSource();

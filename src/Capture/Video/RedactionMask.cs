@@ -177,10 +177,12 @@ internal sealed unsafe class RedactionMask
             Pixels = [];
             if (Lines(rect.Width, rect.Height, spec) is { Length: > 0 } lines && TextOverlay.Coverage(rect.Width, rect.Height, lines) is { } coverage)
             {
-                int first = Array.FindIndex(coverage, c => c != 0) / rect.Width;
-                int last = Array.FindLastIndex(coverage, c => c != 0) / rect.Width;
-                if (first >= 0 && last >= first)
+                // The rows the letters cover; none at all when the text could not be drawn.
+                int firstCovered = Array.FindIndex(coverage, c => c != 0);
+                if (firstCovered >= 0)
                 {
+                    int first = firstCovered / rect.Width;
+                    int last = Array.FindLastIndex(coverage, c => c != 0) / rect.Width;
                     int margin = Math.Max(2, lines[0].Height / 3);
                     _bandTop = Math.Max(0, first - margin);
                     _bandHeight = Math.Min(rect.Height, last + margin + 1) - _bandTop;

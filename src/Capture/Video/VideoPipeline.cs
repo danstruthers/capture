@@ -62,9 +62,11 @@ internal readonly record struct VideoStats(
 /// change or a hardware failure), so it alone writes <c>_encoder</c>, <c>_config</c> and
 /// <c>_encoderPreference</c>; other threads only read the current values.</item>
 /// <item>The JPEG thread encodes pictures.</item>
-/// <item>Callers (the capture session) set the demand and the frame rate from any thread. The
-/// capture thread follows a new frame rate at once; the H.264 thread notices that it differs from
-/// its encoder's and replaces the encoder before the next frame.</item>
+/// <item>Callers (the capture session) set the demand, the frame rate and the bit rate from any
+/// thread. The capture thread follows a new frame rate at once; the H.264 thread notices that the
+/// settings differ from its encoder's and replaces the encoder before the next frame. When only a
+/// hardware encoder is allowed and it refuses them, the H.264 thread takes the request back, unless
+/// another came in meanwhile.</item>
 /// </list>
 /// <see cref="FrameEncoded"/> is raised on whichever thread the encoder delivers on: the H.264
 /// thread, a hardware encoder's event thread, or the thread disposing an encoder that is drained.
@@ -111,6 +113,10 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
     private volatile H264Encoder _encoder;
     private volatile H264EncoderConfig _config;
+
+    // The bit rate asked for (_bitrateBps) that _config was made from: AutomaticBitrate, or a rate.
+    // The H.264 thread's.
+    private int _configBitrate;
 
     // Which kind of encoder to create when the frame rate changes. Starts as configured; becomes
     // Software once this stream has had to use the software encoder (no usable hardware encoder, or
@@ -177,14 +183,6 @@ internal sealed unsafe class VideoPipeline : IDisposable
         _clock = clock;
         _pauses = pauses;
         _privacy = privacy;
-        if (privacy is not null && source is IScreenSource screen)
-        {
-            _mask = new RedactionMask(
-                new DesktopRect(screen.Area.Left, screen.Area.Top, source.Width, source.Height),
-                [.. screen.Area.Displays.Select(display => (display.Number, new DesktopRect(display.Left, display.Top, display.Width, display.Height)))]);
-            _paint = pixels => _mask.Paint((byte*)pixels);
-        }
-
         _createEncoder = createEncoder ?? H264Encoders.Create;
         _capturer = source;
         _frameRate = fps;
@@ -193,8 +191,18 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
         try
         {
+            if (privacy is not null && source is IScreenSource screen)
+            {
+                _mask = new RedactionMask(
+                    new DesktopRect(screen.Area.Left, screen.Area.Top, source.Width, source.Height),
+                    [.. screen.Area.Displays.Select(display => (display.Number, new DesktopRect(display.Left, display.Top, display.Width, display.Height)))]);
+                _paint = pixels => _mask.Paint((byte*)pixels);
+            }
+
             (_width, _height) = ChooseOutputSize(source.Width, source.Height, source.Name, settings);
-            _config = CreateConfig(fps);
+            _configBitrate = _bitrateBps;
+            _config = CreateConfig(fps, _configBitrate);
+            _card = new PauseCard(source.Width, source.Height);
             _converter = VideoConverter.ToNv12(_capturer.Width, _capturer.Height, _width, _height, _config.Bt709);
             try
             {
@@ -210,11 +218,10 @@ internal sealed unsafe class VideoPipeline : IDisposable
         }
         catch
         {
+            _card?.Dispose();
             _capturer.Dispose();
             throw;
         }
-
-        _card = new PauseCard(source.Width, source.Height);
 
         Stream = new EncodedStream(source.Id, source.Number, () => _config, RequestKeyFrame);
         _captureThread = NewThread(CaptureLoop, $"{source.Id}-capture");
@@ -431,11 +438,11 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// <summary>4:2:0 video needs even dimensions.</summary>
     private static int ToEven(double value) => Math.Max(64, (int)Math.Round(value) & ~1);
 
-    private H264EncoderConfig CreateConfig(int fps)
+    /// <summary>The encoder settings for <paramref name="fps"/> and a requested bit rate (<see cref="AutomaticBitrate"/>, or bits per second).</summary>
+    private H264EncoderConfig CreateConfig(int fps, int chosen)
     {
         // Without an explicit bit rate: about 0.07 bits per pixel per frame, which keeps text sharp at
         // screen-content motion levels and scales the bit rate down with the frame rate.
-        int chosen = _bitrateBps;
         int bitrate = chosen != AutomaticBitrate ? chosen : (int)Math.Clamp((double)_width * _height * fps * 0.07, 500_000, 20_000_000);
         int gopFrames = Math.Max(1, (int)Math.Round(_settings.GopSeconds * fps));
         return new H264EncoderConfig(_width, _height, fps, bitrate, gopFrames, _settings.Profile);
@@ -721,9 +728,11 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private void FollowSettings()
     {
         int fps = _frameRate;
-        H264EncoderConfig pending = CreateConfig(fps);
+        int chosen = _bitrateBps;
+        H264EncoderConfig pending = CreateConfig(fps, chosen);
         if (pending == _config)
         {
+            _configBitrate = chosen; // the same rate, now asked for as a number, or as automatic
             return;
         }
 
@@ -740,11 +749,14 @@ internal sealed unsafe class VideoPipeline : IDisposable
         }
         catch (Exception ex) when (_settings.Encoder == EncoderPreference.Hardware)
         {
-            // Only a hardware encoder is allowed: carry on as it was working.
+            // Only a hardware encoder is allowed: carry on as it was working, and take back the
+            // request, so that it is not tried again at every frame and the state says what runs.
+            // Only if nobody has asked for something else meanwhile: that is tried next.
             Log.Warn($"{Name}: the hardware encoder cannot run at {fps} fps and {pending.BitrateBps / 1000} kbit/s ({ex.Message}); staying at {_config.Fps} fps and {_config.BitrateBps / 1000} kbit/s.");
+            Interlocked.CompareExchange(ref _frameRate, _config.Fps, fps);
+            Interlocked.CompareExchange(ref _bitrateBps, _configBitrate, chosen);
             pending = _config;
-            _frameRate = pending.Fps;
-            _bitrateBps = pending.BitrateBps;
+            chosen = _configBitrate;
             replacement = _createEncoder(pending, _encoderPreference);
         }
 
@@ -754,6 +766,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
         }
 
         _config = pending;
+        _configBitrate = chosen;
         UseEncoder(replacement);
         Log.Debug($"{Name}: {pending.Fps} fps, {pending.BitrateBps / 1000} kbit/s, {replacement.Name}.");
     }
