@@ -216,7 +216,7 @@ public sealed class AudioTimingTests : IDisposable
     private void Check(TimeSpan after)
     {
         _clock.Advance(after);
-        _devices!.CheckDevices();
+        _devices!.RefreshDevices();
         _devices!.Settle();
     }
 

@@ -60,8 +60,11 @@ internal sealed unsafe class LoopbackSource : IAudioSource
 
     public string Format { get; private set; } = string.Empty;
 
-    /// <summary>The stream is polled every 10 ms.</summary>
-    public long Latency => 60 * 10_000;
+    /// <summary>How far behind real time a playback device is mixed, in 100 ns units: its stream is polled every 10 ms.</summary>
+    public static readonly long MixLatency = TimeSpan.FromMilliseconds(60).Ticks;
+
+    /// <inheritdoc cref="MixLatency"/>
+    public long Latency => MixLatency;
 
     public AudioTimeline Timeline { get; } = new();
 

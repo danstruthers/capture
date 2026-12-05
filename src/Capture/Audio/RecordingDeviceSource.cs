@@ -73,8 +73,11 @@ internal sealed unsafe class RecordingDeviceSource : IAudioSource
 
     public string Format { get; }
 
-    /// <summary>A recording device delivers ~50 ms buffers shortly after they end.</summary>
-    public long Latency => 120 * 10_000;
+    /// <summary>How far behind real time a recording device is mixed, in 100 ns units: it delivers ~50 ms buffers shortly after they end.</summary>
+    public static readonly long MixLatency = TimeSpan.FromMilliseconds(120).Ticks;
+
+    /// <inheritdoc cref="MixLatency"/>
+    public long Latency => MixLatency;
 
     public AudioTimeline Timeline { get; } = new();
 

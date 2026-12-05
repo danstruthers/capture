@@ -618,9 +618,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private void SetAudioSelection(IReadOnlyList<string> entries)
     {
         AudioDeviceSupervisor devices = _audio?.Devices ?? throw new RefusedException("Audio is turned off on the capture client (--no-audio).");
-        IReadOnlyList<string> before = devices.Selection;
-        devices.SetSelection(entries);
-        if (!devices.Selection.SequenceEqual(before))
+        if (devices.SetSelection(entries))
         {
             Log.Info($"Audio is now recorded from {DescribeAudioSelection(devices)}.");
         }

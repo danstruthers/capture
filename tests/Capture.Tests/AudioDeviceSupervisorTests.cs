@@ -18,7 +18,7 @@ public sealed class AudioDeviceSupervisorTests : IDisposable
         _devices?.Dispose();
     }
 
-    // The periodic check is off: each test calls CheckDevices itself, so that no timer runs a check in between.
+    // The periodic check is off: each test calls RefreshDevices itself, so that no timer runs a check in between.
     private AudioDeviceSupervisor Devices(params string[] selection) =>
         _devices = new AudioDeviceSupervisor(new MediaClock(), _endpoints, selection, checkInterval: Timeout.InfiniteTimeSpan);
 
@@ -66,7 +66,7 @@ public sealed class AudioDeviceSupervisorTests : IDisposable
         Assert.All(devices.GetEntries(), entry => Assert.Equal(("mic", AudioEntryState.Capturing), (entry.Device?.Id, entry.State)));
 
         _endpoints.SetDefault(AudioDeviceKind.Input, "headset");
-        devices.CheckDevices();
+        devices.RefreshDevices();
         devices.Settle();
         Assert.Equal(["headset", "mic"], _endpoints.OpenIds);
         Assert.Equal("headset", devices.GetEntries()[0].Device?.Id);
@@ -143,7 +143,7 @@ public sealed class AudioDeviceSupervisorTests : IDisposable
         Assert.Equal(AudioEntryState.Starting, devices.GetEntries()[0].State);
 
         Thread.Sleep(200);
-        devices.CheckDevices();
+        devices.RefreshDevices();
         AudioEntryStatus waiting = devices.GetEntries()[0];
         Assert.Equal(AudioEntryState.Unavailable, waiting.State);
         Assert.Contains("has not answered", waiting.Problem);
@@ -165,7 +165,7 @@ public sealed class AudioDeviceSupervisorTests : IDisposable
         AudioEntryStatus status = Assert.Single(devices.GetEntries());
         Assert.Equal((AudioEntryState.Unavailable, "Another program is using it."), (status.State, status.Problem));
 
-        devices.CheckDevices();
+        devices.RefreshDevices();
         devices.Settle();
         Assert.Equal(1, _endpoints.TimesTried("busy"));
 
@@ -189,9 +189,9 @@ public sealed class AudioDeviceSupervisorTests : IDisposable
 
         // The check finds it stopped. It had not been recording for long, so it is not opened
         // again straight away, nor at the next check.
-        devices.CheckDevices();
+        devices.RefreshDevices();
         devices.Settle();
-        devices.CheckDevices();
+        devices.RefreshDevices();
         devices.Settle();
         Assert.Equal(1, _endpoints.TimesOpened("flaky"));
         Assert.Equal([AudioEntryState.Unavailable], States(devices));
@@ -206,14 +206,14 @@ public sealed class AudioDeviceSupervisorTests : IDisposable
         devices.Settle();
 
         _endpoints.Unplug("mic");
-        devices.CheckDevices();
+        devices.RefreshDevices();
         devices.Settle();
         AudioEntryStatus status = Assert.Single(devices.GetEntries());
         Assert.Equal((AudioEntryState.Unavailable, "not connected"), (status.State, status.Problem));
         Assert.Empty(_endpoints.OpenIds);
 
         _endpoints.Plug("mic");
-        devices.CheckDevices();
+        devices.RefreshDevices();
         devices.Settle();
         Assert.Equal([AudioEntryState.Capturing], States(devices));
         Assert.Equal(2, _endpoints.TimesOpened("mic"));
