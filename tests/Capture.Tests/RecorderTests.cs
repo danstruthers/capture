@@ -507,6 +507,10 @@ public sealed class RecorderTests
 
         Assert.True(SpinWait.SpinUntil(() => recorder.State == RecordingState.Stopped, TestTimeouts.Slow), "recording went on");
         AssertFinishedSoon(files);
+
+        // The timer thread stops the recording under the recorder's lock and says so only after
+        // letting go of it, so the change can be seen a moment before it is announced.
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref changes) > 0, TestTimeouts.Brief), "the stop was not announced");
         Assert.Equal(1, Volatile.Read(ref changes));
         Assert.StartsWith("Only 400 MB is free", recorder.GetStatus().Problem);
     }
