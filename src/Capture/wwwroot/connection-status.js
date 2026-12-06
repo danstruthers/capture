@@ -1,5 +1,6 @@
 // Where the connection to the capture client stands, worked out in one place: the status line
-// under the page title and the placeholder over the stage both say it, each in its own words.
+// under the page title and the placeholder over the stage both say it, each in its own words, and
+// the overview of several PCs (overview.js) goes by the same stages and waits for each PC.
 // Nothing here touches the page, so it can be tested without one.
 
 import { sentence } from './format.js';
@@ -7,6 +8,9 @@ import { PAUSED, STOPPED, VIDEO_MODE } from './protocol.js';
 
 /** How long to wait before trying again after <attempts> failures in a row: connecting, or asking for a WebRTC session. */
 const RETRY_SECONDS = [1, 2, 5, 10];
+
+/** The capture client sends its state at least once a second; this long without one, the connection is taken as lost. */
+export const SILENCE_LIMIT_MS = 10000;
 
 export function retrySeconds(attempts) {
   return RETRY_SECONDS[Math.min(attempts, RETRY_SECONDS.length - 1)];

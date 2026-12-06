@@ -103,6 +103,36 @@ public sealed class ViewerConnectionTests : IDisposable
     }
 
     [Fact]
+    public void A_viewer_that_asks_for_fewer_pictures_gets_the_newest_one_at_its_rate()
+    {
+        StreamServer server = _servers.Create();
+        var socket = new FakeViewerSocket("select=&audio=0&video=jpeg");
+        ViewerConnection connection = server.Open(socket)!;
+        socket.NextText(); // the state
+
+        // Two pictures a second at most, as an overview of several PCs might ask.
+        connection.HandleMessage("""{"type":"select","sources":["screen1"],"audio":false,"video":"jpeg","maxFps":2}""");
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        server.SendPicture("screen1", Picture(1));
+        Assert.Equal(1, NextPicture(socket)[^1]); // the first goes at once
+
+        server.SendPicture("screen1", Picture(2));
+        server.SendPicture("screen1", Picture(3));
+        Assert.Equal(3, NextPicture(socket)[^1]); // the newest, when its turn comes; the one before it never
+        Assert.InRange(clock.ElapsedMilliseconds, 400, 3000);
+        Assert.DoesNotContain(socket.Drain(), message => message is byte[]);
+
+        // Without maxFps, every picture goes as it comes again.
+        connection.HandleMessage("""{"type":"select","sources":["screen1"],"audio":false,"video":"jpeg"}""");
+        server.SendPicture("screen1", Picture(4));
+        Assert.Equal(4, NextPicture(socket)[^1]);
+        clock.Restart();
+        server.SendPicture("screen1", Picture(5));
+        Assert.Equal(5, NextPicture(socket)[^1]);
+        Assert.InRange(clock.ElapsedMilliseconds, 0, 300);
+    }
+
+    [Fact]
     public void A_slow_viewer_keeps_only_the_last_second_of_audio()
     {
         StreamServer server = _servers.Create(hasAudio: true);
@@ -377,4 +407,16 @@ public sealed class ViewerConnectionTests : IDisposable
     }
 
     private static JpegFrame Picture(byte marker) => new() { Data = [0xFF, 0xD8, marker], Timestamp = marker };
+
+    /// <summary>The next picture sent to the viewer, skipping text messages; throws if none comes in time.</summary>
+    private static byte[] NextPicture(FakeViewerSocket socket)
+    {
+        while (true)
+        {
+            if (socket.Next() is byte[] { Length: > 0 } message && message[0] == ViewerProtocol.PictureMessage)
+            {
+                return message;
+            }
+        }
+    }
 }

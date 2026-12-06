@@ -61,6 +61,31 @@ public sealed class WebServerTests : IDisposable
     }
 
     [Fact]
+    public void The_overview_page_is_served_and_a_page_from_an_allowed_origin_may_read_the_status()
+    {
+        const string Overview = "http://supervisor-pc:8081";
+        int port = TestStreamServers.FreePort();
+        _servers.Create(token: Token, viewToken: ViewToken, control: _control, port: port, allowedOrigins: [Overview]).Start();
+
+        using HttpResponseMessage page = Get($"http://127.0.0.1:{port}/overview");
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        Assert.Equal("text/html", page.Content.Headers.ContentType?.MediaType);
+
+        // The overview served by another capture client reads the free space from /health: allowed
+        // only to the origins given with --allow-origin, and only with a token.
+        using HttpResponseMessage allowed = GetFrom($"http://127.0.0.1:{port}/health?token={ViewToken}", Overview);
+        Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+        Assert.Equal(Overview, allowed.Headers.GetValues("Access-Control-Allow-Origin").Single());
+
+        using HttpResponseMessage otherSite = GetFrom($"http://127.0.0.1:{port}/health?token={ViewToken}", "http://elsewhere.example");
+        Assert.Equal(HttpStatusCode.Forbidden, otherSite.StatusCode);
+        Assert.False(otherSite.Headers.Contains("Access-Control-Allow-Origin"));
+
+        using HttpResponseMessage noToken = GetFrom($"http://127.0.0.1:{port}/health", Overview);
+        Assert.Equal(HttpStatusCode.Forbidden, noToken.StatusCode);
+    }
+
+    [Fact]
     public void A_client_without_the_token_is_told_why_and_disconnected()
     {
         int port = Start();
@@ -245,6 +270,14 @@ public sealed class WebServerTests : IDisposable
     private static CancellationToken Timeout() => new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token;
 
     private HttpResponseMessage Get(string url) => _http.GetAsync(url).GetAwaiter().GetResult();
+
+    /// <summary>A GET as a page from <paramref name="origin"/> makes it (fetch, across origins).</summary>
+    private HttpResponseMessage GetFrom(string url, string origin)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.Add("Origin", origin);
+        return _http.SendAsync(request).GetAwaiter().GetResult();
+    }
 
     private HttpStatusCode Status(string url, HttpMethod? method = null)
     {

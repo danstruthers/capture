@@ -14,6 +14,7 @@ internal sealed class TestStreamServers : IDisposable
     /// <summary>A server for 127.0.0.1 (port 8081 unless given), streaming, whose capture side is <paramref name="control"/> or else a <see cref="FakeRemoteControl"/>.</summary>
     /// <param name="viewToken">The view-only token, if there is one.</param>
     /// <param name="certificate">The certificate to serve HTTPS and WSS with, if any.</param>
+    /// <param name="allowedOrigins">The origins given with --allow-origin; none unless given.</param>
     public StreamServer Create(
         string? token = null,
         bool remoteControl = true,
@@ -23,9 +24,10 @@ internal sealed class TestStreamServers : IDisposable
         TimeSpan? stuckSendLimit = null,
         int port = 8081,
         string? viewToken = null,
-        X509Certificate2? certificate = null)
+        X509Certificate2? certificate = null,
+        IReadOnlyList<string>? allowedOrigins = null)
     {
-        var settings = new StreamSettings(IPAddress.Loopback, port, [], null, H264Profile.Baseline, remoteControl, token, viewToken, certificate);
+        var settings = new StreamSettings(IPAddress.Loopback, port, allowedOrigins ?? [], null, H264Profile.Baseline, remoteControl, token, viewToken, certificate);
         var server = new StreamServer(settings, control ?? new FakeRemoteControl(), StreamingState.Streaming, mode, hasAudio)
         {
             StuckSendLimit = stuckSendLimit ?? TimeSpan.FromSeconds(10),

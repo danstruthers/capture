@@ -6,7 +6,8 @@ namespace Capture.Output;
 /// <summary>
 /// The viewer page (HTML, CSS and JavaScript from wwwroot, built into the program), served by the
 /// capture client on the same port as its WebSocket: http://host:8081/ is the page, and the page
-/// connects back to ws://host:8081/ (with --cert, https:// and wss://).
+/// connects back to ws://host:8081/ (with --cert, https:// and wss://). The same files hold the
+/// overview of several PCs, http://host:8081/overview, which connects to each PC it lists.
 /// </summary>
 internal static class ViewerPage
 {
@@ -15,11 +16,19 @@ internal static class ViewerPage
     /// <summary>The names of the page's files, as they are asked for: "index.html", "viewer.js", ...</summary>
     internal static IEnumerable<string> Names => Files.Keys;
 
-    /// <summary>The file a GET asks for ("/" is index.html), or null if there is no such file. The query is not part of the path.</summary>
+    /// <summary>
+    /// The file a GET asks for, or null if there is no such file. "/" is index.html, the viewer, and
+    /// "/overview" is overview.html, the overview of several PCs. The query is not part of the path.
+    /// </summary>
     internal static (byte[] Content, string ContentType)? Find(string path)
     {
-        string name = path.TrimStart('/');
-        return Files.TryGetValue(name.Length == 0 ? "index.html" : name, out var file) ? file : null;
+        string name = path.TrimStart('/') switch
+        {
+            "" => "index.html",
+            var other when other.Equals("overview", StringComparison.OrdinalIgnoreCase) => "overview.html",
+            var other => other,
+        };
+        return Files.TryGetValue(name, out var file) ? file : null;
     }
 
     /// <summary>Answers a GET: the file, or 404.</summary>
@@ -38,7 +47,7 @@ internal static class ViewerPage
 
         return Find(context.Request.Path.Value ?? "/") is { } file
             ? HttpRequests.Send(response, 200, file.ContentType, file.Content, context.RequestAborted)
-            : HttpRequests.Send(response, 404, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("Not found. The viewer page is at /."), context.RequestAborted);
+            : HttpRequests.Send(response, 404, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("Not found. The viewer page is at /, the overview of several PCs at /overview."), context.RequestAborted);
     }
 
     private static Dictionary<string, (byte[], string)> Load()

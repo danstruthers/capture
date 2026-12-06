@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Capture Overview</title>
+  <link rel="stylesheet" href="viewer.css">
+  <link rel="stylesheet" href="overview.css">
+</head>
+<body class="overview">
+  <header class="bar">
+    <h1>Capture Overview</h1>
+    <p id="summary" class="status" data-state="idle" role="status">No PCs listed</p>
+  </header>
+
+  <main>
+    <section class="overview-head" aria-labelledby="add-title">
+      <h2 id="add-title">Add a PC</h2>
+      <form id="add-form" class="add-pc">
+        <label for="add-label">Label</label>
+        <input id="add-label" type="text" spellcheck="false" autocomplete="off" placeholder="Desk 4 (optional)">
+        <label for="add-address">Address</label>
+        <input id="add-address" type="text" inputmode="url" spellcheck="false" autocomplete="off" placeholder="http://192.168.1.20:8081/?token=…" required>
+        <label for="add-token">Token</label>
+        <input id="add-token" type="text" spellcheck="false" autocomplete="off" placeholder="its view-only token, if not in the address">
+        <button id="add" type="submit" class="primary">Add</button>
+      </form>
+      <p id="add-note" class="note" role="status"></p>
+      <p class="note">
+        Give each PC its view-only token (<code>--view-token</code>): the overview only watches.
+        Each PC has to accept this page: start its capture client with <code>--allow-origin <span class="page-origin"></span></code>.
+        The list is remembered in this browser<span id="storage-note"></span>.
+        <a id="list-link" href="#">Link to this list</a> (it holds the tokens).
+      </p>
+    </section>
+
+    <div id="pcs" class="pcs"></div>
+    <div id="empty" class="placeholder">
+      <p class="placeholder-title">No PCs listed</p>
+      <p>Add a PC above, or open this page with <code>?pc=</code><var>address</var> for each one.</p>
+    </div>
+  </main>
+
+  <template id="pc-template">
+    <article class="pc">
+      <header class="pc-bar">
+        <span class="pc-dot" title="Recording" hidden></span>
+        <h2 class="pc-label"></h2>
+        <span class="spacer"></span>
+        <a class="pc-open" target="_blank" rel="noopener noreferrer" title="This PC's own viewer page, in a new tab, with its token">Open viewer</a>
+        <button class="pc-remove" type="button" title="Take this PC off the overview">Remove</button>
+      </header>
+      <div class="pc-view">
+        <canvas hidden></canvas>
+        <p class="pc-wait"></p>
+      </div>
+      <div class="pc-text">
+        <p class="pc-headline"></p>
+        <ul class="pc-problems"></ul>
+        <ul class="pc-privacy"></ul>
+        <ul class="pc-details"></ul>
+        <button class="pc-retry" type="button" hidden>Try again</button>
+      </div>
+    </article>
+  </template>
+
+  <script type="module" src="overview.js"></script>
+</body>
+</html>

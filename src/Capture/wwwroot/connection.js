@@ -2,7 +2,7 @@
 // when it is lost and connecting again, and the status line and stage placeholder that say how
 // it stands (worked out in connection-status.js).
 
-import { describeConnection, retrySeconds } from './connection-status.js';
+import { describeConnection, retrySeconds, SILENCE_LIMIT_MS } from './connection-status.js';
 import { forgetRecordings } from './controls.js';
 import { el, log } from './dom.js';
 import { ERROR_CODE } from './protocol.js';
@@ -18,9 +18,6 @@ import { acceptOffer, clearWebrtcFailure, closePeer, webrtcFailed } from './webr
 
 /** How often the statistics are polled. */
 const STATS_INTERVAL_MS = 1000;
-
-/** The capture client sends its state at least once a second; this long without one, the connection is taken as lost. */
-const SILENCE_LIMIT_MS = 10000;
 
 /**
  * Whether the person wants to be connected, from Connect (or ?autoconnect) until Disconnect, and

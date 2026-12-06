@@ -25,6 +25,9 @@ export function formatBytes(bytes) {
   if (bytes === undefined) {
     return EMPTY;
   }
+  if (bytes >= 1_073_741_824) {
+    return `${(bytes / 1_073_741_824).toFixed(1)} GB`;
+  }
   return bytes >= 1_048_576 ? `${(bytes / 1_048_576).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
 }
 

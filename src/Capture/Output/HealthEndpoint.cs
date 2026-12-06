@@ -39,7 +39,8 @@ internal sealed record OffloadReport(string Destination, OffloadMode Mode, int W
 /// (<see cref="HealthReport"/> as JSON: 200 when all is well, 503 when something is wrong) and
 /// GET /metrics (the same and each stream's running totals, in the Prometheus text format). They
 /// only read, so remote control does not have to be on and the view-only token will do; the token
-/// and the address checks apply as for everything else (<see cref="ViewerAccess"/>).
+/// and the address checks apply as for everything else (<see cref="ViewerAccess"/>). A page from an
+/// origin given with --allow-origin may read the answers (CORS).
 /// </summary>
 internal static class HealthEndpoint
 {
@@ -167,9 +168,18 @@ internal static class HealthEndpoint
         response.Headers.CacheControl = "no-store";
         response.Headers.XContentTypeOptions = "nosniff";
 
+        // A page from an origin given with --allow-origin may read the answer: the overview of
+        // several PCs (overview.html) served by another capture client shows the free space from it.
+        string? origin = HttpRequests.Header(request, "Origin");
+        string? host = HttpRequests.Header(request, "Host");
+        if (ViewerAccess.MayRead(origin, host, server.Settings))
+        {
+            response.Headers.AccessControlAllowOrigin = origin;
+            response.Headers.Vary = "Origin";
+        }
+
         // Either token will do: the status only reads.
-        string? refusal = ViewerAccess.Refusal(
-            "the status", HttpRequests.Query(request, "token"), HttpRequests.Header(request, "Origin"), HttpRequests.Header(request, "Host"), server.Settings, needsControl: false);
+        string? refusal = ViewerAccess.Refusal("the status", HttpRequests.Query(request, "token"), origin, host, server.Settings, needsControl: false);
         if (refusal is not null)
         {
             AppLog.Warn($"Refused {request.Path} to {HttpRequests.RemoteEndPoint(context)}: {refusal}");

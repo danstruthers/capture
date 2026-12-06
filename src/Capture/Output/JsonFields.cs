@@ -19,6 +19,12 @@ internal static class JsonFields
             : given.ValueKind == JsonValueKind.Number && given.TryGetInt32(out int number) && number >= min && number <= max ? number
             : throw new RefusedException(refusal);
 
+    /// <summary>A number, whole or not, from <paramref name="min"/> to <paramref name="max"/>.</summary>
+    public static double? Number(JsonElement? value, string refusal, double min, double max) =>
+        Given(value) is not { } given ? null
+            : given.ValueKind == JsonValueKind.Number && given.TryGetDouble(out double number) && number >= min && number <= max ? number
+            : throw new RefusedException(refusal);
+
     /// <summary>true or false.</summary>
     public static bool? Bool(JsonElement? value, string refusal) =>
         Given(value) is not { } given ? null

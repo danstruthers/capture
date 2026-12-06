@@ -132,12 +132,26 @@ public sealed class ViewerProtocolTests
         Assert.Empty(SelectRequest.Parse(Json("""{"type":"select","sources":[]}""")).Sources!);
     }
 
+    [Fact]
+    public void A_select_request_may_ask_for_fewer_jpeg_pictures_and_without_it_gets_every_one()
+    {
+        Assert.Null(SelectRequest.Parse(Json("""{"type":"select","sources":["screen1"]}""")).MaxFps);
+        Assert.Null(SelectRequest.Parse(Json("""{"type":"select","maxFps":null}""")).MaxFps);
+        Assert.Equal(1, SelectRequest.Parse(Json("""{"type":"select","sources":["screen1"],"audio":false,"video":"jpeg","maxFps":1}""")).MaxFps);
+        Assert.Equal(0.5, SelectRequest.Parse(Json("""{"type":"select","maxFps":0.5}""")).MaxFps);
+        Assert.Equal(60, SelectRequest.Parse(Json("""{"type":"select","maxFps":60}""")).MaxFps);
+    }
+
     [Theory]
     [InlineData("""{"type":"select","sources":"screen1"}""", "sources")]
     [InlineData("""{"type":"select","sources":["screen1",2]}""", "sources")]
     [InlineData("""{"type":"select","sources":null}""", "sources")]
     [InlineData("""{"type":"select","audio":"no"}""", "audio")]
     [InlineData("""{"type":"select","audio":0}""", "audio")]
+    [InlineData("""{"type":"select","maxFps":0}""", "maxFps")]
+    [InlineData("""{"type":"select","maxFps":-1}""", "maxFps")]
+    [InlineData("""{"type":"select","maxFps":61}""", "maxFps")]
+    [InlineData("""{"type":"select","maxFps":"1"}""", "maxFps")]
     public void A_select_request_that_says_something_else_is_refused_rather_than_read_as_every_stream(string message, string setting)
     {
         Assert.Contains(setting, Assert.Throws<RefusedException>(() => SelectRequest.Parse(Json(message))).Message);

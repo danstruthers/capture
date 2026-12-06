@@ -258,7 +258,8 @@ capture --segment 600 --copy-to \\fileserver\recordings\%COMPUTERNAME%   # move 
   Prometheus text format, with `capture_offload_waiting`, `capture_offload_oldest_wait_seconds`
   and `capture_offloaded_total` for `--copy-to`. They only read, so they answer with `--no-remote-control` too, and to
   the view-only token (`--view-token`) as well as the full one; the address checks apply as for
-  the page.
+  the page. A page from an origin given with `--allow-origin` may read them (the overview of
+  several PCs reads the free space so).
 - `--log-file` adds the log to the end of a file, each line with its date, and errors with their
   full details. Output redirected to a file also gets dated lines.
 - In the capture client's console window, **R** starts or stops recording, **P** pauses or
@@ -282,7 +283,9 @@ CSS and a few JavaScript modules, with no build step or dependencies, built into
 that the page always matches the program. `viewer.js` puts the page together and starts it; each
 other module holds one part (its header comment says which), and `protocol.js` has the messages.
 The modules that need no page (`protocol.js`, `format.js`, `page.js`, `connection-status.js`,
-`pending-requests.js`, `stats.js`, `render-scheduler.js`) have tests of their own in `tests/web`.
+`pending-requests.js`, `stats.js`, `render-scheduler.js`, and the overview's `overview-list.js` and
+`overview-status.js`) have tests of their own in `tests/web`. The same files hold the overview of
+several PCs (`overview.html`, see below).
 
 - **Screens**: one tile per stream, side by side in a grid in the order the screens run from left
   to right on the desktop, the camera's last. Each tile shows its size, frame rate and bit rate.
@@ -372,6 +375,10 @@ Open the page by this PC's address (`192.168.1.20`) or its computer name. Under 
 whose name was pointed at this PC, and turns it away; allow such a name with
 `--allow-origin http://<that name>:8081` (`https://` with a certificate).
 
+To watch several PCs on one page, open the overview, `/overview` on any capture client: see
+Overview of several PCs below. Each PC it shows has to accept the overview's origin
+(`--allow-origin`), and the view-only token is the one to give it.
+
 **Firewall.** Windows asks the first time `capture.exe` listens on the network: allow it on
 private networks. If that question was dismissed,
 the program is blocked; an administrator can allow it again:
@@ -404,6 +411,72 @@ only if it was issued for the name or address in the address bar by an authority
 organisation's, or a public one); a self-signed one makes them warn, which is acceptable for a
 test but teaches people to click warnings away. A certificate that cannot be opened stops the
 capture client at startup with exit code 2, saying why; one that has expired is warned about.
+
+## Overview of several PCs
+
+A supervisor watching a team can see all their PCs on one page: every capture client also serves
+the overview, at `/overview` (`http://<any capture client>:8081/overview`). It has a tile for each
+PC listed: a small live picture (one picture a second), the PC's label, whether it is recording
+(with a red dot, as on the tray icon; when paused, the reason and how long the recording is so
+far), whether it is streaming, what is kept private there now (redactions and their kinds, screens,
+the camera, microphones or speakers paused on their own, the sound muted or garbled), how many other
+viewers are connected, the free space where the recordings go, and its problems in words (a
+stream that cannot be captured, a recording that stopped by itself, an audio device lost, little
+room left, recordings waiting long to be moved off the PC). **Open viewer** opens that PC's own
+viewer page, with its token, in a new tab. A line under the title counts the PCs recording, paused,
+with problems and not connected.
+
+**The list of PCs** comes from the overview's own address, one `pc=` for each PC:
+
+```
+http://supervisor-pc:8081/overview?pc=Anna,http://192.168.1.21:8081/?token=VIEWTOKEN1&pc=Ben,ws://192.168.1.22:8081/?token=VIEWTOKEN2
+```
+
+Each is `label,address`. The label and its comma may be left out (the tile is then named after the
+PC). The address is the one the capture client shows at startup (`http://…` or `https://…`, with
+`?token=`), or its WebSocket address (`ws://…`, `wss://…`), or just `host:port` (then `ws://`, or
+`wss://` for an overview opened over `https://`, and port 8081 if none is given). An address in the
+overview's link may carry nothing but its token: an `&` in it would start the overview's next
+parameter (the page's own **Link to this list** escapes what has to be).
+
+The form at the top of the page adds a PC (label, address, token) and each tile's **Remove** takes
+one off. The list is remembered in the browser (its local storage, so per browser and per user):
+opening `/overview` without `pc=` shows the remembered list. A link with `pc=` shows its own list,
+and replaces the remembered one only once it is changed on the page. **Link to this list** is the
+overview's address with the list in it, to bookmark or pass on; it holds the tokens.
+
+**Tokens.** Give the overview each PC's view-only token (`--view-token`, see Watching from another
+PC): the overview only watches, and so does a viewer opened from its **Open viewer** link with that
+token, so that the page and its links never carry the token that controls the PC. A PC that turns
+the token away (or has 16 clients already) says so on its tile, with **Try again**; the overview
+does not keep trying it.
+
+**Allowing the overview.** The overview served by one PC connects to the others' WebSockets, and a
+capture client accepts only its own page unless told otherwise (see Security). Start each PC's
+capture client with the overview's origin, the address the supervisor opens it at, without the
+path: `--allow-origin http://supervisor-pc:8081` (`"allowOrigin": ["http://supervisor-pc:8081"]` in
+`capture.json`; with `--cert`, `https://`). The overview shows the origin to give. A PC that answers
+but does not accept the page says so on its tile ("Does not accept this page ... --allow-origin
+<origin>"), and one that cannot be reached says that instead; the overview tells them apart by
+asking for the PC's page, without its token. Both are tried again after 1, 2, 5, then every 10
+seconds, as the viewer does, and so is a connection that drops or sends nothing for 10 seconds.
+The PC that served the overview needs no `--allow-origin` for itself when it is listed under the
+name the overview was opened by (an IP address, `localhost` or its computer name). With
+`--allow-origin`, the overview also reads each PC's `/health` for its free space; without it, or
+from an older capture client, the tile just has no free space. The origin check itself is
+unchanged: the overview gets no further than any other page from that origin would.
+
+**http and https.** An overview opened over `https://` cannot connect to `ws://` addresses (browsers
+block it as mixed content): such a tile says so, and connects to nothing. Open the overview over
+`http://`, or give those PCs certificates and their `wss://` addresses. An overview opened over
+`http://` can connect to `wss://` PCs, if the browser trusts their certificates: open
+`https://<that PC>:8081/` once to see whether it does.
+
+Each PC is asked for one stream, as JPEG pictures over its WebSocket at most once a second
+(`select` with `maxFps`, see the protocol), and no sound: its region or window if it captures one,
+or the whole desktop, otherwise its primary screen (or the screen furthest left), the camera only
+if there is nothing else. The overview counts as a viewer on each PC (its tray icon and console
+title say it is watched). In the browser console, `captureOverview.tiles` says what each tile shows.
 
 ## How it works
 
@@ -781,7 +854,7 @@ To the capture client:
 
 | Message | Meaning |
 |---|---|
-| `{"type":"select","sources":["screen1"],"audio":true,"video":"jpeg"}` | Which streams this client wants, whether it wants sound, and how it gets its video: `"h264"` (WebRTC) or `"jpeg"` (pictures over the WebSocket) for this client alone, or `null` (or no `video`) for the capture client's video mode. Until a client says, it gets everything, in the capture client's mode. Allowed even when remote control is off. |
+| `{"type":"select","sources":["screen1"],"audio":true,"video":"jpeg"}` | Which streams this client wants, whether it wants sound, and how it gets its video: `"h264"` (WebRTC) or `"jpeg"` (pictures over the WebSocket) for this client alone, or `null` (or no `video`) for the capture client's video mode. Optionally `"maxFps":1` (0.1 to 60): at most that many JPEG pictures of each stream a second, each the newest there is when its turn comes (the overview of several PCs asks for one); without it, or `null`, every picture. It does not limit H.264 over WebRTC, and the capture client still encodes its JPEG pictures at the screens' frame rate for whichever client wants the most. Each `select` says it again. Until a client says, it gets everything, in the capture client's mode. Allowed even when remote control is off. |
 | `{"type":"command","target":"recording","action":"start","id":7}` | `target`: `recording` or `streaming`; `action`: `start`, `stop`, `pause`, `resume`. Pausing a recording can say why: `"reason":"pci"` (`manual`, the default, `pci`, `privacy` or `break`); see Recording. `"action":"mark"` on the recording puts a marker in its event logs, with an optional `"label"` (at most 200 characters). The targets `screen` (with `"screen":2`, its number), `camera`, `microphone` and `speakers` pause and resume just that, also with a reason: `{"type":"command","target":"screen","screen":2,"action":"pause","reason":"pci"}`; see Privacy. |
 | `{"type":"redact","action":"add","kind":"pci","left":100,"top":80,"width":400,"height":120,"id":9}` | Hides an area: `kind` is `pci`, `sensitive` (both also do something to the sound) or `display`; the area is in desktop pixels, or with `"screen":2` relative to that screen, or with `screen` alone all of it; `"screen":"all"` is every screen. `video` is `blank` (the default; `color` `black`, the default, `white` or `gray`) or `blur`; `audio`, for `pci` and `sensitive` only, is `mute` (the default) or `garble`. The area is cut to the screens being captured, and refused if less than 4 pixels each way of it is on them. `"action":"update"` with `"redaction":<id>` moves or resizes one (a new area or screen) or changes any of `kind`, `video`, `color` and `audio`; `"action":"remove"` with `"redaction":<id>` ends one; `"action":"clear"` ends all but those set with `--redact`, which cannot be changed. The new redaction is in the next state, with the highest `id`. |
 | `{"type":"configure","frameRate":15,"id":8}` | Also `"layout":"separate"\|"desktop"` (refused when the capture client captures a region or a window), `"videoMode":"h264"\|"jpeg"`, `"camera":"<id from camera.devices>"\|"none"` (`false` or `null` mean `none` too), `"cameraFrameRate":15`, `"bitrateKbps":2500` (100-100000, or 0 to work it out for each stream again), `"jpegQuality":40` (1-100), `"audioDevices":["default-input","{0.0.0.00000000}.{…}"]` (exactly the devices to record) and `"audioSource":"microphone"\|"desktop"\|"both"\|"none"` (shorthand for the default devices). Every setting is checked before any is applied, against what there is too (audio on, the camera and audio devices connected, the screens there): a request that cannot be carried out changes nothing, and its error names the setting. They are applied in this order: frame rate, bit rate and JPEG quality, camera, video mode, layout, audio; only a device that fails as it is opened can leave the ones before it applied. |
@@ -806,7 +879,8 @@ that follows it). A change of streams sends a new offer only to the clients that
 that is new or was replaced; a client that later selects such a stream gets a new offer then.
 
 A `select` whose `sources` is not a list of stream ids, whose `audio` is not `true` or `false`,
-or whose `video` is not `h264`, `jpeg` or `null`, is refused with an `invalid` error. Both sides
+whose `video` is not `h264`, `jpeg` or `null`, or whose `maxFps` is not a number from 0.1 to 60,
+is refused with an `invalid` error. Both sides
 ignore fields they do not know, except that `configure` refuses a setting it does not know, so
 that a mistyped one changes nothing. A field that is `null` counts as not given, except where
 `null` says something (`video`: the capture client's mode; `camera`: none), and in `select`'s
@@ -845,8 +919,9 @@ the PC itself, `capture --pause` and `capture --resume` do the same without the 
   name was pointed at this PC (DNS rebinding) is turned away. Programs that are not browsers are
   not restricted by this.
 - The page cannot be shown in another site's frame (`frame-ancestors 'none'`), and nothing else
-  is served but the page's own files, the recordings, control requests (`POST /control`) and the
-  status (`/health`, `/metrics`).
+  is served but the page's own files (the viewer at `/`, the overview at `/overview`), the
+  recordings, control requests (`POST /control`) and the status (`/health`, `/metrics`, which a page
+  from an origin given with `--allow-origin` may read).
 - The recordings (`GET /recordings`, the list as JSON, and `GET /recordings/{id}`, a finished
   file; one moved off the PC by `--copy-to` is listed with `movedTo` and answered `410`) are only the files this run of the capture client has recorded, never anything else in
   the folder. They, and control requests over HTTP (`POST /control`), are served only with the
@@ -971,6 +1046,8 @@ The hardware tests check what their names say: that desktop duplication really r
 each recording device's audio lands at the present on the session clock.
 
 The end-to-end test also chooses screens, zooms, pops a screen out into its own window and back,
+opens the overview of several PCs (this capture client with its token, with a wrong token and,
+on localhost, by another name whose origin it does not accept) and checks each tile, 
 ticks and unticks audio devices, switches between the two layouts, and (with a camera) captures
 the camera at its own frame rate, records it, shows it as JPEG and switches it off. It runs the capture client
 with an empty configuration file, so a local `capture.json` does not change what it tests. When a
@@ -1004,7 +1081,7 @@ src/Capture/            the capture client: options, the capture session that wi
                         per viewer, WebRTC sessions, RTP packetization; the viewer protocol and the
                         audio device list viewers see; tokens and the server's certificate
   Interop/              Helpers over TerraFX's declarations: COM, Media Foundation, Direct3D, Core Audio, Win32
-  wwwroot/              the viewer page, built into capture.exe
+  wwwroot/              the viewer page and the overview of several PCs, built into capture.exe
 tests/Capture.Tests/    unit and round-trip tests
 tests/web/              tests of the viewer page's modules that need no page (node --test)
 tests/EndToEnd.ps1      end-to-end smoke test
@@ -1076,6 +1153,11 @@ on changes.
 - A playback device is recorded as what Windows sends to it; a device nothing is playing on
   records silence.
 - WebRTC sending has no congestion control: it suits a LAN, not a constrained link.
+- The overview of several PCs gets one JPEG picture a second from each PC, at the PC's JPEG
+  quality and full size (a 1920×1080 screen at quality 75 is roughly 100-200 KB a picture, so about
+  1-2 Mbit/s for each PC), and the PC encodes JPEG pictures at its frame rate while the overview
+  watches. Each overview is a client of each PC it shows (at most 16 clients each). It shows one
+  stream of each PC and plays no sound.
 - Live sound over WebRTC is Opus at 48 kbit/s, mono, in 20 ms packets, with variable bit rate:
   full band, close to the recording's AAC. It is encoded once, on the mixer's thread, for every
   viewer whose browser took Opus, by Concentus, a managed port of the Opus reference encoder (about

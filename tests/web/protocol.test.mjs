@@ -33,6 +33,7 @@ test('PCM samples are 16-bit little-endian, wherever the payload starts', () => 
 test('the messages the page sends carry what they are given', () => {
   assert.deepEqual(selectMessage(['screen1'], true), { type: 'select', sources: ['screen1'], audio: true, video: null });
   assert.deepEqual(selectMessage([], false, 'jpeg'), { type: 'select', sources: [], audio: false, video: 'jpeg' });
+  assert.deepEqual(selectMessage(['screen1'], false, 'jpeg', 1), { type: 'select', sources: ['screen1'], audio: false, video: 'jpeg', maxFps: 1 }, 'the overview asks for fewer pictures');
   assert.deepEqual(restartMessage(4), { type: 'restart', session: 4 });
   assert.deepEqual(redactMessage('remove', { redaction: 2 }), { type: 'redact', action: 'remove', redaction: 2 });
   assert.deepEqual(redactMessage('clear'), { type: 'redact', action: 'clear' });

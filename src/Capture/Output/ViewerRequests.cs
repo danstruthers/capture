@@ -62,16 +62,21 @@ internal sealed record AnswerMessage(int? Session, string Json) : ViewerRequest;
 /// <summary>One of the viewer's ICE candidates: the browser's JSON, with the "session" it is for. An empty candidate is the browser's end-of-candidates marker.</summary>
 internal sealed record IceCandidateMessage(int? Session, string? Candidate, string Json) : ViewerRequest;
 
-/// <summary>{"type":"select","sources":["screen1",...],"audio":true,"video":"jpeg"}: what one viewer wants to be sent.</summary>
+/// <summary>{"type":"select","sources":["screen1",...],"audio":true,"video":"jpeg","maxFps":1}: what one viewer wants to be sent.</summary>
 /// <param name="Sources">Stream ids; null (no "sources") means every stream.</param>
 /// <param name="Audio">Whether to send the sound; without "audio", it is sent.</param>
 /// <param name="Video">
 /// How this viewer gets its video, whatever the others do: H.264 over WebRTC, or JPEG pictures over
 /// the WebSocket. Null (no "video", or null) follows the capture client's video mode.
 /// </param>
-internal sealed record SelectRequest(IReadOnlySet<string>? Sources, bool Audio, VideoMode? Video = null) : ViewerRequest
+/// <param name="MaxFps">
+/// The most JPEG pictures of each stream this viewer wants a second, from 0.1 to 60 (an overview of
+/// several PCs wants one, say): it gets the newest picture each time, and none in between. Null (no
+/// "maxFps", or null) for every picture the capture client makes. H.264 over WebRTC is not limited.
+/// </param>
+internal sealed record SelectRequest(IReadOnlySet<string>? Sources, bool Audio, VideoMode? Video = null, double? MaxFps = null) : ViewerRequest
 {
-    /// <summary>Throws <see cref="RefusedException"/> if "sources" is not a list of stream ids, "audio" not true or false, or "video" not "h264", "jpeg" or null.</summary>
+    /// <summary>Throws <see cref="RefusedException"/> if "sources" is not a list of stream ids, "audio" not true or false, "video" not "h264", "jpeg" or null, or "maxFps" not a number from 0.1 to 60.</summary>
     public static SelectRequest Parse(JsonElement message)
     {
         // Without "sources" a viewer gets every stream, so a null (meant as "none", perhaps) is
@@ -90,7 +95,8 @@ internal sealed record SelectRequest(IReadOnlySet<string>? Sources, bool Audio, 
             { ValueKind: JsonValueKind.String } mode => ParseVideoMode(mode.GetString()),
             _ => throw VideoModeRefused(),
         };
-        return new SelectRequest(sources?.ToHashSet(), audio, video);
+        double? maxFps = JsonFields.Number(JsonFields.Get(message, "maxFps"), "select: maxFps has to be a number from 0.1 to 60, or null for every picture.", 0.1, 60);
+        return new SelectRequest(sources?.ToHashSet(), audio, video, maxFps);
     }
 
     /// <summary>"h264", "jpeg" (in any letter case), or null or empty for the capture client's own mode.</summary>

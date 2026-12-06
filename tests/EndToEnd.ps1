@@ -10,7 +10,7 @@
     frame rate and the bit rate, switching to JPEG pictures and back, the camera, choosing which
     audio devices are recorded, redactions drawn with the mouse and paused screens and devices,
     pausing, stopping and starting the stream, switching between separate screens and the whole
-    desktop, reconnecting, and capture --stop.
+    desktop, the overview of several PCs, reconnecting, and capture --stop.
 
     Almost every check is made on numbers and states the pages report (frames shown, codec,
     recording state, ...). Only the privacy checks look at the picture: that a redacted area
@@ -74,8 +74,9 @@ function Wait-Port([int]$port, [System.Diagnostics.Process]$process, [int]$timeo
     throw "Nothing started listening on port $port within $timeoutSeconds s."
 }
 
-# Attaches to the page whose address matches, under a name; it becomes the current page.
-function Connect-Page([string]$name, [string]$urlPattern, [int]$timeoutSeconds = 15) {
+# Attaches to the page whose address matches, under a name; it becomes the current page. The page is
+# ready once its script has set up $global: captureViewer for the viewer, captureOverview for the overview.
+function Connect-Page([string]$name, [string]$urlPattern, [int]$timeoutSeconds = 15, [string]$global = 'captureViewer') {
     $deadline = (Get-Date).AddSeconds($timeoutSeconds)
     $page = $null
     while (-not $page -and (Get-Date) -lt $deadline) {
@@ -95,9 +96,9 @@ function Connect-Page([string]$name, [string]$urlPattern, [int]$timeoutSeconds =
     $script:pages[$name] = $socket
     $script:current = $socket
 
-    # The page can be found before its module script has run; every check reads captureViewer.
-    while ((Get-Js 'typeof captureViewer') -ne 'object' -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
-    return (Get-Js 'typeof captureViewer') -eq 'object'
+    # The page can be found before its module script has run; every check reads $global.
+    while ((Get-Js "typeof $global") -ne 'object' -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+    return (Get-Js "typeof $global") -eq 'object'
 }
 
 function Use-Page([string]$name) { $script:current = $script:pages[$name] }
@@ -522,6 +523,36 @@ try {
     Write-Host 'Recording control'
     Invoke-Click '#recording-start'
     Assert-Eventually 'recording starts with one file per stream' "$state.recording.state === 'recording' && $state.recording.files.length === $($sources.Count) && $state.recording.seconds > 1"
+
+    Write-Host 'The overview of several PCs'
+    # This capture client three times over: with its token, with a wrong one, and (on localhost) by
+    # another name, under which it does not accept the overview's origin.
+    $overviewPcs = @("Here,$($captureUrl)?token=$token", "Wrong,$($captureUrl)?token=not-the-token")
+    if ($Bind -eq '127.0.0.1') { $overviewPcs += "Other name,ws://127.0.0.1:$CapturePort/?token=$token" }
+    $overviewUrl = "$($pageRoot)overview?$(($overviewPcs | ForEach-Object { "pc=$([Uri]::EscapeDataString($_))" }) -join '&')"
+    $overviewTab = Invoke-RestMethod -Method Put "http://127.0.0.1:$DebugPort/json/new?$([Uri]::EscapeDataString($overviewUrl))"
+    $overview = $false
+    if (Connect-Page 'overview' "$($pageRoot)overview?*" -global 'captureOverview') {
+        $overview = $true
+        $tiles = 'captureOverview.tiles'
+        Assert-Eventually 'the overview shows this PC recording, with a red dot and a picture' "$tiles[0].status === 'recording' && $tiles[0].pictures > 0 && $tiles[0].wait === '' && !document.querySelector('.pc .pc-dot').hidden && document.querySelector('.pc canvas').width > 0" 30
+        Assert-That 'its Open viewer link is the viewer page with the token' ((Get-Js "$tiles[0].link") -eq $pageUrl) (Get-Js "$tiles[0].link")
+        $shownBefore = [int](Get-Js "$tiles[0].pictures")
+        Start-Sleep -Seconds 3
+        $shownAfter = [int](Get-Js "$tiles[0].pictures")
+        Assert-That 'it gets about one picture a second (maxFps)' ($shownAfter - $shownBefore -ge 1 -and $shownAfter - $shownBefore -le 5) "$($shownAfter - $shownBefore) pictures in 3 s"
+        Assert-Eventually 'a PC that refuses the token is said to have turned the overview away' "$tiles[1].status === 'refused' && $tiles[1].wait.includes('token') && !document.querySelectorAll('.pc')[1].querySelector('.pc-retry').hidden" 15
+        if ($Bind -eq '127.0.0.1') {
+            Assert-Eventually 'a PC that does not accept the overview''s origin says to start it with --allow-origin' "$tiles[2].status === 'not-allowed' && $tiles[2].wait.includes('--allow-origin $($pageRoot.TrimEnd('/'))')" 20
+        }
+        else {
+            Write-Skipped 'the overview''s origin check needs --bind 127.0.0.1, where the same capture client has another name'
+        }
+    }
+    else {
+        Assert-That 'the overview opens in a tab of its own' $false
+    }
+    Use-Page 'main'
     Set-Field 'recording-pause-reason' 'pci' # chosen before pausing: nothing is sent yet
     Invoke-Click '#recording-pause'
     Assert-Eventually 'recording pauses for PCI' "$state.recording.state === 'paused' && $state.recording.pauseReason === 'pci'"
@@ -529,6 +560,16 @@ try {
     Start-Sleep -Seconds 2
     $laterAt = [double](Get-Js "$state.recording.seconds")
     Assert-That 'a pause keeps its length in the recording (the PAUSED card)' ($laterAt -ge $pausedAt + 1) "$pausedAt s -> $laterAt s"
+    if ($overview) {
+        Use-Page 'overview'
+        Assert-Eventually 'the overview says the PC is paused, and why' "$tiles[0].status === 'paused' && $tiles[0].headline.startsWith('Paused') && $tiles[0].headline.includes('PCI') && document.querySelector('.pc .pc-dot').hidden"
+        $overviewErrors = Get-Js 'captureOverview.errors.join(" / ")'
+        Assert-That 'the overview had no JavaScript errors' ([string]::IsNullOrEmpty($overviewErrors)) $overviewErrors
+        $script:pages['overview'].Dispose()
+        $script:pages.Remove('overview')
+        Invoke-RestMethod "http://127.0.0.1:$DebugPort/json/close/$($overviewTab.id)" | Out-Null
+        Use-Page 'main'
+    }
     Set-Field 'recording-pause-reason' 'break'
     Assert-Eventually 'another reason while paused carries on paused, for it' "$state.recording.state === 'paused' && $state.recording.pauseReason === 'break'"
     Invoke-Click '#recording-pause'

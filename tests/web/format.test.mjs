@@ -13,9 +13,11 @@ test('bit rates are in kbit/s, and in Mbit/s from a million', () => {
   assert.equal(formatBitRate(undefined), EMPTY);
 });
 
-test('sizes are in KB, and in MB from a mebibyte', () => {
+test('sizes are in KB, in MB from a mebibyte, and in GB from a gibibyte', () => {
   assert.equal(formatBytes(2048), '2 KB');
   assert.equal(formatBytes(3 * 1_048_576), '3.0 MB');
+  assert.equal(formatBytes(1023 * 1_048_576), '1023.0 MB');
+  assert.equal(formatBytes(48.25 * 1_073_741_824), '48.3 GB');
   assert.equal(formatBytes(undefined), EMPTY);
 });
 

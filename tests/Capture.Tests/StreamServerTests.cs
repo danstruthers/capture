@@ -98,6 +98,9 @@ public sealed class StreamServerTests : IDisposable
     [InlineData("/viewer.js", "text/javascript")]
     [InlineData("/protocol.js", "text/javascript")]
     [InlineData("/viewer.css", "text/css")]
+    [InlineData("/overview", "text/html")]
+    [InlineData("/overview.html", "text/html")]
+    [InlineData("/overview.js", "text/javascript")]
     public void The_viewer_page_is_built_in(string path, string contentType)
     {
         var file = ViewerPage.Find(path);

@@ -141,10 +141,12 @@ export function pcmSamples(payload) {
 
 /**
  * What a viewer window wants to be sent: these streams (ids), the sound or not, and how it gets
- * its video ("h264", "jpeg", or null for the capture client's video method).
+ * its video ("h264", "jpeg", or null for the capture client's video method). maxFps, if given,
+ * is the most JPEG pictures of each stream it wants a second (0.1 to 60): the overview of several
+ * PCs asks for one, and gets the newest picture each time.
  */
-export function selectMessage(sources, audio, video = null) {
-  return { type: 'select', sources, audio, video };
+export function selectMessage(sources, audio, video = null, maxFps = null) {
+  return maxFps === null ? { type: 'select', sources, audio, video } : { type: 'select', sources, audio, video, maxFps };
 }
 
 /** Asks for a new WebRTC session in place of the one numbered <session>, which failed. */

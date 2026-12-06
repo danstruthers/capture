@@ -39,6 +39,7 @@ internal sealed class ViewerConnection
     private readonly ConcurrentQueue<byte[]> _audioMessages = new();
     private readonly ConcurrentDictionary<int, byte[]> _pictures = new();
     private readonly ManualResetEventSlim _sendPending = new(false);
+    private readonly Dictionary<int, long> _pictureSentAt = []; // the sender thread's own: when it last sent a picture of each stream, by number
     private string? _pendingState;
 
     private volatile WebRtcPeer? _peer;
@@ -46,9 +47,11 @@ internal sealed class ViewerConnection
     private IReadOnlySet<string>? _selection; // null: every stream
     private volatile bool _wantsAudio = true;
     private volatile int _ownMode = -1; // a VideoMode this viewer chose for itself; -1: the server's
+    private volatile int _pictureIntervalMs; // the least time between two pictures of a stream (select's maxFps); 0: no limit
     private volatile bool _closed;
     private volatile bool _overflowed; // MaxQueuedTextMessages reached
     private long _sendingSince;        // Environment.TickCount64 when the send in progress began; 0 when not sending
+    private int _heldPictureWaitMs = Timeout.Infinite; // the sender thread's own: how long until a picture held back for maxFps may go; Timeout.Infinite when none waits
 
     /// <param name="mayControl">
     /// Whether the viewer gave the full token, so that it may control the capture (if remote
@@ -462,9 +465,12 @@ internal sealed class ViewerConnection
         }
 
         _wantsAudio = request.Audio;
+        _pictureIntervalMs = request.MaxFps is { } maxFps ? (int)Math.Round(1000 / maxFps) : 0;
+        _sendPending.Set(); // a picture held back for the old rate may go sooner now
 
         string streams = request.Sources is null ? "every stream" : request.Sources.Count == 0 ? "no streams" : string.Join(", ", request.Sources);
-        Log.Debug($"Client {Name} selected {streams}{(request.Audio ? " with audio" : " without audio")}.");
+        string rate = request.MaxFps is { } fps ? FormattableString.Invariant($", at most {fps:0.##} JPEG pictures a second") : string.Empty;
+        Log.Debug($"Client {Name} selected {streams}{(request.Audio ? " with audio" : " without audio")}{rate}.");
 
         // A viewer that changes how it gets its video gets a WebRTC session, or loses it, now.
         int mode = request.Video is { } video ? (int)video : -1;
@@ -524,13 +530,14 @@ internal sealed class ViewerConnection
     /// Writes everything queued to the socket: the newest state, then text messages in order
     /// (offers, ICE candidates, errors), then audio, then the newest picture of each stream. A send
     /// that fails closes the connection: otherwise it would stay on the server's list, and keep
-    /// its streams and the audio devices running, with nobody receiving them.
+    /// its streams and the audio devices running, with nobody receiving them. A picture that
+    /// would come sooner than the viewer's maxFps allows waits, and the loop wakes for it in time.
     /// </summary>
     private void SendLoop()
     {
         while (!_closed)
         {
-            _sendPending.Wait();
+            _sendPending.Wait(_heldPictureWaitMs);
             _sendPending.Reset();
 
             if (_overflowed)
@@ -572,11 +579,27 @@ internal sealed class ViewerConnection
             }
         }
 
+        _heldPictureWaitMs = Timeout.Infinite;
+        int interval = _pictureIntervalMs;
         foreach (int number in _pictures.Keys)
         {
-            if (!_closed && _pictures.TryRemove(number, out byte[]? picture) && !Timed(() => _socket.SendBytes(picture)))
+            long now = Environment.TickCount64;
+            if (interval > 0 && _pictureSentAt.TryGetValue(number, out long sentAt) && now - sentAt < interval)
             {
-                return false;
+                // Too soon for the viewer's maxFps: the picture waits, and a newer one may take its place meanwhile.
+                int wait = (int)(interval - (now - sentAt));
+                _heldPictureWaitMs = _heldPictureWaitMs == Timeout.Infinite ? wait : Math.Min(_heldPictureWaitMs, wait);
+                continue;
+            }
+
+            if (!_closed && _pictures.TryRemove(number, out byte[]? picture))
+            {
+                if (!Timed(() => _socket.SendBytes(picture)))
+                {
+                    return false;
+                }
+
+                _pictureSentAt[number] = now;
             }
         }
 
