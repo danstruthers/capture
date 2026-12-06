@@ -540,6 +540,13 @@ public sealed class CaptureSessionTests : IDisposable
             machine.Windows.Show();
             WaitFor(() => session.GetState().Sources.Single().Problem, "the stream does not say that the window cannot be seen");
             Assert.Contains("*Notepad*", session.GetState().Sources.Single().Problem);
+
+            // The problem shows as soon as the picture that says so is made, a moment before it is
+            // encoded; every picture encoded from now on is that one.
+            long encoded = session.GetVideoStats().Single().Stats.FramesEncoded;
+            Assert.True(
+                SpinWait.SpinUntil(() => session.GetVideoStats().Single().Stats.FramesEncoded >= encoded + 10, Slow),
+                "the picture saying the window cannot be seen is not being encoded");
         }
 
         Mp4File file = Mp4File.Read(Path.Combine(_directory, "take.mp4"));

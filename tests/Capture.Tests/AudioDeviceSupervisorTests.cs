@@ -136,13 +136,14 @@ public sealed class AudioDeviceSupervisorTests : IDisposable
     public void A_device_that_does_not_answer_counts_as_unavailable_and_is_recorded_if_it_does()
     {
         _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true).HeldBack = true;
+        var time = new ManualClock(); // moved on by the test, so that a busy machine cannot use up the open timeout early
         AudioDeviceSupervisor devices = _devices = new AudioDeviceSupervisor(
-            new MediaClock(), _endpoints, ["mic"], checkInterval: Timeout.InfiniteTimeSpan, openTimeout: TimeSpan.FromMilliseconds(100));
+            new MediaClock(), _endpoints, ["mic"], checkInterval: Timeout.InfiniteTimeSpan, time: time, openTimeout: TimeSpan.FromSeconds(1));
 
         devices.SetActive(true);
         Assert.Equal(AudioEntryState.Starting, devices.GetEntries()[0].State);
 
-        Thread.Sleep(200);
+        time.Advance(TimeSpan.FromSeconds(1));
         devices.RefreshDevices();
         AudioEntryStatus waiting = devices.GetEntries()[0];
         Assert.Equal(AudioEntryState.Unavailable, waiting.State);

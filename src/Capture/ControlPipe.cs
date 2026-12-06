@@ -24,11 +24,25 @@ internal static class ControlPipe
     /// <summary>The pipe's name: one per Windows session and port, like the console a capture runs in.</summary>
     public static string NameFor(int port) => $"capture-control-{Process.GetCurrentProcess().SessionId}-{port}";
 
-    /// <summary>Carries out the requests sent to this port's pipe, on a thread of its own, until disposed.</summary>
+    /// <summary>
+    /// Carries out the requests sent to this port's pipe, on a thread of its own, until disposed.
+    /// The pipe is there when this returns, so a client can connect even before that thread starts.
+    /// </summary>
     public static IDisposable Listen(int port, IRemoteControl control)
     {
+        string name = NameFor(port);
+        NamedPipeServerStream? first;
+        try
+        {
+            first = Open(name);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            first = null; // another capture client on this port has it: the loop keeps trying
+        }
+
         var stop = new CancellationTokenSource();
-        Task loop = Task.Run(() => ServeAsync(NameFor(port), control, stop.Token));
+        Task loop = Task.Run(() => ServeAsync(name, first, control, stop.Token));
         return new Listening(stop, loop);
     }
 
@@ -76,13 +90,20 @@ internal static class ControlPipe
     private static string Name<T>(T value)
         where T : struct, Enum => value.ToString().ToLowerInvariant();
 
-    private static async Task ServeAsync(string name, IRemoteControl control, CancellationToken stop)
+    private static NamedPipeServerStream Open(string name) =>
+        new(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+
+    /// <summary>Answers one client at a time, starting with <paramref name="first"/> (the pipe Listen opened) if it has one.</summary>
+    private static async Task ServeAsync(string name, NamedPipeServerStream? first, IRemoteControl control, CancellationToken stop)
     {
+        using NamedPipeServerStream? unused = first; // closed here if stopped before it is used
+
         while (!stop.IsCancellationRequested)
         {
             try
             {
-                await using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                await using NamedPipeServerStream pipe = first ?? Open(name);
+                first = null;
                 await pipe.WaitForConnectionAsync(stop);
 
                 // A client that connects and says nothing is let go, so that the next one gets its turn.
