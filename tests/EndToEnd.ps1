@@ -274,6 +274,25 @@ function Test-UnattendedRecording {
     Assert-That 'the tray icon is shown, saying what it is for' ([bool]($lines | Select-String -SimpleMatch 'The tray icon shows whether this PC is being recorded')) (@($lines | Select-String 'tray') -join ' / ')
 }
 
+# Checks --copy-to with a folder: each finished file and its event log are moved there, the copy
+# matching the SHA-256 the event log recorded, nothing is left here, and the log says where they went.
+function Test-CopyTo {
+    Write-Host 'Moving finished recordings to another folder (--copy-to)'
+    $recorded = Join-Path $work 'copy-source'
+    $archive = Join-Path $work 'copy-archive'
+    $copyLog = Join-Path $work 'copy.log'
+    $run = Start-Capture @('--config', $config, '--no-server', '--no-tray', '--duration', '4', '--segment', '2', '--layout', 'desktop', '--output-dir', $recorded, '-o', 'moved.mp4', '--stats', '0', '--encoder', $Encoder, '--copy-to', $archive) $copyLog -Wait
+    $left = @(Get-ChildItem $recorded -File -ErrorAction SilentlyContinue)
+    $moved = @(Get-ChildItem $archive -Filter 'moved-*.mp4' -ErrorAction SilentlyContinue)
+    $matching = @($moved | Where-Object {
+        $eventLog = Join-Path $archive "$($_.BaseName).events.json"
+        (Test-Path $eventLog) -and (Get-Content $eventLog -Raw | ConvertFrom-Json).sha256 -eq (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    })
+    Assert-That 'every finished file and its event log are moved to the folder, matching the SHA-256 recorded, and none is left here' ($run.ExitCode -eq 0 -and $moved.Count -ge 2 -and $matching.Count -eq $moved.Count -and $left.Count -eq 0) "exit code $($run.ExitCode); moved: $(($moved | ForEach-Object Name) -join ', '); matching their event logs: $($matching.Count); left here: $(($left | ForEach-Object Name) -join ', ')"
+    $said = @(Select-String -Path $copyLog -Pattern 'Moved moved-\d+\.mp4 ')
+    Assert-That 'the log says where they go, and each one moved' ([bool](Select-String -Path $copyLog -SimpleMatch "moved to $archive (a folder)") -and $said.Count -eq $moved.Count) "'Moved' lines: $($said.Count)"
+}
+
 # Checks a recording encrypted to a certificate (--encrypt-to a .cer file): only encrypted files are
 # saved, and capture --decrypt with the .pfx gives back a file Windows reads as a finished MP4. The
 # certificate is made in memory, and its files go in the work folder, never in a certificate store.
@@ -1042,6 +1061,7 @@ try {
     Test-MissingDevices
     Test-HelpAndDeviceList
     Test-UnattendedRecording
+    Test-CopyTo
     Test-EncryptedRecording
     Test-People
     Start-Viewer

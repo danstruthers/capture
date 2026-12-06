@@ -1,5 +1,6 @@
 using System.Security.Cryptography.X509Certificates;
 using Capture.Output;
+using Capture.Output.Storage;
 
 namespace Capture;
 
@@ -99,7 +100,7 @@ internal static class StartupNotices
     /// Settings that let others see more than a capture client on its own PC normally shows, each
     /// said once at startup, whether it came from the command line or a capture.json: listening
     /// beyond this PC, and doing so without TLS; letting any web page connect; and saving or moving
-    /// the recordings to another computer (--output-dir, --copy-to), unless they are encrypted (--encrypt-to).
+    /// the recordings to another computer or cloud storage (--output-dir, --copy-to), unless they are encrypted (--encrypt-to).
     /// </summary>
     /// <param name="token">The token viewers need, or null if they need none.</param>
     internal static IEnumerable<string> ExposureWarnings(Options options, string? token)
@@ -133,10 +134,12 @@ internal static class StartupNotices
             yield return $"Recordings are saved on another computer ({options.OutputDirectory}): whoever can read that folder can watch them.";
         }
 
-        if (!options.Encrypts && options.CopyTo is { } copyTo && IsNetworkFolder(copyTo))
+        if (!options.Encrypts && options.CopyTo is { LeavesThisPc: true } copyTo)
         {
             string done = options.CopyMode == OffloadMode.Move ? "moved" : "copied";
-            yield return $"Finished recordings are {done} to another computer ({copyTo}): whoever can read that folder can watch them.";
+            yield return copyTo is FolderAddress
+                ? $"Finished recordings are {done} to another computer ({copyTo.Description}): whoever can read that folder can watch them."
+                : $"Finished recordings are {done} to cloud storage ({copyTo.Description}): whoever can read them there can watch them.";
         }
     }
 

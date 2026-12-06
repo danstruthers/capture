@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Capture.Audio;
 using Capture.Output;
+using Capture.Output.Storage;
 using Capture.Video;
 
 namespace Capture;
@@ -126,10 +127,16 @@ internal sealed class Options
                 (o, name, value) => o.KeepDays = ParseDouble(name, value, 0.01, 36_500)),
             Value("--max-folder-gb", "<GB>", "Delete the oldest recordings while they take more than this, at startup and every hour (the same files as --keep-days).",
                 (o, name, value) => o.MaxFolderGigabytes = ParseDouble(name, value, 0.01, 1_000_000)),
-            Value("--copy-to", "<folder>", "Move each recording file, once it is finished, with its event log, to this folder or share (\\\\server\\share\\path), checked against its SHA-256 before it is deleted here. Files wait here while it cannot be reached, and are tried again (also at the next start). Environment variables work: \\\\server\\recordings\\%COMPUTERNAME%. none for no copying.",
+            Value("--copy-to", "<destination>", $"Move each recording file, once it is finished, with its event log, to this folder or share (\\\\server\\share\\path), or to cloud storage: s3://bucket/folders (Amazon S3, or S3-compatible storage with --s3-endpoint), https://<account>.blob.core.windows.net/<container>/folders or azure://<account>/<container>/folders (Azure Blob Storage), gs://bucket/folders (Google Cloud Storage). Each copy is checked against its SHA-256 before the file is deleted here. Files wait here while it cannot be reached, and are tried again (also at the next start). Environment variables work: \\\\server\\recordings\\%COMPUTERNAME% or s3://bucket/%COMPUTERNAME%. The cloud's credentials come from the environment, never from an option: Amazon S3 and S3-compatible storage the AWS SDK's own (AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, a profile, or the instance's role); Azure a SAS in {RecordingStores.AzureSasVariable} or a connection string in {RecordingStores.AzureConnectionStringVariable}, or else DefaultAzureCredential (a managed identity, Azure CLI sign-in, ...); Google Application Default Credentials. none for no copying.",
                 (o, name, value) => o.CopyTo = ParseCopyTo(name, value)),
             Value("--copy-mode", "<mode>", "move or copy (default: move). copy keeps the local files once they are copied, for --keep-days and --max-folder-gb to delete.",
                 (o, name, value) => o.CopyMode = ParseEnum<OffloadMode>(name, value)),
+            Value("--copy-user", "<account>", $"Connect to the --copy-to share as this Windows account (DOMAIN\\user, or user@domain), for a share this program's own account cannot open. Its password comes from the {RecordingStores.SharePasswordVariable} environment variable only. none for the program's own account (default).",
+                (o, name, value) => o.CopyUser = IsNone(value) ? null : ParseStoreOption(name, value, StoreOptions.ParseUser)),
+            Value("--s3-endpoint", "<url>", "With --copy-to s3://: the address of S3-compatible storage instead of Amazon S3, such as https://s3.eu-central-003.backblazeb2.com, https://<account>.r2.cloudflarestorage.com or http://minio.local:9000; its buckets are addressed by path. none for Amazon S3 (default).",
+                (o, name, value) => o.S3Endpoint = IsNone(value) ? null : ParseStoreOption(name, value, StoreOptions.ParseEndpoint)),
+            Value("--s3-region", "<region>", "With --copy-to s3://: the bucket's region, such as eu-west-1 (default: AWS_REGION or the AWS profile's; for S3-compatible storage, what it asks for, such as auto for R2).",
+                (o, name, value) => o.S3Region = IsNone(value) ? null : ParseStoreOption(name, value, StoreOptions.ParseRegion)),
             Value("--encrypt-to", "<cert>", "Encrypt every recording and its event log to this certificate, so that only whoever holds its private key can play or read them (capture --decrypt), not this PC: a .cer file, or the thumbprint of a certificate in the Windows certificate store (\"My\", then \"Trusted People\", of the current user, then of the computer). Only its public key is needed here. RSA of 2048 bits or more. The files are name.mp4.enc and name.events.json.enc. Needs --container fmp4. none for no encryption.",
                 (o, name, value) => o.ParseEncryptTo(name, value)),
             Switch("--overwrite", "Replace the output file if it exists (with --decrypt, the decrypted file)", (o, on) => o.Overwrite = on),
@@ -332,8 +339,17 @@ internal sealed class Options
     /// <summary>--max-folder-gb: the oldest recordings are deleted while they take more than this many GB; null for no limit.</summary>
     public double? MaxFolderGigabytes { get; private set; }
 
-    /// <summary>--copy-to: the folder or share each finished recording is moved (or copied) to, as a full path; null for none (<see cref="RecordingOffload"/>).</summary>
-    public string? CopyTo { get; private set; }
+    /// <summary>--copy-to: where each finished recording is moved (or copied) to, a folder, a share or cloud storage; null for none (<see cref="RecordingOffload"/>, <see cref="RecordingStores"/>).</summary>
+    public StoreAddress? CopyTo { get; private set; }
+
+    /// <summary>--copy-user: the Windows account to connect to the --copy-to share as, its password from <see cref="RecordingStores.SharePasswordVariable"/>; null for the program's own.</summary>
+    public string? CopyUser { get; private set; }
+
+    /// <summary>--s3-endpoint: the address of S3-compatible storage for an s3:// --copy-to; null for Amazon S3.</summary>
+    public Uri? S3Endpoint { get; private set; }
+
+    /// <summary>--s3-region: the region of an s3:// --copy-to's bucket; null for the AWS SDK's own.</summary>
+    public string? S3Region { get; private set; }
 
     /// <summary>--copy-mode: whether the local files are deleted once they are copied to <see cref="CopyTo"/>, or kept.</summary>
     public OffloadMode CopyMode { get; private set; } = OffloadMode.Move;
@@ -943,30 +959,44 @@ internal sealed class Options
     }
 
     /// <summary>
-    /// The --copy-to folder as a full path, or null for "none" (or "off", or false in the
-    /// configuration file), so that the command line can undo the configuration file. Whether it can
-    /// be reached is not asked here: a share may be offline now, and asking could take long.
+    /// Where --copy-to goes (<see cref="StoreAddress.Parse"/>), or null for "none" (or "off", or
+    /// false in the configuration file), so that the command line can undo the configuration file.
+    /// Whether it can be reached is not asked here: a share may be offline now, and asking could
+    /// take long. The value is not repeated back in an error: an address might hold a secret.
     /// </summary>
-    private static string? ParseCopyTo(string name, string text)
+    private static StoreAddress? ParseCopyTo(string name, string text)
     {
-        if (text.Trim().ToLowerInvariant() is "none" or "off" or "false")
+        if (IsNone(text))
         {
             return null;
         }
 
-        string folder = ExpandVariables(name, text).Trim();
-        if (folder.Length == 0)
+        string destination = ExpandVariables(name, text).Trim();
+        if (destination.Length == 0)
         {
-            throw new ArgumentException($"{name} needs a folder, or none.");
+            throw new ArgumentException($"{name} needs a folder, a share, an s3://, gs://, azure:// or https:// address, or none.");
         }
 
         try
         {
-            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+            return StoreAddress.Parse(destination);
         }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        catch (FormatException ex)
         {
-            throw new ArgumentException($"{name} is not a usable folder (got '{text}'): {ex.Message}");
+            throw new ArgumentException($"{name}: {ex.Message}.", ex);
+        }
+    }
+
+    /// <summary>One of --copy-to's other options, read by <paramref name="parse"/>, which throws <see cref="FormatException"/> saying what is wrong.</summary>
+    private static T ParseStoreOption<T>(string name, string text, Func<string, T> parse)
+    {
+        try
+        {
+            return parse(text);
+        }
+        catch (FormatException ex)
+        {
+            throw new ArgumentException($"{name}: {ex.Message}.", ex);
         }
     }
 
@@ -1185,9 +1215,22 @@ internal sealed class Options
             throw new ArgumentException($"--screens does not go with {(Region is not null ? "--region" : "--window")}, which {(Region is not null ? "is cut from the screens it covers" : "is followed over every screen")}.");
         }
 
-        if (CopyTo is not null && string.Equals(Path.TrimEndingDirectorySeparator(CopyTo), Path.TrimEndingDirectorySeparator(RecordingFolder), StringComparison.OrdinalIgnoreCase))
+        if (CopyTo is FolderAddress copyFolder && string.Equals(copyFolder.Path, Path.TrimEndingDirectorySeparator(RecordingFolder), StringComparison.OrdinalIgnoreCase))
         {
             throw new ArgumentException($"--copy-to has to be another folder than the one the recordings are saved in ({RecordingFolder}).");
+        }
+
+        // An option of another kind of destination is a mistake; with no --copy-to (or none, undoing capture.json's), they do nothing.
+        if (CopyTo is not null && CopyUser is not null && (CopyTo as FolderAddress)?.Share is null)
+        {
+            throw new ArgumentException(CopyTo is FolderAddress
+                ? "--copy-user is for a share given as \\\\server\\share\\path; --copy-to is a folder on this PC (or a drive letter, which is already connected)."
+                : "--copy-user is for a share (\\\\server\\share\\path), not for cloud storage, whose credentials come from the environment.");
+        }
+
+        if (CopyTo is not null and not S3Address && (S3Endpoint is not null || S3Region is not null))
+        {
+            throw new ArgumentException($"{(S3Endpoint is not null ? "--s3-endpoint" : "--s3-region")} is for --copy-to s3://, and --copy-to is {CopyTo.Description}.");
         }
     }
 

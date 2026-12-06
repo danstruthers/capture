@@ -33,7 +33,7 @@ internal sealed record HealthReport(
 internal sealed record ConnectedClient(string? Name, PersonRole Role);
 
 /// <summary>The offloading's part of GET /health (<see cref="OffloadStatus"/>).</summary>
-/// <param name="Destination">Where the files go (--copy-to).</param>
+/// <param name="Destination">Where the files go (--copy-to): a folder, or an address such as s3://bucket/prefix/, never with a secret in it.</param>
 /// <param name="Mode">"move" or "copy" (--copy-mode).</param>
 /// <param name="Waiting">Files finished and not yet moved or copied there.</param>
 /// <param name="OldestWaitSeconds">How long the one waiting longest has waited, in this run; 0 when none waits.</param>

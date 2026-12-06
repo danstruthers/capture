@@ -1,6 +1,7 @@
 using System.Security.Cryptography.X509Certificates;
 using Capture.Audio;
 using Capture.Output;
+using Capture.Output.Storage;
 using Capture.Video;
 
 namespace Capture;
@@ -86,7 +87,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// <param name="certificate">The certificate the server serves HTTPS and WSS with (<see cref="ServerCertificate"/>), or null for HTTP and WS. The caller keeps it, and disposes of it after the session.</param>
     /// <param name="encryptTo">The certificate the recordings are encrypted to (--encrypt-to, <see cref="EncryptionRecipient"/>), or null to write them as they are. The caller keeps it, and disposes of it after the session.</param>
     /// <param name="people">The people file (--people, <see cref="PeopleFile"/>), or null for none. The caller keeps it, watches it and disposes of it after the session.</param>
-    public CaptureSession(Options options, IReadOnlyList<DisplayInfo> screens, IReadOnlyList<string> audioSelection, CameraDevice? camera = null, SessionHost? host = null, X509Certificate2? certificate = null, EncryptionRecipient? encryptTo = null, PeopleFile? people = null)
+    /// <param name="copyTo">Where --copy-to sends the finished recordings (<see cref="RecordingStores.Create"/>); null to make it from the options here. The session takes it over.</param>
+    public CaptureSession(Options options, IReadOnlyList<DisplayInfo> screens, IReadOnlyList<string> audioSelection, CameraDevice? camera = null, SessionHost? host = null, X509Certificate2? certificate = null, EncryptionRecipient? encryptTo = null, PeopleFile? people = null, IRecordingStore? copyTo = null)
     {
         _options = options;
         _people = people;
@@ -134,10 +136,11 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             }
 
             IEnumerable<string> BeingWritten() => _recorder.GetFiles().Where(file => !file.Finished).Select(file => file.Path);
-            if (options.CopyTo is { } copyTo)
+            if ((copyTo ?? RecordingStores.Create(options)) is { } store)
             {
                 // Made first: it finds what an earlier run left, which retention then leaves alone until it is offloaded.
-                _offload = new RecordingOffload(copyTo, options.CopyMode, _recorder.Folder, _recorder.IsRecordingFile, BeingWritten);
+                copyTo = null; // the offload has it now, and disposes of it
+                _offload = new RecordingOffload(store, options.CopyMode, _recorder.Folder, _recorder.IsRecordingFile, BeingWritten);
                 _offload.Changed += OnStateChanged;
                 _recorder.FileFinished += _offload.Enqueue;
             }
@@ -197,6 +200,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             _camera.Pipeline?.Dispose();
             _recorder?.Dispose();
             _offload?.Dispose();
+            copyTo?.Dispose();
             _audio?.Dispose();
             throw;
         }

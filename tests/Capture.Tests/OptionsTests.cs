@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using Capture.Audio;
 using Capture.Output;
+using Capture.Output.Storage;
 using Capture.Video;
 
 namespace Capture.Tests;
@@ -239,14 +240,15 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal(OffloadMode.Move, none.CopyMode);
 
         Options share = Load("--copy-to", @"\\fileserver\recordings\%USERNAME%\", "--copy-mode", "copy");
-        Assert.Equal($@"\\fileserver\recordings\{Environment.UserName}", share.CopyTo);
+        Assert.Equal(new FolderAddress($@"\\fileserver\recordings\{Environment.UserName}"), share.CopyTo);
+        Assert.Equal(@"\\fileserver\recordings", ((FolderAddress)share.CopyTo!).Share);
         Assert.Equal(OffloadMode.Copy, share.CopyMode);
         Assert.Contains("moved to another computer", Assert.Single(StartupNotices.ExposureWarnings(Load("--copy-to", @"\\fileserver\recordings", "--no-server"), token: null)));
         Assert.Empty(StartupNotices.ExposureWarnings(Load("--copy-to", @"\\fileserver\recordings", "--no-server", "--encrypt-to", "recordings.cer"), token: null)); // only the private key opens them
 
         // The command line undoes the file's.
         string config = Config("""{ "copyTo": "D:\\Archive", "copyMode": "move" }""");
-        Assert.Equal(@"D:\Archive", Options.Load(["--config", config]).CopyTo);
+        Assert.Equal(new FolderAddress(@"D:\Archive"), Options.Load(["--config", config]).CopyTo);
         Assert.Null(Options.Load(["--config", config, "--copy-to", "none"]).CopyTo);
         Assert.Empty(StartupNotices.ExposureWarnings(Options.Load(["--config", config, "--no-server"]), token: null)); // a local folder
 
@@ -254,6 +256,116 @@ public sealed class OptionsTests : IDisposable
         Assert.Contains("another folder than", Assert.Throws<ArgumentException>(() => Load("--output-dir", @"D:\Recordings", "-o", @"E:\Takes\take.mp4", "--copy-to", @"E:\Takes")).Message);
         Assert.Contains("move or copy", Assert.Throws<ArgumentException>(() => Load("--copy-mode", "delete")).Message);
         Assert.Contains("needs a value", Assert.Throws<ArgumentException>(() => Load("--copy-to")).Message);
+    }
+
+    [Fact]
+    public void Finished_recordings_can_go_to_amazon_s3_azure_blob_storage_or_google_cloud_storage()
+    {
+        Options s3 = Load("--copy-to", "s3://recordings/%USERNAME%/screens/");
+        Assert.Equal(new S3Address("recordings", $"{Environment.UserName}/screens/"), s3.CopyTo);
+        Assert.Equal($"s3://recordings/{Environment.UserName}/screens/", s3.CopyTo!.Description);
+        Assert.Equal((null, null), (s3.S3Endpoint, s3.S3Region));
+        Assert.Equal(new S3Address("recordings", string.Empty), Load("--copy-to", "S3://recordings").CopyTo);
+
+        Options minio = Load("--copy-to", "s3://recordings", "--s3-endpoint", "http://minio.local:9000", "--s3-region", "us-east-1");
+        Assert.Equal((new Uri("http://minio.local:9000"), "us-east-1"), (minio.S3Endpoint, minio.S3Region));
+
+        var blob = new AzureBlobAddress("pcrecordings", new Uri("https://pcrecordings.blob.core.windows.net"), "screens", "office/");
+        Assert.Equal(blob, Load("--copy-to", "https://pcrecordings.blob.core.windows.net/screens/office").CopyTo);
+        Assert.Equal(blob, Load("--copy-to", "azure://pcrecordings/screens/office/").CopyTo);
+        Assert.Equal("https://pcrecordings.blob.core.windows.net/screens/office/", blob.Description);
+        Assert.Equal(new Uri("https://pcrecordings.blob.core.usgovcloudapi.net/screens"), ((AzureBlobAddress)Load("--copy-to", "https://pcrecordings.blob.core.usgovcloudapi.net/screens").CopyTo!).ContainerUri);
+
+        Assert.Equal(new GcsAddress("pc-recordings", "a/b/"), Load("--copy-to", "gs://pc-recordings/a/b").CopyTo);
+        Assert.Equal(new GcsAddress("recordings.example.com", string.Empty), Load("--copy-to", "gs://recordings.example.com").CopyTo);
+
+        // capture.json's keys, which the command line undoes.
+        string config = Config("""{ "copyTo": "s3://recordings/pcs", "s3Endpoint": "https://s3.eu-central-003.backblazeb2.com", "s3Region": "eu-central-003" }""");
+        Options fromFile = Options.Load(["--config", config]);
+        Assert.Equal((new S3Address("recordings", "pcs/"), new Uri("https://s3.eu-central-003.backblazeb2.com"), "eu-central-003"), (fromFile.CopyTo, fromFile.S3Endpoint, fromFile.S3Region));
+        Options undone = Options.Load(["--config", config, "--copy-to", "gs://elsewhere", "--s3-endpoint", "none", "--s3-region", "none"]);
+        Assert.Equal((new GcsAddress("elsewhere", string.Empty), null, null), (undone.CopyTo, undone.S3Endpoint, undone.S3Region));
+
+        // Recordings in the cloud are read by whoever can read them there, unless they are encrypted.
+        Assert.Contains("moved to cloud storage (s3://recordings/)", Assert.Single(StartupNotices.ExposureWarnings(Load("--copy-to", "s3://recordings", "--no-server"), token: null)));
+        Assert.Empty(StartupNotices.ExposureWarnings(Load("--copy-to", "gs://recordings", "--no-server", "--encrypt-to", "recordings.cer"), token: null));
+    }
+
+    [Fact]
+    public void A_share_can_be_connected_to_as_another_account()
+    {
+        Options options = Load("--copy-to", @"\\fileserver\recordings\pcs", "--copy-user", @"FILESERVER\recorder");
+        Assert.Equal(@"FILESERVER\recorder", options.CopyUser);
+        Assert.Null(Options.Load(["--config", Config("""{ "copyTo": "\\\\fileserver\\recordings", "copyUser": "recorder@example.com" }"""), "--copy-user", "none"]).CopyUser);
+
+        Assert.Contains("--copy-user is for a share", Assert.Throws<ArgumentException>(() => Load("--copy-to", @"D:\Archive", "--copy-user", "recorder")).Message);
+        Assert.Contains("--copy-user is for a share", Assert.Throws<ArgumentException>(() => Load("--copy-to", "s3://recordings", "--copy-user", "recorder")).Message);
+        Assert.Contains("--copy-user:", Assert.Throws<ArgumentException>(() => Load("--copy-user", "http://x")).Message);
+        Assert.Null(Load("--copy-user", "recorder").CopyTo); // without --copy-to it does nothing
+    }
+
+    [Theory]
+    [InlineData("ftp://fileserver/recordings", "is not a destination it knows")]
+    [InlineData("file:///D:/Archive", "is not a destination it knows")]
+    [InlineData("http://pcrecordings.blob.core.windows.net/screens", "not encrypted")]
+    [InlineData("https://example.com/recordings", "Azure Blob Storage container")]
+    [InlineData("https://pcrecordings.blob.core.windows.net:8443/screens", "Azure Blob Storage container")]
+    [InlineData("https://pcrecordings.blob.core.windows.net", "container's name is missing")]
+    [InlineData("https://pcrecordings.blob.core.windows.net/Screens", "not a valid Azure container name")]
+    [InlineData("https://pcrecordings.blob.core.windows.net/my--screens", "no two hyphens")]
+    [InlineData("azure://PC_Recordings/screens", "not a valid Azure storage account name")]
+    [InlineData("azure://pcrecordings", "container's name is missing")]
+    [InlineData("s3://", "not a valid S3 bucket name")]
+    [InlineData("s3://ab", "3 to 63 characters")]
+    [InlineData("s3://Recordings", "lower-case letters")]
+    [InlineData("s3://-recordings", "begins and ends with a letter or digit")]
+    [InlineData("s3://record..ings", "no two dots")]
+    [InlineData("s3://192.168.1.20", "IP address")]
+    [InlineData("s3://recordings/a//b", "cannot be empty, . or ..")]
+    [InlineData("s3://recordings/a/../b", "cannot be empty, . or ..")]
+    [InlineData(@"s3://recordings/a\b", "separated by /")]
+    [InlineData("gs://ab", "3 to 63 characters")]
+    [InlineData("gs://Recordings", "lower-case letters")]
+    [InlineData("gs://google-recordings", "google")]
+    [InlineData("gs://goog-recordings", "goog")]
+    [InlineData("gs://10.0.0.1", "IP address")]
+    public void A_destination_that_cannot_be_used_is_refused(string copyTo, string expected)
+    {
+        ArgumentException refused = Assert.Throws<ArgumentException>(() => Load("--copy-to", copyTo));
+        Assert.StartsWith("--copy-to:", refused.Message);
+        Assert.Contains(expected, refused.Message);
+    }
+
+    [Fact]
+    public void Credentials_are_never_taken_from_the_address_nor_repeated_back()
+    {
+        foreach (string address in new[]
+        {
+            "https://pcrecordings.blob.core.windows.net/screens?sv=2024-01-01&sp=rcw&sig=hush-a1b2c3",
+            "azure://pcrecordings/screens?sig=hush-a1b2c3",
+            "s3://recordings/pcs?X-Amz-Signature=hush-a1b2c3",
+            "gs://recordings#hush-a1b2c3",
+        })
+        {
+            string refusal = Assert.Throws<ArgumentException>(() => Load("--copy-to", address)).Message;
+            Assert.Contains("credentials come from the environment", refusal);
+            Assert.DoesNotContain("hush", refusal);
+        }
+
+        string endpoint = Assert.Throws<ArgumentException>(() => Load("--copy-to", "s3://recordings", "--s3-endpoint", "https://key:hush-a1b2c3@minio.local")).Message;
+        Assert.Contains("credentials come from the environment", endpoint);
+        Assert.DoesNotContain("hush", endpoint);
+    }
+
+    [Fact]
+    public void The_s3_options_go_only_with_an_s3_destination()
+    {
+        Assert.Contains("--s3-endpoint is for --copy-to s3://", Assert.Throws<ArgumentException>(() => Load("--copy-to", @"D:\Archive", "--s3-endpoint", "https://minio.local")).Message);
+        Assert.Contains("--s3-region is for --copy-to s3://", Assert.Throws<ArgumentException>(() => Load("--copy-to", "gs://recordings", "--s3-region", "eu-west-1")).Message);
+        Assert.Contains("--s3-endpoint: it has to be an http:// or https:// address", Assert.Throws<ArgumentException>(() => Load("--s3-endpoint", "minio.local:9000")).Message);
+        Assert.Contains("--s3-region: it has to be a region's name", Assert.Throws<ArgumentException>(() => Load("--s3-region", "EU West")).Message);
+        Assert.Contains("which is not set", Assert.Throws<ArgumentException>(() => Load("--copy-to", "s3://recordings/%CAPTURE_TEST_NOT_SET%")).Message);
+        Assert.Equal("auto", Load("--s3-region", "auto").S3Region); // without --copy-to it does nothing
     }
 
     [Fact]

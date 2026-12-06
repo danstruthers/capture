@@ -48,7 +48,7 @@ internal sealed record RecordingsList(string Folder, IReadOnlyList<RecordingFile
 /// <param name="Name">The file name, without its folder.</param>
 /// <param name="Bytes">Its size now.</param>
 /// <param name="Finished">Whether it is complete. Only complete files can be downloaded.</param>
-/// <param name="MovedTo">Where it was moved to off the capture PC (--copy-to), as a full path there; it can no longer be downloaded from the capture client. Null if it was not moved.</param>
+/// <param name="MovedTo">Where it was moved to off the capture PC (--copy-to): a full path there, or an address such as s3://bucket/prefix/take.mp4; it can no longer be downloaded from the capture client. Null if it was not moved.</param>
 internal sealed record RecordingFileInfo(int Id, string Name, long Bytes, DateTimeOffset Started, bool Finished, string? MovedTo = null);
 
 /// <param name="Viewers">Clients being sent media right now.</param>

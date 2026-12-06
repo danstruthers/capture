@@ -94,6 +94,40 @@ The hardware tests check what their names say: that desktop duplication really r
 (not GDI standing in for it), that a camera is opened only when its pictures are wanted, and that
 each recording device's audio lands at the present on the session clock.
 
+Moving recordings off the PC (`--copy-to`) is tested in three layers. What `RecordingOffload`
+decides is tested against a store that exists only in the test (`FakeRecordingStore`): the order of
+storing, storing the event log and deleting, a failure and the wait before the next try, a
+destination that cannot be reached, a name taken (before, or while the file was stored), a file
+there already and the same, a file that is not the one its event log recorded, an encrypted file,
+and stopping in the middle of an upload. The folder store is tested with real files in temporary
+folders (`FileSystemStoreTests`, and `RecordingOffloadTests` with the recorder), a share's other
+account through a stand-in for WNetAddConnection2. Each cloud store is tested against a stand-in
+for its SDK's client (an `IAmazonS3` made with `DispatchProxy`; subclasses of Azure's
+`BlobContainerClient` and `BlobClient`, and of Google's `StorageClient`), which keeps objects in
+memory and refuses what the service refuses: the object's name, its metadata, the create-only
+condition, the checksums, a name taken, and that no secret reaches a description or an error.
+
+Against the real services, `CloudStorageTests` move a recording (in parts, for S3) to each kind of
+cloud storage, find it there by its size and SHA-256, check that its name is not taken over and
+that another file of that name gets a number, and delete what they stored. They run only when the
+environment names somewhere to test against, and are skipped otherwise; each run works under a
+prefix of its own (`capture-test-<guid>/`) below the one given. Use a bucket or container meant
+for testing:
+
+```powershell
+$env:CAPTURE_TEST_S3 = 's3://my-test-bucket/capture'   # with the AWS SDK's credentials (AWS_ACCESS_KEY_ID ..., or a profile)
+$env:CAPTURE_TEST_S3_REGION = 'eu-west-1'              # if the SDK does not know it
+$env:CAPTURE_TEST_S3_ENDPOINT = 'http://localhost:9000' # S3-compatible storage instead (MinIO, ...); leave out for Amazon S3
+$env:CAPTURE_TEST_AZURE = 'https://myaccount.blob.core.windows.net/test-container/capture'
+$env:CAPTURE_TEST_AZURE_SAS = 'sv=...&sig=...'         # read, create, write, list and delete; without it, DefaultAzureCredential
+$env:CAPTURE_TEST_GCS = 'gs://my-test-bucket/capture'  # with Application Default Credentials
+dotnet test --filter CloudStorageTests
+```
+
+Setting `CAPTURE_TEST_REQUIRE` to `S3`, `AzureBlobStorage` or `GoogleCloudStorage` makes a missing
+variable a failure instead of a skip. The credentials need, besides what `--copy-to` needs (see the
+README), permission to list and delete under the prefix, for the clean-up.
+
 The end-to-end test also chooses screens, zooms, pops a screen out into its own window and back,
 opens the overview of several PCs (this capture client with its token, with a wrong token and,
 on localhost, by another name whose origin it does not accept) and checks each tile, 
@@ -104,7 +138,9 @@ check fails it shows the logs and keeps its output folder.
 
 Before that it runs the capture client on its own: `--help` and `--list-devices`, and a recording
 with no server that stops by itself (`--duration 5 --segment 2`), checking the exit code, that
-every segment was saved and said so, and the status line; and one with a people file, whose
+every segment was saved and said so, and the status line; one with `--copy-to` a folder, checking
+that each finished file and its event log are moved there, matching the SHA-256 recorded, and
+nothing is left behind; and one with a people file, whose
 people get their tokens from `capture --new-token`, checking that one whose role is view may not
 control and that the event log names the one who paused. It also checks the page's own helpers
 (`format.js`, `protocol.js`), that viewers which vanish without closing are let go, and that the
@@ -168,6 +204,9 @@ src/Capture/              the capture client
                           (ViewerConnection.cs), WebRTC sessions and RTP; the protocol (ViewerProtocol.cs,
                           ViewerMessages.cs, ViewerRequests.cs); tokens and origins (ViewerAccess.cs); the
                           people file (PeopleList.cs, read again as it changes by PeopleFile.cs)
+    Storage/              where --copy-to puts the files: IRecordingStore and a store for each kind
+                          (FileSystemStore, S3Store, AzureBlobStore, GcsStore), the --copy-to address
+                          (StoreAddress.cs), RecordingStores.cs, which makes the store
   Interop/                helpers over TerraFX's declarations: COM, Media Foundation, Direct3D, Core Audio
                           (Wasapi.cs), display configuration, Win32, HRESULTs
   wwwroot/                the viewer page (index.html, viewer.js and its modules, protocol.js) and the

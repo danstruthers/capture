@@ -79,6 +79,7 @@ capture --video-mode jpeg                 # JPEG pictures instead of WebRTC
 capture --no-server -o demo.mp4           # just record: demo-screen1.mp4, … (demo.mp4 with one stream)
 capture --output-dir D:\Recordings        # save recordings somewhere other than Videos\Capture
 capture --copy-to \\fileserver\recordings # move each finished file to a share: see "Running unattended"
+capture --copy-to s3://recordings/pcs     # ... or to Amazon S3, Azure or Google: see "Where --copy-to can send them"
 capture --bind 0.0.0.0                    # viewers on other PCs too: see "Watching from another PC"
 capture --bind 0.0.0.0 --cert capture.pfx # ... over HTTPS and WSS (the password in CAPTURE_CERT_PASSWORD)
 capture --view-token <secret>             # a second token that may only watch: see Security
@@ -224,28 +225,37 @@ PCM of the mix is encoded as AAC-LC (96 kbit/s, the lowest rate the Microsoft AA
   logged. Only files the capture client names, in its output folder (`capture-<date>-<time>...mp4`,
   or the `-o` name's own files: `take.mp4`, `take-2-screen1.mp4`, ...), and never one being
   written; a file open in a player is passed over until the next hour.
-- `--copy-to <folder>` (`"copyTo"`) moves each recording file, once it is finished, and its event
-  log to another folder or a share (`\\server\share\path`; environment variables work, so
-  `\\fileserver\recordings\%COMPUTERNAME%` keeps each PC's files apart). A file counts as finished
-  once it has been finalized and its event log written for the last time, with the file's SHA-256:
-  at the end of each segment, part or recording, and on stop. Then, on a thread of its own:
-  - the file is copied to a temporary name at the destination (`name.mp4.copying`), read back,
-    and checked against the SHA-256 its event log recorded (and its size); only then is it renamed
-    to its own name, its event log put beside it (also checked), and the two deleted here. A copy
-    that does not match is deleted and tried again later, and the file here is never deleted
-    unless its copy has been checked. A file here that no longer matches the SHA-256 its own event
-    log recorded is not moved at all, and an error says so.
+- `--copy-to <destination>` (`"copyTo"`) moves each recording file, once it is finished, and its
+  event log to another folder, a share (`\\server\share\path`), or cloud storage: Amazon S3 or
+  S3-compatible storage, Azure Blob Storage, Google Cloud Storage (see
+  [Where --copy-to can send them](#where---copy-to-can-send-them)). Environment variables work, so
+  `\\fileserver\recordings\%COMPUTERNAME%` or `s3://recordings/%COMPUTERNAME%` keeps each PC's
+  files apart. A file counts as finished once it has been finalized and its event log written for
+  the last time, with the file's SHA-256: at the end of each segment, part or recording, and on
+  stop. Then, on a thread of its own:
+  - the file is read once, its SHA-256 worked out as it is read, and stored at the destination as
+    a new file or object; what was read must have the size and the SHA-256 its event log recorded
+    before its last bytes are sent, and the destination checks the copy as well (below). Only then
+    is its event log put beside it, and the two deleted here. A copy that does not check out is
+    thrown away and tried again later, and the file here is never deleted unless its copy has been
+    checked. A file here that no longer matches the SHA-256 its own event log recorded is not
+    moved at all, and an error says so.
   - Names are kept. If the destination has a different file of that name, the file gets a number
     there instead of replacing it: `name (2).mp4`, with `name (2).events.json` (the event log
-    inside still names the file as it was recorded).
-  - A destination that cannot be reached (a share offline, a full disk, access denied) is tried
-    again after 10 seconds, then after twice as long each time, up to every 10 minutes; so is a
-    file that failed on its own (open in another program, say). The problem is logged once, as a
-    warning, until moving works again; each file moved is logged.
-  - At startup the destination is created if need be and written to once, to warn straight away
-    if it cannot be; the capture starts and records either way, since a share can be offline for
-    a while (a laptop away from the office). Only a `--copy-to` that is the recordings' own folder
-    is refused.
+    inside still names the file as it was recorded). A recording is only ever stored as a new
+    file or object, never over one that is there; a file that is there already, the same size and
+    SHA-256 (a run that stopped after storing it and before deleting it here), counts as moved.
+  - A destination that cannot be reached (a share offline, a full disk, access denied, no network,
+    no credentials) is tried again after 10 seconds, then after twice as long each time, up to
+    every 10 minutes; so is a file that failed on its own (open in another program, say). The
+    problem is logged once, as a warning, until moving works again; each file moved is logged.
+  - At startup the log says where the files go and what kind of destination it is, and the
+    destination is tried once (a folder is created if need be and written to), to warn straight
+    away if it cannot be used; the capture starts and records either way, since a share or the
+    network can be away for a while (a laptop away from the office). A `--copy-to` that is the
+    recordings' own folder, an address that cannot be one (an unknown scheme, a bucket or container
+    name the service does not allow, a SAS or a signature in the address), and an option meant for
+    another kind of destination are refused at startup (exit code 2).
   - Files still waiting when the capture client stops are given up to 10 more seconds, then left
     here; the next start picks them up, with any other file of this program's names in the folder
     whose event log says it was finished (never one being written, by this or another capture
@@ -256,11 +266,12 @@ PCM of the mix is encoded as AAC-LC (96 kbit/s, the lowest rate the Microsoft AA
     beside it) without being read back again. With either mode, retention leaves a file alone
     until it has been moved or copied.
   - `GET /recordings` (and the viewer's list) still lists a file of this run once it has been
-    moved, with its size and `movedTo`, the path it was moved to; asking to download it is
-    answered `410 Gone`, saying where it went. `GET /health` reports the backlog (see
-    [Running unattended](#running-unattended)).
-  - Recordings moved to another computer can be watched by whoever can read that folder; the
-    capture client warns about that at startup.
+    moved, with its size and `movedTo`, the path or address it was moved to
+    (`s3://recordings/pc-17/take.mp4`); asking to download it is answered `410 Gone`, saying where
+    it went. `GET /health` reports the backlog (see [Running unattended](#running-unattended)).
+  - Recordings moved to another computer or to cloud storage can be watched by whoever can read
+    them there; the capture client warns about that at startup, unless they are
+    [encrypted](#encrypted-recordings).
 - A name an earlier run left in the folder is passed over (`-part3` after an old `-part2`)
   unless `--overwrite` is given.
 - Beside each file is its event log, `name.events.json` (`name.events.json.enc` beside an
@@ -283,6 +294,77 @@ PCM of the mix is encoded as AAC-LC (96 kbit/s, the lowest rate the Microsoft AA
   taking over from a hardware encoder that failed. An MP4 video track holds one format, so the
   recording carries on in a new file, `name-screen1-part2.mp4`, `-part3`, ... (or the next
   segment, with `--segment`).
+
+### Where --copy-to can send them
+
+`--copy-to` takes a folder, a share, or the address of a bucket or container with folders (a
+prefix) after it; the files keep their names below it. Credentials never go in an option or in
+`capture.json`: each kind of destination takes them from where its own tools look, and they are
+never logged or shown in `GET /health` or an error. Environment variables have to be set where the
+capture client starts: for a [logon task](#running-unattended), as variables of the user.
+
+- **A folder or a share**: `--copy-to D:\Archive`, `--copy-to \\fileserver\recordings\%COMPUTERNAME%`.
+  It is written to as the Windows account the capture client runs as. For a share that account
+  cannot open, `--copy-user FILESERVER\recorder` (`"copyUser"`) connects to the share
+  (`\\fileserver\recordings`) as that account, without a drive letter, as `net use` does, before it
+  is used and again after it could not be reached; the password comes from the
+  `CAPTURE_COPY_PASSWORD` environment variable only (without it, the capture client does not start).
+  The connection ends when the capture client stops. Windows lets a session connect to a server
+  as one account at a time, so a session already connected to that server as someone else is
+  refused, and the log says so.
+  Checked: the file is copied to a temporary name (`name.mp4.copying`), read back and compared
+  (size and SHA-256), then renamed, never over another file.
+- **Amazon S3**: `--copy-to s3://recordings/%COMPUTERNAME%`. The credentials are the AWS SDK's
+  own: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN`), a profile
+  (`AWS_PROFILE`, `%USERPROFILE%\.aws\credentials`), or the role of the EC2 instance or ECS task.
+  The region is `--s3-region eu-west-1` (`"s3Region"`), or else `AWS_REGION` or the profile's. They
+  need `s3:ListBucket` on the bucket (so that a free name is answered "not found" rather than
+  "access denied"), and `s3:GetObject`, `s3:PutObject` and `s3:AbortMultipartUpload` on the prefix.
+  Checked: a file of up to 16 MB goes in one PUT, a larger one in parts of 16 MB; each request
+  carries the SHA-256 of what it sends (`x-amz-checksum-sha256`), which S3 checks before it takes
+  it, and the object is only made by the last request, with `If-None-Match: *`, so that it never
+  replaces another. An upload that fails is abandoned; one cut off by stopping the capture client
+  can leave its parts behind, which a lifecycle rule that aborts incomplete multipart uploads clears.
+- **S3-compatible storage** (MinIO, Wasabi, Cloudflare R2, Backblaze B2): as Amazon S3, with the
+  service's address: `--s3-endpoint https://s3.eu-central-003.backblazeb2.com --s3-region
+  eu-central-003` (`"s3Endpoint"`), `--s3-endpoint https://<account>.r2.cloudflarestorage.com
+  --s3-region auto`, `--s3-endpoint http://minio.local:9000`. Its buckets are addressed by path
+  (`https://endpoint/bucket/key`). The service has to take SHA-256 checksums and `If-None-Match: *`
+  on a PUT and on completing an upload; one that does not refuses the files, and the log says why.
+- **Azure Blob Storage**: `--copy-to https://pcrecordings.blob.core.windows.net/recordings/%COMPUTERNAME%`,
+  or the same as `azure://pcrecordings/recordings/%COMPUTERNAME%` (the account, the container, the
+  folders); the addresses of Azure Government and Azure China work in the `https://` form. The
+  credentials are the first of: a SAS in `CAPTURE_AZURE_SAS` (with read, create and write
+  permission on the container, `sp=rcw`), a connection string in `CAPTURE_AZURE_CONNECTION_STRING`
+  (of the same account), or else `DefaultAzureCredential`: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and
+  `AZURE_CLIENT_SECRET`, a managed identity, or the Azure CLI's or Azure PowerShell's sign-in, whose
+  identity needs the Storage Blob Data Contributor role on the container. A SAS in the address
+  itself is refused. Checked: a file of up to 16 MB goes in one request, a larger one in blocks of
+  16 MB; each request carries a CRC-64 of what it sends, which Azure checks, and the blob is only
+  made with `If-None-Match: *`. The blocks of an upload that did not finish are discarded by Azure
+  after a week.
+- **Google Cloud Storage**: `--copy-to gs://pc-recordings/%COMPUTERNAME%`. The credentials are
+  Application Default Credentials: `GOOGLE_APPLICATION_CREDENTIALS` (a service account's key file),
+  `gcloud auth application-default login`, or the service account of a Google Cloud VM. It needs
+  `storage.objects.create`, `get` and `delete` on the bucket (the Storage Object User role; `delete`
+  because an event log is replaced). Checked: the upload is resumable, in chunks of 16 MB; the
+  CRC-32C of the whole object goes with the last chunk, and Google refuses an object that does
+  not match it; the object is only made if the name is free (`ifGenerationMatch=0`).
+
+What is checked before a file here is deleted, whatever the destination:
+
+1. What was read here is the file its event log describes: the same size and SHA-256 (for an
+   [encrypted recording](#encrypted-recordings), the SHA-256 of the file as it is here). This is
+   checked before the file's last bytes are sent, so a copy of anything else is never completed.
+2. The destination has a complete and correct copy: a folder's is read back and compared; the
+   cloud services check each request's checksum, as above, before they take it.
+3. The copy was made under a name that was free, or the file there already has the same size and
+   SHA-256.
+4. Its event log is beside it.
+
+The cloud stores keep the file's SHA-256 with each object, as the metadata `sha256`
+(`x-amz-meta-sha256` on S3), so the next start sees a file that is there already without
+downloading it, and anyone can check a download against it and against the event log.
 
 ### Pauses
 
@@ -329,7 +411,7 @@ certificate, so that only whoever holds its private key can play or read them. T
 needs only the certificate itself, the public key: a `.cer` file, or the thumbprint of a
 certificate in the Windows certificate store ("My", then "Trusted People", of the current user,
 then of the computer). It then cannot play its own recordings, and neither can anyone who copies
-them off it, reads them on the share `--copy-to` moves them to, or downloads them from the viewer.
+them off it, reads them where `--copy-to` moves them (a share, a bucket), or downloads them from the viewer.
 
 - The files are `name.mp4.enc` and `name.events.json.enc` (with `-screen1`, `-001` and so on as
   usual); nothing is written in the clear. Each file, and each version of an event log, has a
@@ -508,6 +590,7 @@ capture --pause pci                       # pause the recording, for a reason; c
 capture --install-logon-task --segment 600 --keep-days 30   # start like this each time you sign in
 capture --uninstall-logon-task            # ... and no longer
 capture --segment 600 --copy-to \\fileserver\recordings\%COMPUTERNAME%   # move each finished file to a share
+capture --segment 600 --copy-to s3://recordings/%COMPUTERNAME%   # ... or to a bucket, with the AWS credentials in the environment
 ```
 
 - `capture --install-logon-task [options]` makes a Task Scheduler task, for your own account, that
@@ -539,11 +622,13 @@ capture --segment 600 --copy-to \\fileserver\recordings\%COMPUTERNAME%   # move 
   fill and stop the recording (see [Recording](#recording)).
 - `--copy-to \\fileserver\recordings\%COMPUTERNAME%` moves each recording file, once it is
   finished, with its event log, to that folder or share, so that recordings reach central storage
-  without anyone downloading them; with `--segment 600` that is every 10 minutes. Each copy is
-  checked against the file's SHA-256 before the file here is deleted, and a share that cannot be
-  reached (offline, full, access denied) only makes the files wait here and be tried again, also
-  at the next start. `--copy-mode copy` keeps the files here as well, for `--keep-days` and
-  `--max-folder-gb` to delete. See [Recording](#recording) for the details.
+  without anyone downloading them; with `--segment 600` that is every 10 minutes. It can be a
+  bucket of Amazon S3 or S3-compatible storage, a container of Azure Blob Storage, or a bucket of
+  Google Cloud Storage instead (see [Where --copy-to can send them](#where---copy-to-can-send-them)).
+  Each copy is checked against the file's SHA-256 before the file here is deleted, and a
+  destination that cannot be reached (offline, full, access denied) only makes the files wait here
+  and be tried again, also at the next start. `--copy-mode copy` keeps the files here as well, for
+  `--keep-days` and `--max-folder-gb` to delete. See [Recording](#recording) for the details.
 - `--segment 600` starts a new file every 10 minutes, which keeps files a manageable size and
   limits what a crash can cost. Every file is finalized on stop, Ctrl+C, `capture --stop`,
   closing the console window, signing out and shutting Windows down; for one that is not, see
@@ -914,8 +999,8 @@ title say it is watched). In the browser console, `captureOverview.tiles` says w
   error, or when one send to it has waited for 10 seconds (a suspended browser, a computer gone to
   sleep), so that it no longer keeps its screens captured.
 - At startup the capture client warns about each setting that lets others see more: listening
-  beyond this PC, doing so without TLS, `--allow-origin *`, and recordings saved or moved (`--copy-to`) to a shared folder or a network
-  drive (unless they are encrypted). It also says when `capture.json` was found in the current folder, since whoever can put
+  beyond this PC, doing so without TLS, `--allow-origin *`, and recordings saved or moved (`--copy-to`) to a shared folder, a network
+  drive or cloud storage (unless they are encrypted). It also says when `capture.json` was found in the current folder, since whoever can put
   a file there can change the settings.
 - With `--encrypt-to` the recordings and their event logs are encrypted on the disk to a
   certificate whose private key the capture PC need not have, so that only its holder can play
@@ -995,7 +1080,8 @@ package; the .NET download page has both, and the Hosting Bundle installs both a
 the ASP.NET Core runtime, `capture.exe` does not start, and says which framework is missing. The
 viewer page is built into `capture.exe`. It is published framework-dependent, not as a single file and not trimmed
 (trimming needs a self-contained publish). The folder includes TerraFX.Interop.Windows.dll, about
-29 MB, which declares the whole Windows SDK. `capture --version` and the state's `version` say
+29 MB, which declares the whole Windows SDK, and about 9 MB of the cloud storage SDKs `--copy-to`
+uses, which a capture client that copies to a folder or a share never loads. `capture --version` and the state's `version` say
 which commit a copy was built from.
 
 ## For developers
@@ -1023,3 +1109,9 @@ MIT: see [LICENSE](LICENSE). The components below have licences of their own.
 - System.Drawing.Common (GDI+ JPEG encoding).
 - ASP.NET Core (MIT), part of .NET: Kestrel serves the viewer page, its WebSocket, the HTTP
   endpoints and TLS.
+- For `--copy-to`'s cloud storage, each loaded only when it is used:
+  [AWS SDK for .NET](https://github.com/aws/aws-sdk-net) (Apache 2.0: AWSSDK.S3),
+  [Azure SDK for .NET](https://github.com/Azure/azure-sdk-for-net) (MIT: Azure.Storage.Blobs, and
+  Azure.Core with its credentials), and the
+  [Google Cloud client libraries for .NET](https://github.com/googleapis/google-cloud-dotnet)
+  (Apache 2.0: Google.Cloud.Storage.V1), with what they depend on.

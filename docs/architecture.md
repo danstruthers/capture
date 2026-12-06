@@ -154,6 +154,56 @@ whether a file an earlier run left was finished from the types of its records al
 (`EncryptedFile.IsComplete`). `capture --decrypt` (`DecryptCommand.cs`) needs nothing of Media
 Foundation or the rest of the capture client.
 
+## Moving the recordings off the PC
+
+`--copy-to` is two parts. `RecordingOffload.cs` decides everything that does not depend on the
+destination: it queues each file the recorder finishes, and at startup those an earlier run
+finished and left; it works on a thread of its own, holds the files back while the destination
+cannot be reached and tries them again after a growing wait (`Backoff`), chooses each file's name
+there (its own, or `name (2).mp4` when a different file has it), logs, reports its state to
+`/health` and `/metrics`, and deletes the local files only once the copy has been checked.
+Everything about the destination is behind `IRecordingStore` (`Output/Storage/`), one class for
+each kind:
+
+```
+IRecordingStore
+  Description, Kind     where the files go and what kind of place it is, for the log and /health;
+                        never a password, key or SAS
+  Where(name)           an object's full path or address, for the log and GET /recordings
+  Check, Reach          whether it can be written to now (at startup), or reached (before each round)
+  Find(name)            an object's size, and the SHA-256 kept with it (null for a folder)
+  Sha256Of(name)        a folder's way to tell: read the file back
+  ReadLog(name)         a small object, an event log, for the checks below
+  Store(name, file)     a new object, never over one there: Stored, or NameTaken
+  StoreLog(name, bytes) an event log beside it, replacing one of its name
+
+FileSystemStore   a folder or a share (--copy-user: WNetAddConnection2 through IShareConnector)
+S3Store           Amazon S3 and S3-compatible storage (AWSSDK.S3)
+AzureBlobStore    Azure Blob Storage (Azure.Storage.Blobs)
+GcsStore          Google Cloud Storage (Google.Cloud.Storage.V1)
+```
+
+A store reads the local file through `VerifyingFileStream`, which works out the file's SHA-256 as
+it is read and checks it against the one expected (from the event log; for an encrypted file,
+worked out from the file first) before it hands over the file's last bytes: an upload of anything
+else is never completed, and the store throws `LocalFileChangedException`. Each store then has the
+destination confirm the copy as it can (a folder's copy is read back; the cloud services check a
+checksum of each request), and makes the object only with its service's create-only condition
+(`If-None-Match: *`, `ifGenerationMatch=0`, a rename that does not overwrite), so that a name
+another file took meanwhile is answered `NameTaken` rather than replaced. The cloud stores keep the
+SHA-256 as the object's metadata `sha256`, from which `Find` tells that a file an interrupted run
+stored is there already. Every failure at the destination is a `StoreException`, whose message has
+been through `StoreErrors.Redact` (no query strings, no values named like secrets, none of the
+credentials the store was given). Each call takes the offload's cancellation token, which stopping
+cancels once its wait (10 seconds) is up.
+
+`--copy-to`'s value is read into a `StoreAddress` (`FolderAddress`, `S3Address`,
+`AzureBlobAddress`, `GcsAddress`) when the options are read, and `RecordingStores.Create` makes the
+store at startup with the credentials the environment gives; a mistake in either stops the capture
+client with exit code 2. Each SDK's types appear only in its own store class, and
+`RecordingStores` makes each kind in a method of its own, so that a capture client copying to a
+folder or a share never loads an SDK.
+
 ## Who may connect
 
 A client gives a token in the address it connects to (`?token=`). `ViewerAccess.IdentityOf` says

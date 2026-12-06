@@ -110,12 +110,28 @@
   // "keepDays": 30,
   // "maxFolderGb": 200,
 
-  // Move each recording, once it is finished, with its event log, to another folder or a share,
-  // checked against its SHA-256 before it is deleted here. While the share cannot be reached the
-  // files wait here and are tried again, also at the next start. "copyMode": "copy" keeps them
-  // here as well, for "keepDays" and "maxFolderGb" to delete. Not moved unless set.
+  // Move each recording, once it is finished, with its event log, to another folder, a share or
+  // cloud storage, checked against its SHA-256 before it is deleted here. While the destination
+  // cannot be reached the files wait here and are tried again, also at the next start.
+  // "copyMode": "copy" keeps them here as well, for "keepDays" and "maxFolderGb" to delete. Not
+  // moved unless set. Besides a folder or a share, "copyTo" can be:
+  //   "s3://bucket/%COMPUTERNAME%"    Amazon S3; for S3-compatible storage (MinIO, Wasabi, R2,
+  //                                   B2) add "s3Endpoint": "https://s3.eu-central-003.backblazeb2.com",
+  //                                   and the bucket's "s3Region" if it needs one ("auto" for R2)
+  //   "https://<account>.blob.core.windows.net/<container>/%COMPUTERNAME%"
+  //   "azure://<account>/<container>/%COMPUTERNAME%"    Azure Blob Storage
+  //   "gs://bucket/%COMPUTERNAME%"    Google Cloud Storage
+  // The cloud's credentials come from the environment, never from this file: for S3, the AWS
+  // SDK's own (AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, a profile, or the instance's role);
+  // for Azure, a SAS in CAPTURE_AZURE_SAS or a connection string in
+  // CAPTURE_AZURE_CONNECTION_STRING, or else DefaultAzureCredential; for Google, Application
+  // Default Credentials. See the README.
   // "copyTo": "\\\\fileserver\\recordings\\%COMPUTERNAME%",
   // "copyMode": "move",
+
+  // A share this program's own account cannot open: connect to it as this account. Its password
+  // comes from the CAPTURE_COPY_PASSWORD environment variable only.
+  // "copyUser": "FILESERVER\\recorder",
 
   // Whether recording and streaming start at launch. Either can be started later from a viewer.
   // "record": true,

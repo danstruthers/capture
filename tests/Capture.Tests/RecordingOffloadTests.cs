@@ -2,13 +2,14 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Capture.Output;
+using Capture.Output.Storage;
 using Capture.Video;
 
 namespace Capture.Tests;
 
 /// <summary>
-/// Moving finished recordings off the PC (<see cref="RecordingOffload"/>, --copy-to), with real
-/// files in temporary folders: a "share" is just another folder, and one that cannot be reached is
+/// Moving finished recordings off the PC (<see cref="RecordingOffload"/>, --copy-to) to a folder
+/// (<see cref="FileSystemStore"/>), with real files in temporary folders: a "share" is just another folder, and one that cannot be reached is
 /// a path that runs through a file.
 /// </summary>
 public sealed class RecordingOffloadTests : IDisposable
@@ -32,7 +33,7 @@ public sealed class RecordingOffloadTests : IDisposable
     public void A_file_the_recorder_finishes_is_moved_with_its_event_log()
     {
         using var recorder = new Mp4Recorder(_local, "take.mp4", segmentLength: null, overwrite: false, hasAudio: false, createFile: (path, _, _, _) => new DiskFile(path));
-        using (var offload = new RecordingOffload(_destination, OffloadMode.Move, recorder.Folder, recorder.IsRecordingFile, () => [], clock: () => _now))
+        using (var offload = new RecordingOffload(new FileSystemStore(_destination), OffloadMode.Move, recorder.Folder, recorder.IsRecordingFile, () => [], clock: () => _now))
         {
             recorder.FileFinished += offload.Enqueue;
             var screen = new EncodedStream("screen1", 1, () => TestFrames.Config, () => { });
@@ -176,7 +177,7 @@ public sealed class RecordingOffloadTests : IDisposable
         File.WriteAllBytes(withoutLog, new byte[100]);
         string notOurs = Recorded("holiday.mp4");
 
-        using var offload = new RecordingOffload(_destination, OffloadMode.Move, _local, _names.Makes, () => [inUse], start: false, clock: () => _now);
+        using var offload = new RecordingOffload(new FileSystemStore(_destination), OffloadMode.Move, _local, _names.Makes, () => [inUse], start: false, clock: () => _now);
         Assert.Equal([finished], offload.Waiting);
         offload.RunOnce();
 
@@ -233,7 +234,7 @@ public sealed class RecordingOffloadTests : IDisposable
     }
 
     private RecordingOffload Offload(OffloadMode mode, Action<string>? afterCopy = null) =>
-        new(_destination, mode, _local, _names.Makes, () => [], start: false, clock: () => _now) { AfterCopy = afterCopy };
+        new(new FileSystemStore(_destination) { AfterCopy = afterCopy }, mode, _local, _names.Makes, () => [], start: false, clock: () => _now);
 
     /// <summary>A finished recording in the local folder: random bytes, with its event log finished as the recorder does it.</summary>
     private string Recorded(string name)

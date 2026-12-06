@@ -3,6 +3,7 @@ using System.Security.Cryptography.X509Certificates;
 using Capture.Audio;
 using Capture.Interop;
 using Capture.Output;
+using Capture.Output.Storage;
 using Capture.Video;
 
 namespace Capture;
@@ -12,7 +13,7 @@ namespace Capture;
 /// logon task, sends a request to a running capture client, decrypts recordings, lists the devices,
 /// or runs a capture session until it is stopped.
 /// A capture exits with 0 when all went well; 1 when it failed, or a recording stopped by itself;
-/// 2 for options, devices, a log file, a certificate or a people file that cannot be used; and 3
+/// 2 for options, devices, a log file, a certificate, a people file or --copy-to credentials that cannot be used; and 3
 /// when the server cannot listen on its port. A request to a running client, the logon task and --decrypt
 /// (<see cref="DecryptCommand"/>) have their own.
 /// </summary>
@@ -138,6 +139,8 @@ internal static class Program
         // So is the people file (--people), read here too; once running, it is read again whenever it changes.
         EncryptionRecipient? encryptTo = null;
         X509Certificate2? certificate = null;
+        // And the store --copy-to sends the recordings to, with the credentials the environment gives.
+        IRecordingStore? copyTo = null;
         PeopleFile? people = null;
         if (!options.ListDevices)
         {
@@ -146,11 +149,13 @@ internal static class Program
                 encryptTo = EncryptionRecipient.Load(options);
                 certificate = options.Server ? ServerCertificate.Load(options) : null;
                 people = options.Server && options.People is { } peopleFile ? PeopleFile.Load(peopleFile) : null;
+                copyTo = RecordingStores.Create(options);
             }
             catch (ArgumentException ex)
             {
                 encryptTo?.Dispose();
                 certificate?.Dispose();
+                people?.Dispose();
                 Log.Flush(TimeSpan.FromSeconds(1)); // so that this comes after what was logged
                 Console.Error.WriteLine($"capture: {ex.Message}");
                 return 2;
@@ -162,12 +167,13 @@ internal static class Program
         using (people)
         {
             people?.Watch();
-            return StartCapture(options, certificate, encryptTo, people);
+            return StartCapture(options, certificate, encryptTo, people, copyTo);
         }
     }
 
     /// <summary>Starts Media Foundation, then lists the devices or runs the capture.</summary>
-    private static int StartCapture(Options options, X509Certificate2? certificate, EncryptionRecipient? encryptTo, PeopleFile? people)
+    /// <param name="copyTo">Where --copy-to sends the recordings, or null; the capture session takes it over, and it is disposed of here if none is started.</param>
+    private static int StartCapture(Options options, X509Certificate2? certificate, EncryptionRecipient? encryptTo, PeopleFile? people, IRecordingStore? copyTo)
     {
         try
         {
@@ -176,6 +182,7 @@ internal static class Program
         catch (Exception ex)
         {
             Log.Error($"Media Foundation is not available: {ex.Message}");
+            copyTo?.Dispose();
             return 1;
         }
 
@@ -206,13 +213,14 @@ internal static class Program
             }
             catch (ArgumentException ex)
             {
+                copyTo?.Dispose();
                 Log.Flush(TimeSpan.FromSeconds(1)); // so that this comes after what was logged
                 Console.Error.WriteLine($"capture: {ex.Message}");
-                Console.Error.WriteLine("Run 'capture --list-devices' to see the screens, cameras and audio devices.");
+                Console.Error.WriteLine("Run 'capture --list-devices to see the screens, cameras and audio devices.");
                 return 2;
             }
 
-            return Run(options, certificate, encryptTo, people, screens, audioSelection, camera);
+            return Run(options, certificate, encryptTo, people, screens, audioSelection, camera, copyTo);
         }
         catch (ListenFailedException ex)
         {
@@ -230,7 +238,7 @@ internal static class Program
         }
     }
 
-    private static int Run(Options options, X509Certificate2? certificate, EncryptionRecipient? encryptTo, PeopleFile? people, IReadOnlyList<DisplayInfo> screens, string[] audioSelection, CameraDevice? camera)
+    private static int Run(Options options, X509Certificate2? certificate, EncryptionRecipient? encryptTo, PeopleFile? people, IReadOnlyList<DisplayInfo> screens, string[] audioSelection, CameraDevice? camera, IRecordingStore? copyTo)
     {
         using var stopRequested = new ManualResetEventSlim(false);
         using var finished = new ManualResetEventSlim(false);
@@ -272,7 +280,7 @@ internal static class Program
 
         try
         {
-            using var session = new CaptureSession(options, screens, audioSelection, camera, certificate: certificate, encryptTo: encryptTo, people: people);
+            using var session = new CaptureSession(options, screens, audioSelection, camera, certificate: certificate, encryptTo: encryptTo, people: people, copyTo: copyTo);
             session.Faulted += _ => stopRequested.Set();
             session.Start();
 

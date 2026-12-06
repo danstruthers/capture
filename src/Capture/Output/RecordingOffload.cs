@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Capture.Output.Storage;
 
 namespace Capture.Output;
 
@@ -15,10 +16,11 @@ internal enum OffloadMode
 }
 
 /// <summary>Where a file was moved to off this PC, and its size.</summary>
+/// <param name="Path">Where it is now: a path, or an address such as s3://bucket/prefix/take.mp4 (<see cref="IRecordingStore.Where"/>).</param>
 internal sealed record MovedFile(string Path, long Bytes);
 
 /// <summary>How the offloading (--copy-to) is doing, for GET /health and GET /metrics.</summary>
-/// <param name="Destination">The folder or share the files go to.</param>
+/// <param name="Destination">Where the files go (<see cref="IRecordingStore.Description"/>), without anything secret.</param>
 /// <param name="Waiting">The finished files that have not been offloaded yet.</param>
 /// <param name="OldestWait">How long the file that has waited longest has waited, in this run; zero when none waits.</param>
 /// <param name="Offloaded">The files this run has offloaded.</param>
@@ -26,32 +28,36 @@ internal sealed record MovedFile(string Path, long Bytes);
 internal sealed record OffloadStatus(string Destination, OffloadMode Mode, int Waiting, TimeSpan OldestWait, int Offloaded, string? LastError);
 
 /// <summary>
-/// Moves (or copies) each finished recording file, with its event log, to another folder or a
-/// share (--copy-to), so that recordings reach central storage without anyone downloading them.
+/// Moves (or copies) each finished recording file, with its event log, to another folder, a share
+/// or cloud storage (--copy-to, an <see cref="IRecordingStore"/>), so that recordings reach central
+/// storage without anyone downloading them.
 /// <para>
 /// A file is queued when the recorder has finished it and its event log
 /// (<see cref="Mp4Recorder.FileFinished"/>), and at startup, files that an earlier run finished but
 /// did not offload: those of this program's names in its folder (<see cref="RecordingNames.Makes"/>)
-/// whose event log says they are finished, and none being written. Each file is copied to a
-/// temporary name at the destination, and its SHA-256 worked out as it is read; the copy is read
-/// back and must match, and so must the SHA-256 its event log recorded. Only then is it renamed to
-/// its own name, its event log copied beside it, and the local files deleted (with
-/// <see cref="OffloadMode.Copy"/>, kept). A name the destination has already, for a different
-/// file, gets a number: <c>name (2).mp4</c>. The local copy is never deleted unless the copy at the
+/// whose event log says they are finished, and none being written. Each file is stored as a new
+/// object under its own name, checked against the SHA-256 its event log recorded as it is read,
+/// and by the store as it can (<see cref="IRecordingStore.Store"/>); only then is its event log
+/// put beside it, and the local files deleted (with <see cref="OffloadMode.Copy"/>, kept). A name
+/// the destination has already, for a different file, gets a number: <c>name (2).mp4</c>; a file
+/// that is there already, the same size and SHA-256 (an earlier try stored it and stopped before
+/// deleting it here), counts as done. The local copy is never deleted unless the copy at the
 /// destination has been checked.
 /// </para>
 /// <para>
 /// An encrypted file (--encrypt-to, <c>name.mp4.enc</c>) and its encrypted log are moved the same
 /// way, but this PC cannot read the log: a file an earlier run left counts as finished when it has
 /// its last record (<see cref="EncryptedFile.IsComplete"/>) and a log beside it, and the copy is
-/// checked against the file as it was read, not against the SHA-256 in the log.
+/// checked against the SHA-256 of the file as it is here, not against the one in the log.
 /// </para>
 /// <para>
-/// Threads: the copying is done on a thread of its own, so a slow or unreachable share never holds
-/// up the recording. A destination that cannot be reached (a share offline, a full disk, access
-/// denied) is tried again after a wait that grows to ten minutes (<see cref="Backoff"/>); so is a
-/// file that failed on its own. Problems are logged once, until offloading works again, and each
-/// file offloaded is logged. <c>_lock</c> guards the queue; no file is touched under it.
+/// Threads: the copying is done on a thread of its own, so a slow or unreachable destination never
+/// holds up the recording. A destination that cannot be reached (a share offline, a full disk,
+/// access denied, no network) is tried again after a wait that grows to ten minutes
+/// (<see cref="Backoff"/>); so is a file that failed on its own. Problems are logged once, until
+/// offloading works again, and each file offloaded is logged. Stopping cancels what the store is
+/// doing once <see cref="DrainTime"/> is up. <c>_lock</c> guards the queue; no file is touched
+/// under it.
 /// </para>
 /// </summary>
 internal sealed class RecordingOffload : IDisposable
@@ -59,8 +65,7 @@ internal sealed class RecordingOffload : IDisposable
     /// <summary>The longest any name gets a number for: name (2).mp4 up to this.</summary>
     private const int MaxNameNumber = 999;
 
-    private const string TemporaryExtension = ".copying";
-    private const int CopyBufferSize = 1 << 20;
+    private const int ReadBufferSize = 1 << 20;
 
     /// <summary>The wait after the first failure; it doubles after each one that follows, up to <see cref="MaxRetry"/>.</summary>
     internal static readonly TimeSpan FirstRetry = TimeSpan.FromSeconds(10);
@@ -71,7 +76,7 @@ internal sealed class RecordingOffload : IDisposable
     private readonly object _lock = new();
     private readonly List<Pending> _waiting = [];
     private readonly Dictionary<string, MovedFile> _moved = new(StringComparer.OrdinalIgnoreCase);
-    private readonly string _destination;
+    private readonly IRecordingStore _store;
     private readonly string _folder;
     private readonly OffloadMode _mode;
     private readonly Func<TimeSpan> _clock;
@@ -84,14 +89,14 @@ internal sealed class RecordingOffload : IDisposable
     private bool _stopping;
     private bool _disposed;
 
-    /// <param name="destination">The folder or share the files go to, as a full path.</param>
+    /// <param name="store">Where the files go. The offload takes it over, and disposes of it when it is disposed.</param>
     /// <param name="folder">The folder the recordings are written to (<see cref="Mp4Recorder.Folder"/>).</param>
     /// <param name="isRecording">Whether a file is one of the recorder's (<see cref="Mp4Recorder.IsRecordingFile"/>).</param>
     /// <param name="inUse">The files being written now, which the look for files left by an earlier run passes over.</param>
     /// <param name="start">Whether to start the thread that copies; tests call <see cref="RunOnce"/> themselves instead.</param>
     /// <param name="clock">The time, for the waits between tries: from a <see cref="Stopwatch"/> unless a test says otherwise.</param>
     public RecordingOffload(
-        string destination,
+        IRecordingStore store,
         OffloadMode mode,
         string folder,
         Func<string, bool> isRecording,
@@ -99,7 +104,7 @@ internal sealed class RecordingOffload : IDisposable
         bool start = true,
         Func<TimeSpan>? clock = null)
     {
-        _destination = destination;
+        _store = store;
         _mode = mode;
         _folder = folder;
         Stopwatch sinceStart = Stopwatch.StartNew();
@@ -115,8 +120,8 @@ internal sealed class RecordingOffload : IDisposable
         if (start)
         {
             Log.Info(_mode == OffloadMode.Move
-                ? $"Finished recordings are moved to {destination}, each checked against its SHA-256 before it is deleted here."
-                : $"Finished recordings are copied to {destination}, each checked against its SHA-256; they are kept here as well.");
+                ? $"Finished recordings are moved to {store.Description} ({store.Kind}), each checked against its SHA-256 before it is deleted here."
+                : $"Finished recordings are copied to {store.Description} ({store.Kind}), each checked against its SHA-256; they are kept here as well.");
             if (left.Count > 0)
             {
                 Log.Info(left.Count == 1 ? $"1 recording an earlier run finished in {folder} goes first." : $"{left.Count} recordings an earlier run finished in {folder} go first.");
@@ -129,12 +134,6 @@ internal sealed class RecordingOffload : IDisposable
 
     /// <summary>How long stopping waits for the files still waiting to be offloaded, before leaving them for the next start.</summary>
     internal TimeSpan DrainTime { get; init; } = TimeSpan.FromSeconds(10);
-
-    /// <summary>
-    /// Called with the temporary copy at the destination once it is written, before it is checked:
-    /// for a test to spoil it.
-    /// </summary>
-    internal Action<string>? AfterCopy { get; init; }
 
     /// <summary>Raised on the copying thread after a file has been offloaded.</summary>
     public event Action? Changed;
@@ -153,6 +152,9 @@ internal sealed class RecordingOffload : IDisposable
 
     /// <summary>"moved" or "copied".</summary>
     private string Done => _mode == OffloadMode.Move ? "moved" : "copied";
+
+    /// <summary>Where the files go, for messages.</summary>
+    private string Destination => _store.Description;
 
     /// <summary>Queues a finished file (<see cref="Mp4Recorder.FileFinished"/>) to be offloaded, with its event log.</summary>
     public void Enqueue(string path)
@@ -186,7 +188,7 @@ internal sealed class RecordingOffload : IDisposable
             TimeSpan now = _clock();
             TimeSpan oldest = _waiting.Count == 0 ? TimeSpan.Zero : now - _waiting.Min(pending => pending.Queued);
             string? error = _waiting.Where(pending => pending.Error is not null).MaxBy(pending => pending.FailedAt)?.Error;
-            return new OffloadStatus(_destination, _mode, _waiting.Count, oldest, _offloaded, error);
+            return new OffloadStatus(Destination, _mode, _waiting.Count, oldest, _offloaded, error);
         }
     }
 
@@ -246,7 +248,8 @@ internal sealed class RecordingOffload : IDisposable
 
     /// <summary>
     /// Stops: waits a while (<see cref="DrainTime"/>) for the files still waiting, if the destination
-    /// can be reached, then leaves the rest, which the next start picks up.
+    /// can be reached, then cancels what the store is doing and leaves the rest, which the next
+    /// start picks up. The store is disposed of once the thread has stopped.
     /// </summary>
     public void Dispose()
     {
@@ -269,7 +272,7 @@ internal sealed class RecordingOffload : IDisposable
         int left = Waiting.Count;
         if (left > 0 && _thread is not null)
         {
-            Log.Info($"{Files(left)} {(left == 1 ? "waits" : "wait")} in {_folder} to be {Done} to {_destination} at the next start.");
+            Log.Info($"{Files(left)} {(left == 1 ? "waits" : "wait")} in {_folder} to be {Done} to {Destination} at the next start.");
         }
 
         lock (_lock)
@@ -279,6 +282,7 @@ internal sealed class RecordingOffload : IDisposable
         }
 
         _cancel.Dispose();
+        _store.Dispose();
     }
 
     private static string Files(int count) => count == 1 ? "1 finished recording" : $"{count} finished recordings";
@@ -374,39 +378,42 @@ internal sealed class RecordingOffload : IDisposable
     /// <summary>At startup: says now, rather than at the first file, whether the destination can be written.</summary>
     private void CheckDestination()
     {
+        string? problem;
         try
         {
-            Directory.CreateDirectory(_destination);
-            string probe = Path.Combine(_destination, $"capture-write-test-{Environment.ProcessId}.tmp");
-            File.WriteAllBytes(probe, []);
-            File.Delete(probe);
+            problem = _store.Check(_cancel.Token);
         }
-        catch (Exception ex) when (IsFileProblem(ex))
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (problem is not null)
         {
             lock (_lock)
             {
                 _reach.Failed(_clock());
             }
 
-            Report($"Recordings cannot be {Done} to {_destination} now: {ex.Message} They wait in {_folder}, and are {Done} once it can be reached (tried again after a wait that grows to 10 minutes, and at the next start).");
+            Report($"Recordings cannot be {Done} to {Destination} now: {WithStop(problem)} They wait in {_folder}, and are {Done} once it can be reached (tried again after a wait that grows to 10 minutes, and at the next start).");
         }
     }
 
-    /// <summary>Null if the destination folder is there (it is created if not); otherwise why not.</summary>
+    /// <summary>Null if the destination can be reached; otherwise why not.</summary>
     private string? Reach()
     {
         try
         {
-            Directory.CreateDirectory(_destination);
-            return null;
+            return _store.Reach(_cancel.Token) is { } problem ? $"{Destination} cannot be reached: {WithStop(problem)}" : null;
         }
-        catch (Exception ex) when (IsFileProblem(ex))
+        catch (OperationCanceledException)
         {
-            return $"{_destination} cannot be reached: {ex.Message}";
+            return $"{Destination} was not reached: the capture client is stopping.";
         }
     }
 
-    private static bool IsFileProblem(Exception ex) => ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
+    /// <summary>A reason, ending with a full stop, for a sentence to follow it.</summary>
+    private static string WithStop(string text) => text.EndsWith('.') ? text : text + ".";
 
     /// <summary>Offloads one file; on failure, it waits for its next try, or is given up on if it never can be.</summary>
     private void Offload(Pending pending)
@@ -417,7 +424,7 @@ internal sealed class RecordingOffload : IDisposable
             if (!File.Exists(pending.Path))
             {
                 Forget(pending);
-                Log.Warn($"{name} is no longer in {_folder}, so it cannot be {Done} to {_destination}.");
+                Log.Warn($"{name} is no longer in {_folder}, so it cannot be {Done} to {Destination}.");
                 return;
             }
 
@@ -428,18 +435,18 @@ internal sealed class RecordingOffload : IDisposable
                 _offloaded++;
                 if (_mode == OffloadMode.Move)
                 {
-                    _moved[pending.Path] = new MovedFile(target, bytes);
+                    _moved[pending.Path] = new MovedFile(_store.Where(target), bytes);
                 }
             }
 
             if (_outage is not null)
             {
                 _outage = null;
-                Log.Info($"Recordings are {Done} to {_destination} again.");
+                Log.Info($"Recordings are {Done} to {Destination} again.");
             }
 
-            string newName = renamed ? $" as {Path.GetFileName(target)}, since a different file of that name is there" : string.Empty;
-            Log.Info($"{(_mode == OffloadMode.Move ? "Moved" : "Copied")} {name} ({Megabytes(bytes)}) and its event log to {Path.GetDirectoryName(target)}{newName}.");
+            string newName = renamed ? $" as {target}, since a different file of that name is there" : string.Empty;
+            Log.Info($"{(_mode == OffloadMode.Move ? "Moved" : "Copied")} {name} ({Megabytes(bytes)}) and its event log to {Destination}{newName}.");
             Changed?.Invoke();
         }
         catch (OperationCanceledException)
@@ -451,16 +458,19 @@ internal sealed class RecordingOffload : IDisposable
             Forget(pending);
             Log.Error(ex.Message);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
+            // A store says what went wrong as an IOException (StoreException); anything else from an SDK
+            // is a failure of this file too, and never ends the thread.
             if (!File.Exists(pending.Path))
             {
                 Forget(pending);
-                Log.Warn($"{name} is no longer in {_folder}, so it cannot be {Done} to {_destination}.");
+                Log.Warn($"{name} is no longer in {_folder}, so it cannot be {Done} to {Destination}.");
                 return;
             }
 
-            string problem = $"{name} could not be {Done} to {_destination}: {ex.Message}";
+            string reason = ex is IOException or UnauthorizedAccessException ? ex.Message : StoreErrors.FirstLine(ex.Message);
+            string problem = $"{name} could not be {Done} to {Destination}: {WithStop(reason)}";
             lock (_lock)
             {
                 TimeSpan now = _clock();
@@ -468,6 +478,10 @@ internal sealed class RecordingOffload : IDisposable
             }
 
             Report($"{problem} It stays in {_folder}, and is tried again later.");
+            if (ex is not (IOException or UnauthorizedAccessException))
+            {
+                Log.Debug($"{name}: {ex}");
+            }
         }
     }
 
@@ -494,49 +508,22 @@ internal sealed class RecordingOffload : IDisposable
     }
 
     /// <summary>
-    /// Copies the file and its event log to the destination, checks the copy, and deletes the local
-    /// ones in <see cref="OffloadMode.Move"/>. Returns where it went, its size, and whether its name
-    /// had to get a number there.
+    /// Stores the file and its event log at the destination, and deletes the local ones in
+    /// <see cref="OffloadMode.Move"/>. Returns its name there, its size, and whether its name had to
+    /// get a number there.
     /// </summary>
-    private (string Target, long Bytes, bool Renamed) Transfer(string local, CancellationToken cancel)
+    private (string Name, long Bytes, bool Renamed) Transfer(string local, CancellationToken cancel)
     {
         string journalPath = RecordingJournal.PathFor(local);
         Journal? journal = ReadJournal(local);
         long bytes = new FileInfo(local).Length;
-        string? sourceSha256 = null; // worked out when it is needed: copying works it out as it reads
-        string Expected() => journal?.Sha256 ?? (sourceSha256 ??= Sha256Of(local, cancel));
+        string? sha256 = journal?.Sha256; // otherwise worked out when it is needed
+        string Expected() => sha256 ??= Sha256Of(local, cancel);
 
-        (string target, bool there) = ChooseTarget(local, bytes, journal, Expected, cancel);
-        if (!there)
-        {
-            string temporary = target + TemporaryExtension;
-            try
-            {
-                sourceSha256 = CopyHashing(local, temporary, cancel);
-                if (journal?.Sha256 is { } recorded && !recorded.Equals(sourceSha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new NotTheRecordedFileException(
-                        $"{Path.GetFileName(local)} is not the file its event log describes (its SHA-256 differs from the one recorded), so it is left in {_folder} and not {Done} to {_destination}.");
-                }
-
-                AfterCopy?.Invoke(temporary);
-                long copied = new FileInfo(temporary).Length;
-                if (copied != bytes || !Sha256Of(temporary, cancel).Equals(sourceSha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new IOException($"the copy read back from {_destination} does not match it ({copied} bytes of {bytes}, or a different SHA-256).");
-                }
-
-                File.Move(temporary, target, overwrite: false);
-            }
-            finally
-            {
-                TryDelete(temporary);
-            }
-        }
-
+        string name = Place(local, bytes, journal, Expected, cancel);
         if (journal is not null)
         {
-            CopyJournal(journal.Content, RecordingJournal.PathFor(target));
+            _store.StoreLog(RecordingJournal.PathFor(name), journal.Content, cancel);
         }
 
         if (_mode == OffloadMode.Move)
@@ -548,116 +535,91 @@ internal sealed class RecordingOffload : IDisposable
             }
         }
 
-        return (target, bytes, !Path.GetFileName(target).Equals(Path.GetFileName(local), StringComparison.OrdinalIgnoreCase));
+        return (name, bytes, !name.Equals(Path.GetFileName(local), StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
-    /// The file's name at the destination: its own, unless a different file has it, and whether this
-    /// file is there already (an earlier try copied it and stopped before deleting it here).
+    /// Finds the file's name at the destination and stores it under that name: its own, unless a
+    /// different file has it. If the file is there already (an earlier try stored it and stopped
+    /// before deleting it here), it is not stored again.
     /// </summary>
-    private (string Target, bool There) ChooseTarget(string local, long bytes, Journal? journal, Func<string> expected, CancellationToken cancel)
+    private string Place(string local, long bytes, Journal? journal, Func<string> expected, CancellationToken cancel)
     {
         (string stem, string extension) = RecordingNames.Split(Path.GetFileName(local));
         for (int number = 1; number <= MaxNameNumber; number++)
         {
-            string target = Path.Combine(_destination, number == 1 ? $"{stem}{extension}" : $"{stem} ({number}){extension}");
-            string targetJournal = RecordingJournal.PathFor(target);
-            var existing = new FileInfo(target);
-            if (existing.Exists)
+            string name = number == 1 ? $"{stem}{extension}" : $"{stem} ({number}){extension}";
+            string logName = RecordingJournal.PathFor(name);
+            StoredObject? found = _store.Find(name, cancel);
+            if (found is null)
             {
-                if (existing.Length == bytes && IsSame(target, targetJournal, journal, expected, cancel))
+                // A log without its file: this one's, from a try that stopped before the file was stored, or another file's.
+                if (_store.ReadLog(logName, cancel) is { } log && (journal is null || !log.AsSpan().SequenceEqual(journal.Content)))
                 {
-                    return (target, true);
+                    continue;
                 }
 
-                continue;
+                var file = new LocalRecording(local, bytes, expected(), RecordingStores.ContentTypeOf(local));
+                try
+                {
+                    if (_store.Store(name, file, cancel) == StoreOutcome.Stored)
+                    {
+                        return name;
+                    }
+                }
+                catch (LocalFileChangedException) when (journal?.Sha256 is not null)
+                {
+                    throw new NotTheRecordedFileException(
+                        $"{Path.GetFileName(local)} is not the file its event log describes (its size or SHA-256 differs from the one recorded), so it is left in {_folder} and not {Done} to {Destination}.");
+                }
+
+                found = _store.Find(name, cancel); // made meanwhile: this file, or another
+                if (found is null)
+                {
+                    continue;
+                }
             }
 
-            // A log without its file: this one's, from a try that stopped before the file was renamed, or another file's.
-            if (!File.Exists(targetJournal) || (journal is not null && File.ReadAllBytes(targetJournal).AsSpan().SequenceEqual(journal.Content)))
+            if (found.Bytes == bytes && IsSame(name, found, logName, journal, expected, cancel))
             {
-                return (target, false);
+                return name;
             }
         }
 
-        throw new IOException($"{_destination} has {MaxNameNumber} files called {stem}{extension} or with a number added.");
+        throw new IOException($"{Destination} has {MaxNameNumber} files called {stem}{extension} or with a number added.");
     }
 
     /// <summary>
-    /// Whether the file at the destination, of the same size, is this one. In copy mode an event log
-    /// there the same as this file's is enough (it holds the SHA-256 the copy was checked against
-    /// when it was made), so that the files kept here are not read back at every start; before the
-    /// local file is deleted, the copy itself is checked. An encrypted log cannot be read here, but
-    /// it is only put beside the copy once the copy has been checked, and no two are the same.
+    /// Whether the object at the destination, of the same size, is this file: by the SHA-256 stored
+    /// with it, or, where the store keeps none (a folder), by reading it back. In copy mode an event
+    /// log there the same as this file's is enough instead of reading it (it holds the SHA-256 the
+    /// copy was checked against when it was made), so that the files kept here are not read again
+    /// at every start; before the local file is deleted, the copy itself is checked. An encrypted
+    /// log cannot be read here, but it is only put beside the copy once the copy has been checked,
+    /// and no two are the same.
     /// </summary>
-    private bool IsSame(string target, string targetJournal, Journal? journal, Func<string> expected, CancellationToken cancel)
+    private bool IsSame(string name, StoredObject found, string logName, Journal? journal, Func<string> expected, CancellationToken cancel)
     {
-        if (_mode == OffloadMode.Copy && (journal?.Sha256 is not null || (journal is not null && EncryptedFile.IsEncrypted(target))) && File.Exists(targetJournal)
-            && File.ReadAllBytes(targetJournal).AsSpan().SequenceEqual(journal.Content))
+        if (journal?.Sha256 is { } recorded && found.Sha256 is { } stored)
+        {
+            return stored.Equals(recorded, StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (_mode == OffloadMode.Copy && journal is not null && (journal.Sha256 is not null || EncryptedFile.IsEncrypted(name))
+            && _store.ReadLog(logName, cancel) is { } log && log.AsSpan().SequenceEqual(journal.Content))
         {
             return true;
         }
 
-        return Sha256Of(target, cancel).Equals(expected(), StringComparison.OrdinalIgnoreCase);
+        return (found.Sha256 ?? _store.Sha256Of(name, cancel))?.Equals(expected(), StringComparison.OrdinalIgnoreCase) == true;
     }
 
-    /// <summary>Puts the event log beside the file at the destination, through a temporary file, and checks it.</summary>
-    private static void CopyJournal(byte[] content, string target)
-    {
-        if (File.Exists(target) && File.ReadAllBytes(target).AsSpan().SequenceEqual(content))
-        {
-            return;
-        }
-
-        string temporary = target + TemporaryExtension;
-        try
-        {
-            using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                file.Write(content);
-                file.Flush(flushToDisk: true);
-            }
-
-            if (!File.ReadAllBytes(temporary).AsSpan().SequenceEqual(content))
-            {
-                throw new IOException($"the copy of the event log read back from {Path.GetDirectoryName(target)} does not match it.");
-            }
-
-            File.Move(temporary, target, overwrite: true);
-        }
-        finally
-        {
-            TryDelete(temporary);
-        }
-    }
-
-    /// <summary>Copies <paramref name="source"/> to <paramref name="target"/>, made anew, to the disk; returns the SHA-256 of what was read.</summary>
-    private static string CopyHashing(string source, string target, CancellationToken cancel)
-    {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, CopyBufferSize, FileOptions.SequentialScan))
-        using (var output = new FileStream(target, FileMode.Create, FileAccess.Write, FileShare.None, CopyBufferSize))
-        {
-            byte[] buffer = new byte[CopyBufferSize];
-            int read;
-            while ((read = input.Read(buffer)) > 0)
-            {
-                cancel.ThrowIfCancellationRequested();
-                hash.AppendData(buffer, 0, read);
-                output.Write(buffer, 0, read);
-            }
-
-            output.Flush(flushToDisk: true);
-        }
-
-        return Convert.ToHexStringLower(hash.GetHashAndReset());
-    }
-
+    /// <summary>The SHA-256 of a local file, in lower-case hex.</summary>
     private static string Sha256Of(string path, CancellationToken cancel)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, CopyBufferSize, FileOptions.SequentialScan);
-        byte[] buffer = new byte[CopyBufferSize];
+        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, ReadBufferSize, FileOptions.SequentialScan);
+        byte[] buffer = new byte[ReadBufferSize];
         int read;
         while ((read = input.Read(buffer)) > 0)
         {
@@ -666,18 +628,6 @@ internal sealed class RecordingOffload : IDisposable
         }
 
         return Convert.ToHexStringLower(hash.GetHashAndReset());
-    }
-
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            File.Delete(path);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Log.Debug($"{path} could not be deleted: {ex.Message}");
-        }
     }
 
     /// <summary>

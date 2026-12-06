@@ -35,6 +35,15 @@ public enum Needs
 
     /// <summary>A hardware H.264 encoder (a GPU's), which many PCs have and some do not.</summary>
     HardwareEncoder = 128,
+
+    /// <summary>An S3 bucket to test against, named in CAPTURE_TEST_S3 (s3://bucket/prefix), with the AWS SDK's own credentials.</summary>
+    S3 = 256,
+
+    /// <summary>An Azure Blob Storage container to test against, named in CAPTURE_TEST_AZURE, with a SAS in CAPTURE_TEST_AZURE_SAS (or DefaultAzureCredential).</summary>
+    AzureBlobStorage = 512,
+
+    /// <summary>A Google Cloud Storage bucket to test against, named in CAPTURE_TEST_GCS (gs://bucket/prefix), with Application Default Credentials.</summary>
+    GoogleCloudStorage = 1024,
 }
 
 /// <summary>A test that is skipped, saying why, on a machine without what it <see cref="Needs"/>.</summary>
@@ -221,6 +230,14 @@ internal static unsafe class Machine
         if (needs.HasFlag(Needs.HardwareEncoder) && HardwareEncoders.Count == 0)
         {
             return "needs a hardware H.264 encoder";
+        }
+
+        foreach ((Needs need, string variable) in new[] { (Needs.S3, "CAPTURE_TEST_S3"), (Needs.AzureBlobStorage, "CAPTURE_TEST_AZURE"), (Needs.GoogleCloudStorage, "CAPTURE_TEST_GCS") })
+        {
+            if (needs.HasFlag(need) && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(variable)))
+            {
+                return $"needs {variable}: the address of cloud storage to test against (see docs/development.md)";
+            }
         }
 
         return null;
