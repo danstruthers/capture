@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { connectionPhase, describeConnection, retrySeconds } from '../../src/Capture/wwwroot/connection-status.js';
+import { connectionPhase, describeConnection, describeYou, retrySeconds } from '../../src/Capture/wwwroot/connection-status.js';
 
 const nothingShown = () => ['No screen selected', 'Tick a screen under Watch.'];
 
@@ -84,4 +84,19 @@ test('H.264 is live once the WebRTC connection is up, and says why when it faile
 
   // A failure is old news once a connection is up again.
   assert.equal(connectionPhase(connected({ rtcFailure: 'the connection was lost', rtcConnected: true })), 'h264');
+});
+
+test('a window connected with a person\'s own token says whose it is, and whether they may only watch', () => {
+  assert.deepEqual(describeYou({ you: { name: 'Alice Smith', role: 'control' } }), {
+    text: 'Alice Smith',
+    title: "Connected with Alice Smith's own token, from the capture client's people file.",
+  });
+  const room = describeYou({ you: { name: 'Training room', role: 'view' } });
+  assert.equal(room.text, 'Training room · watch only');
+  assert.match(room.title, /may watch, not control/);
+
+  // A shared token, an older capture client, or no state yet: nothing to say.
+  assert.equal(describeYou({ you: { name: null, role: 'control' } }), null);
+  assert.equal(describeYou({ remoteControl: true }), null);
+  assert.equal(describeYou(null), null);
 });

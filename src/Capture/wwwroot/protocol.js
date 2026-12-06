@@ -3,7 +3,7 @@
 // describes both.
 //
 // Text messages are JSON:
-//   capture -> viewer   {"type":"state", version, remoteControl, layout, recording, streaming, video, sources, audio, camera, privacy}
+//   capture -> viewer   {"type":"state", version, remoteControl, layout, recording, streaming, video, sources, audio, camera, privacy, you}
 //                       {"type":"error","message":...,"request":<id of the request it answers, if it had one>,
 //                        "code":<what kind of error: "invalid", "webrtc" or "refused"; null for a refused request>}
 //                       {"type":"offer","session":n,"sdp":...,"sources":{"<mid>":"<stream id>",...}}
@@ -45,6 +45,10 @@
 // the camera, the microphones or the speakers are paused on their own (the reason, or null). audio
 // says what the redactions do to the sound now: "none", "mute" or "garble" (muting wins).
 //
+// The state's you says who this window is, by the token in its address: the name of the person
+// in the capture client's people file (null for a shared token, and when none is needed), and their
+// role, "view" (watch only) or "control". remoteControl says whether it may control now.
+//
 // Media arrives in one of two ways, chosen by the capture client's video mode, unless a window
 // chose its own ("video" in its select message, or ?video= in the address):
 //   h264  a WebRTC session offered by the capture client: one H.264 track per stream, Opus audio
@@ -68,6 +72,9 @@ export const VIDEO_MODE = Object.freeze({ h264: 'h264', jpeg: 'jpeg' });
 
 /** layout (ScreenLayout). */
 export const LAYOUT = Object.freeze({ separate: 'separate', desktop: 'desktop' });
+
+/** you.role (PersonRole): what the token this window connected with lets it do. */
+export const ROLE = Object.freeze({ view: 'view', control: 'control' });
 
 /** sources[].kind (SourceKind): a screen, the whole desktop, a region of it (--region), a window (--window) or the camera. */
 export const SOURCE_KIND = Object.freeze({ screen: 'screen', desktop: 'desktop', region: 'region', window: 'window', camera: 'camera' });

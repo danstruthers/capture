@@ -11,7 +11,8 @@
     audio devices are recorded, redactions drawn with the mouse and paused screens and devices,
     pausing, stopping and starting the stream, switching between separate screens and the whole
     desktop, the overview of several PCs, reconnecting, and capture --stop. Before that, a recording
-    encrypted to a certificate made for the run, and capture --decrypt.
+    encrypted to a certificate made for the run, and capture --decrypt; and people with tokens of
+    their own (--people), with what each may do and the event log naming them.
 
     Almost every check is made on numbers and states the pages report (frames shown, codec,
     recording state, ...). Only the privacy checks look at the picture: that a redacted area
@@ -58,6 +59,7 @@ if (-not $edgeExe) { throw 'Microsoft Edge was not found.' }
 $work = New-WorkFolder 'capture-e2e'
 $config = Join-Path $work 'capture.json'
 $captureLog = Join-Path $work 'capture.log'
+$peopleLog = Join-Path $work 'people.log'
 
 # Viewers have to give this: a check below also makes sure that one without it is turned away.
 $token = "end-to-end-$([guid]::NewGuid().ToString('N'))"
@@ -311,6 +313,75 @@ function Test-EncryptedRecording {
     $shell = New-Object -ComObject Shell.Application
     $length = $shell.Namespace($decrypted)?.ParseName('secret.mp4')?.ExtendedProperty('System.Media.Duration')
     Assert-That 'and Windows reads it as a finished video of about the length recorded' ($length -gt 2e7 -and $length -lt 6e7) "length $length (100 ns units)"
+}
+
+# Checks people with tokens of their own (--people), on a capture client of its own on the next
+# port, recording, with a people file in the work folder: capture --new-token makes each token
+# and the line for the file; a person whose role is view is told who they are and may watch, not
+# control, over the WebSocket or POST /control; and the event log names the person whose role is
+# control as the one who paused (over the WebSocket) and put a marker in (over POST /control).
+function Test-People {
+    Write-Host 'People with tokens of their own'
+    $tokens = @{}
+    $entries = @()
+    $hashes = @()
+    foreach ($person in @(@{ Name = 'Alice Example'; Role = 'control' }, @{ Name = 'Training room'; Role = 'view' })) {
+        $out = Join-Path $work 'new-token.log'
+        $run = Start-Capture @('--new-token') $out -Wait
+        $text = Get-Content $out -Raw
+        $token = if ($text -match '(?m)^  ([A-Za-z0-9_-]+)\r?$') { $Matches[1] } else { '' }
+        $line = if ($text -match '(?m)^  (\{.*\})\r?$') { $Matches[1] } else { '' }
+        $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($token))).ToLowerInvariant()
+        Assert-That "capture --new-token prints a token for $($person.Name), and the line for the people file with its SHA-256" ($run.ExitCode -eq 0 -and $token.Length -ge 20 -and $line.Contains($hash)) "exit code $($run.ExitCode): $text"
+        $tokens[$person.Name] = $token
+        $hashes += $hash
+        $entries += $line.Replace('<their name>', $person.Name).Replace('"role": "view"', "`"role`": `"$($person.Role)`"")
+    }
+
+    $peopleFile = Join-Path $work 'people.json'
+    Set-Content -Path $peopleFile -Value "{ `"people`": [ $($entries -join ', ') ] }"
+    $port = $CapturePort + 1
+    $folder = Join-Path $work 'people'
+    $process = Start-Capture @('--config', $config, '--port', $port, '--people', $peopleFile, '--layout', 'desktop', '--output-dir', $folder, '-o', 'people.mp4', '--stats', '0', '--duration', '120', '--encoder', $Encoder) $peopleLog
+    $script:processes += $process
+    Wait-Port $port $process
+    $timeout = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(30))
+    $pause = '{"type":"command","target":"recording","action":"pause","reason":"pci","id":1}'
+    try {
+        $room = Connect-WebSocket "ws://127.0.0.1:$port/?token=$($tokens['Training room'])" $timeout.Token
+        $state = Receive-Message $room $timeout.Token | ConvertFrom-Json
+        Assert-That 'the state tells a person whose role is view their name and role, and that they may not control' ($state.you.name -eq 'Training room' -and $state.you.role -eq 'view' -and $state.remoteControl -eq $false) "you: $($state.you | ConvertTo-Json -Compress); remoteControl $($state.remoteControl)"
+        Send-Text $room $pause $timeout.Token
+        do { $message = Receive-Message $room $timeout.Token | ConvertFrom-Json } while ($message.type -ne 'error')
+        Assert-That 'their pause over the WebSocket is refused, naming them' ($message.message -like 'Training room may watch*') $message.message
+        $room.Dispose()
+        $posted = Invoke-WebRequest -Method Post -Uri "http://127.0.0.1:$port/control?token=$($tokens['Training room'])" -Body $pause -ContentType 'application/json' -SkipHttpErrorCheck
+        Assert-That 'and so is their POST /control' ($posted.StatusCode -eq 403) "status $($posted.StatusCode): $($posted.Content)"
+
+        $alice = Connect-WebSocket "ws://127.0.0.1:$port/?token=$($tokens['Alice Example'])" $timeout.Token
+        $state = Receive-Message $alice $timeout.Token | ConvertFrom-Json
+        Assert-That 'the state tells a person whose role is control their name and role' ($state.you.name -eq 'Alice Example' -and $state.you.role -eq 'control' -and $state.remoteControl -eq $true) "you: $($state.you | ConvertTo-Json -Compress)"
+        Send-Text $alice $pause $timeout.Token
+        do { $message = Receive-Message $alice $timeout.Token | ConvertFrom-Json } while (-not ($message.type -eq 'state' -and $message.recording.state -eq 'paused') -and $message.type -ne 'error')
+        Assert-That 'their pause over the WebSocket is carried out' ($message.type -eq 'state') $message.message
+        $alice.Dispose()
+        $mark = '{"type":"command","target":"recording","action":"mark","label":"people check"}'
+        $posted = Invoke-WebRequest -Method Post -Uri "http://127.0.0.1:$port/control?token=$($tokens['Alice Example'])" -Body $mark -ContentType 'application/json' -SkipHttpErrorCheck
+        Assert-That 'and so is their marker over POST /control' ($posted.StatusCode -eq 204) "status $($posted.StatusCode): $($posted.Content)"
+    }
+    finally {
+        $timeout.Dispose()
+        Start-Capture @('--stop', '--port', $port) -Wait | Out-Null
+        $process.WaitForExit(15000) | Out-Null
+    }
+
+    $eventLog = Get-ChildItem $folder -Filter '*.events.json' -ErrorAction SilentlyContinue | Select-Object -First 1
+    $events = if ($eventLog) { @((Get-Content $eventLog.FullName -Raw | ConvertFrom-Json).events) } else { @() }
+    $paused = $events | Where-Object type -eq 'pause' | Select-Object -First 1
+    $marker = $events | Where-Object type -eq 'marker' | Select-Object -First 1
+    Assert-That 'the event log names Alice Example as the one who paused and the one who put a marker in' ($paused.person -eq 'Alice Example' -and $paused.from -like 'Alice Example (a viewer at *' -and $marker.person -eq 'Alice Example' -and $marker.from -like 'Alice Example (an HTTP client at *') "pause from '$($paused.from)', marker from '$($marker.from)'"
+    $lines = @(Get-Content $peopleLog)
+    Assert-That 'the log says how many people may connect, never their hashes, and who connected' (($lines | Select-String -SimpleMatch '2 people may watch or control this capture client') -and ($lines | Select-String -SimpleMatch 'Alice Example connected from') -and -not ($lines | Select-String -SimpleMatch $hashes[0])) (@($lines | Select-String 'people|connected') -join ' / ')
 }
 
 # Starts the capture client and Edge, and attaches to the viewer page as 'main'.
@@ -972,6 +1043,7 @@ try {
     Test-HelpAndDeviceList
     Test-UnattendedRecording
     Test-EncryptedRecording
+    Test-People
     Start-Viewer
     Test-WebRtcStreams
     Test-Refusals
@@ -1016,7 +1088,7 @@ finally {
     Get-CimInstance Win32_Process -Filter "Name = 'msedge.exe'" | Where-Object { $_.CommandLine -like "*$work*" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
-    Complete-Run $work @($captureLog, "$captureLog.err", (Join-Path $work 'capture-2.log'), (Join-Path $work 'capture-2.log.err')) $KeepOutput
+    Complete-Run $work @($captureLog, "$captureLog.err", (Join-Path $work 'capture-2.log'), (Join-Path $work 'capture-2.log.err'), $peopleLog, "$peopleLog.err") $KeepOutput
 }
 
 exit $script:failures

@@ -9,6 +9,8 @@ namespace Capture.Output;
 // it is made of, errors, and WebRTC signaling; and the answer to GET /recordings.
 
 /// <summary>What the capture client is doing and what it offers.</summary>
+/// <param name="RemoteControl">Whether this client may control the capture: false with --no-remote-control, and for a token that may only watch.</param>
+/// <param name="You">Who this client is, by its token (<see cref="YouInfo"/>); filled in for each client as it is sent.</param>
 internal sealed record StateMessage(
     bool RemoteControl,
     ScreenLayout Layout,
@@ -18,7 +20,8 @@ internal sealed record StateMessage(
     IReadOnlyList<SourceInfo> Sources,
     AudioInfo Audio,
     CameraState Camera,
-    PrivacyInfo Privacy)
+    PrivacyInfo Privacy,
+    YouInfo? You = null)
 {
     /// <summary>The message's type, written first.</summary>
     [JsonPropertyOrder(-1)]
@@ -51,6 +54,11 @@ internal sealed record RecordingFileInfo(int Id, string Name, long Bytes, DateTi
 /// <param name="Viewers">Clients being sent media right now.</param>
 /// <param name="Clients">Clients connected.</param>
 internal sealed record StreamingInfo(StreamingState State, int Viewers, int Clients);
+
+/// <summary>Who a client is, as its token says: for the page to show, and to know what it may do.</summary>
+/// <param name="Name">The name of the person in the people file (--people) whose token it gave; null for the shared tokens (--token, --view-token), and when no token is needed.</param>
+/// <param name="Role">What its token lets it do: control (and watch), or view (watch only). Whether it may control now is <see cref="StateMessage.RemoteControl"/>, which --no-remote-control also turns off.</param>
+internal sealed record YouInfo(string? Name, PersonRole Role);
 
 /// <param name="BitrateKbps">The H.264 bit rate set for every stream; null when each stream's is worked out from its size and frame rate (each source says what it is).</param>
 internal sealed record VideoInfo(VideoMode Mode, int FrameRate, int JpegQuality, int? BitrateKbps = null);

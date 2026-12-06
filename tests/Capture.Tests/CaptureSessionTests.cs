@@ -262,7 +262,7 @@ public sealed class CaptureSessionTests : IDisposable
     }
 
     [FactNeeding(Needs.MediaFoundation)]
-    public void The_event_log_has_the_redactions_in_force_and_those_made_while_recording_with_who_asked()
+    public void The_event_log_has_the_redactions_in_force_and_those_made_while_recording_with_who_asked_and_their_name()
     {
         var machine = new FakeSessionHost(screens: 1);
         using (CaptureSession session = Session(machine))
@@ -270,7 +270,7 @@ public sealed class CaptureSessionTests : IDisposable
             session.Redact(new RedactRequest(RedactAction.Add, Area: new DesktopRect(320, 0, 320, 180), Kind: RedactionKind.Display));
             session.Start();
             WaitForFrames(machine.Screens);
-            using (RequestContext.Asking("a viewer"))
+            using (RequestContext.Asking("Alice Smith (a viewer at 10.0.0.5:50123)", "Alice Smith"))
             {
                 session.Redact(new RedactRequest(RedactAction.Add, Area: new DesktopRect(0, 0, 100, 100), Kind: RedactionKind.Pci));
             }
@@ -283,7 +283,9 @@ public sealed class CaptureSessionTests : IDisposable
         Assert.Equal(["begin", "redact", "redact", "sound", "pause-screen"], events.Select(e => e.GetProperty("type").GetString()));
         Assert.Equal(0, events[1].GetProperty("time").GetDouble()); // in force when the file began
         Assert.False(events[1].TryGetProperty("from", out _));
-        Assert.Equal("a viewer", events[2].GetProperty("from").GetString());
+        Assert.Equal("Alice Smith (a viewer at 10.0.0.5:50123)", events[2].GetProperty("from").GetString());
+        Assert.Equal("Alice Smith", events[2].GetProperty("person").GetString()); // the name alone, for programs that read the log
+        Assert.False(events[4].TryGetProperty("person", out _));
         Assert.Equal("pci", events[2].GetProperty("redaction").GetProperty("kind").GetString());
         Assert.Equal("the sound muted", events[3].GetProperty("text").GetString());
         Assert.Equal(1, events[4].GetProperty("screen").GetInt32());

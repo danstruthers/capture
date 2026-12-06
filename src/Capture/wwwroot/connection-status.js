@@ -1,10 +1,11 @@
 // Where the connection to the capture client stands, worked out in one place: the status line
 // under the page title and the placeholder over the stage both say it, each in its own words, and
-// the overview of several PCs (overview.js) goes by the same stages and waits for each PC.
-// Nothing here touches the page, so it can be tested without one.
+// the overview of several PCs (overview.js) goes by the same stages and waits for each PC. Who the
+// window is connected as is worked out here too, for beside the status line. Nothing here touches
+// the page, so it can be tested without one.
 
 import { sentence } from './format.js';
-import { PAUSED, STOPPED, VIDEO_MODE } from './protocol.js';
+import { PAUSED, ROLE, STOPPED, VIDEO_MODE } from './protocol.js';
 
 /** How long to wait before trying again after <attempts> failures in a row: connecting, or asking for a WebRTC session. */
 const RETRY_SECONDS = [1, 2, 5, 10];
@@ -124,5 +125,23 @@ export function describeConnection(c) {
     phase,
     status,
     placeholder: { hidden: c.hasSession && !!c.state && c.tiles > 0, title, text },
+  };
+}
+
+/**
+ * Who this window is connected as, for beside the status line: the name of the person in the
+ * capture client's people file whose token is in its address (the state's you), and whether they
+ * may only watch. Null when there is no state, or the token is a shared one (or none is needed).
+ * @returns {{text: string, title: string}|null}
+ */
+export function describeYou(state) {
+  const name = state?.you?.name;
+  if (!name) {
+    return null;
+  }
+  const watchOnly = state.you.role === ROLE.view;
+  return {
+    text: watchOnly ? `${name} · watch only` : name,
+    title: `Connected with ${name}'s own token, from the capture client's people file${watchOnly ? ': it may watch, not control' : ''}.`,
   };
 }

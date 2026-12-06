@@ -55,6 +55,10 @@ can stop reading or fail: who is let in (the token, the limit on clients), what 
 up front and later, what a slow viewer is sent (the newest picture of each stream, the last
 second of audio), letting go of a viewer that stopped reading or whose send failed, remote
 control and its refusals, and that a real WebRTC offer names the stream of each video section.
+People with tokens of their own (`PeopleTests`) are tested the same way: what the people file
+holds and refuses, who a token is beside the shared tokens, the file read again as it changes,
+someone taken out of it or given a lower role being disconnected, and the state and the requests
+of a person naming them.
 The sound over WebRTC is tested too: the Opus encoder (a sound comes back from Concentus's
 decoder as it went in), the offer (Opus first, as `opus/48000/2`, then G.711), and, with a
 SIPSorcery peer on 127.0.0.1 in the browser's place, that a session whose browser takes Opus is
@@ -100,7 +104,9 @@ check fails it shows the logs and keeps its output folder.
 
 Before that it runs the capture client on its own: `--help` and `--list-devices`, and a recording
 with no server that stops by itself (`--duration 5 --segment 2`), checking the exit code, that
-every segment was saved and said so, and the status line. It also checks the page's own helpers
+every segment was saved and said so, and the status line; and one with a people file, whose
+people get their tokens from `capture --new-token`, checking that one whose role is view may not
+control and that the event log names the one who paused. It also checks the page's own helpers
 (`format.js`, `protocol.js`), that viewers which vanish without closing are let go, and that the
 page met no JavaScript error in the whole run.
 
@@ -141,6 +147,7 @@ src/Capture/              the capture client
   ControlPipe.cs          the named pipe behind capture --pause, --resume and --mark
   StopSignal.cs           the named event behind capture --stop
   DecryptCommand.cs       capture --decrypt
+  NewTokenCommand.cs      capture --new-token
   PauseHotkey.cs          --pause-key
   SessionEndWatcher.cs    finishes the files when Windows signs out or shuts down
   DesktopWindows.cs       the windows on the desktop, for --window and the privacy rules (WindowMatch.cs)
@@ -159,7 +166,8 @@ src/Capture/              the capture client
                           EncryptedFile.cs, RecordingSink.cs, EncryptionRecipient.cs); the web server
                           (StreamServer.cs: Kestrel; ServerCertificate.cs: TLS), the HTTP endpoints, one connection per viewer
                           (ViewerConnection.cs), WebRTC sessions and RTP; the protocol (ViewerProtocol.cs,
-                          ViewerMessages.cs, ViewerRequests.cs); tokens and origins (ViewerAccess.cs)
+                          ViewerMessages.cs, ViewerRequests.cs); tokens and origins (ViewerAccess.cs); the
+                          people file (PeopleList.cs, read again as it changes by PeopleFile.cs)
   Interop/                helpers over TerraFX's declarations: COM, Media Foundation, Direct3D, Core Audio
                           (Wasapi.cs), display configuration, Win32, HRESULTs
   wwwroot/                the viewer page (index.html, viewer.js and its modules, protocol.js) and the

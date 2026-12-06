@@ -147,6 +147,8 @@ internal sealed class Options
                 (o, name, value) => o.Token = ParseToken(name, value)),
             Value("--view-token", "<secret>", "A second token, with which viewers may only watch: not control the capture, download recordings or POST /control (GET /health and /metrics take either token). Written like --token, and different from it. With it, a --token is made up at each start unless given.",
                 (o, name, value) => o.ViewToken = ParseToken(name, value)),
+            Value("--people", "<file>", "A people file: each person who may connect, with a name, a role (view: watch only; control: watch and control) and only the SHA-256 of a token of their own (capture --new-token makes one). The log, the recordings' event logs and the viewer page then name who connected and who asked for what. It is read again when it changes: editing it adds, changes or revokes someone. Without --token beside it, no shared token is made up. none for no people file.",
+                (o, name, value) => o.People = IsNone(value) ? null : ParseFile(name, value)),
             Value("--cert", "<file>", $"Serve HTTPS and WSS, and nothing unencrypted, with this certificate: a .pfx file with its private key. Its password is --cert-password, or the {CertificatePasswordVariable} environment variable. With --decrypt, the certificate whose private key decrypts.",
                 (o, name, value) => o.CertificateFile = ParseFile(name, value)),
             Value("--cert-password", "<password>", $"The password of the --cert file. Setting the {CertificatePasswordVariable} environment variable instead keeps it off the command line.",
@@ -184,6 +186,8 @@ internal sealed class Options
             Switch("--resume", "Resume the recording of the capture client that listens on --port", (o, on) => o.ResumeRequest = on, commandLineOnly: true),
             Value("--mark", "<label>", "Put a marker in the recording of the capture client that listens on --port, with this label (its files' event logs have it)",
                 (o, name, value) => o.MarkRequest = ParseText(name, value), commandLineOnly: true),
+            Switch("--new-token", "Make a new token for a person in the --people file, and print it with the line to add to the file (its SHA-256), then end. The token is shown only this once.",
+                (o, on) => o.NewTokenRequest = on, commandLineOnly: true),
             List("--decrypt", "<file>", $"Decrypt recordings and event logs made with --encrypt-to (name.mp4.enc, name.events.json.enc; more files can follow), each to its name without .enc, beside it or in --output-dir, then end. The private key is that of --cert (a .pfx file) or --cert-thumbprint, or else of the certificate the file names, in \"My\" of the current user, then of the computer. capture.json is not read. Exits with {DecryptCommand.UnfinishedExitCode} if a file was never finished (it is decrypted up to where it ends), 1 if one could not be decrypted.",
                 (o, name, value) => o.DecryptFiles.Add(ParseFile(name, value)), o => o.DecryptFiles.Clear(), commandLineOnly: true),
             Switch("--list-devices", "List screens, cameras, audio devices and H.264 encoders", (o, on) => o.ListDevices = on, commandLineOnly: true),
@@ -358,6 +362,13 @@ internal sealed class Options
     /// </summary>
     public string? ViewToken { get; private set; }
 
+    /// <summary>
+    /// --people: the people file, as a full path; null for none. It lists people with tokens of
+    /// their own, each with a role (<see cref="Output.PeopleFile"/>); with it, no full
+    /// <see cref="Token"/> is made up when none was set.
+    /// </summary>
+    public string? People { get; private set; }
+
     /// <summary>The environment variable that holds the --cert file's password when --cert-password does not.</summary>
     public const string CertificatePasswordVariable = "CAPTURE_CERT_PASSWORD";
 
@@ -415,6 +426,9 @@ internal sealed class Options
     /// <summary>--mark: put a marker with this label in the recording of the capture client running on <see cref="Port"/> instead of starting one.</summary>
     public string? MarkRequest { get; private set; }
 
+    /// <summary>--new-token: print a new token for a person in the people file, and its SHA-256, instead of starting (<see cref="NewTokenCommand"/>).</summary>
+    public bool NewTokenRequest { get; private set; }
+
     /// <summary>--pause-key: the key that pauses and resumes the recording from any program; null for none.</summary>
     public PauseKey? PauseKey { get; private set; }
 
@@ -467,9 +481,11 @@ internal sealed class Options
         bool help = args.Any(argument => ByName.TryGetValue(argument, out var known)
             && (known.Option.Names.Contains("--help") || known.Option.Names.Contains("--version")));
 
-        // Nor does decrypting, which a capture.json meant for recording (its server's --cert, say) would only confuse.
+        // Nor does decrypting, which a capture.json meant for recording (its server's --cert, say) would only
+        // confuse, nor making a token, which needs nothing from it.
         bool decrypting = args.Any(IsDecrypt);
-        string? configFile = help || decrypting ? null : FindConfigFile(args);
+        bool newToken = args.Contains("--new-token");
+        string? configFile = help || decrypting || newToken ? null : FindConfigFile(args);
         var options = new Options
         {
             ConfigFile = configFile,
@@ -1071,7 +1087,7 @@ internal sealed class Options
 
     private void Validate()
     {
-        if (Help || ShowVersion)
+        if (Help || ShowVersion || NewTokenRequest)
         {
             return;
         }

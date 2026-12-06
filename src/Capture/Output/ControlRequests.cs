@@ -26,9 +26,10 @@ internal static class ControlRequests
     /// Reads a control request from its JSON text and carries it out. Returns null when it was
     /// done, or the error to answer with. Never throws.
     /// </summary>
-    /// <param name="from">Who sent it, for the log: "an HTTP client at ...", "this PC's command line".</param>
+    /// <param name="from">Who sent it, for the log and the event logs: "Alice Smith (an HTTP client at ...)", "this PC's command line".</param>
+    /// <param name="person">The name of the person in the people file whose token it came with, for the event logs; null for none.</param>
     /// <param name="id">The request's "id", if it could be read, for the answer.</param>
-    public static ControlError? Handle(string json, IRemoteControl control, string from, out JsonElement? id)
+    public static ControlError? Handle(string json, IRemoteControl control, string from, out JsonElement? id, string? person = null)
     {
         id = null;
         ControlRequest request;
@@ -41,16 +42,17 @@ internal static class ControlRequests
             return Unreadable(ex, from);
         }
 
-        return Handle(request, control, from);
+        return Handle(request, control, from, person);
     }
 
     /// <summary>Carries out a control request that has been read. Returns null when it was done, or the error to answer with. Never throws.</summary>
-    /// <param name="from">Who sent it, for the log: a viewer's name, "an HTTP client at ...", "this PC's command line".</param>
-    public static ControlError? Handle(ControlRequest request, IRemoteControl control, string from)
+    /// <param name="from">Who sent it, for the log and the event logs: "a viewer at ...", "Alice Smith (an HTTP client at ...)", "this PC's command line".</param>
+    /// <param name="person">The name of the person in the people file whose token it came with, for the event logs; null for none.</param>
+    public static ControlError? Handle(ControlRequest request, IRemoteControl control, string from, string? person = null)
     {
         try
         {
-            using RequestContext.Scope asking = RequestContext.Asking(from); // the recordings' event logs say who asked
+            using RequestContext.Scope asking = RequestContext.Asking(from, person); // the recordings' event logs say who asked
             string text = request.ToString();
             Log.Info($"Remote control from {from}: {(text.Length > MaxLoggedRequestLength ? $"{text[..MaxLoggedRequestLength]}..." : text)}");
             switch (request)

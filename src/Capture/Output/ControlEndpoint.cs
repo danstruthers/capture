@@ -10,10 +10,11 @@ namespace Capture.Output;
 /// a payment page that pauses the recording while card details are taken): POST /control?token=...
 /// with one request as the body, in the same JSON as over the WebSocket, such as
 /// <c>{"type":"command","target":"recording","action":"pause","reason":"pci"}</c>. Only for the
-/// clients that may control the capture (<see cref="ViewerAccess"/>): with the full token, not the
-/// view-only one. The answer is 204 when it was done; otherwise the error message the WebSocket
-/// would send, as JSON, with 400 for a request that could not be understood, 409 for one that was
-/// refused, 500 for one that failed, and 403 for a client that may not ask.
+/// clients that may control the capture (<see cref="ViewerAccess"/>): with the full token or the
+/// token of a person whose role is control, not the view-only one; the log and the event logs name
+/// the person who asked. The answer is 204 when it was done; otherwise the error message the
+/// WebSocket would send, as JSON, with 400 for a request that could not be understood, 409 for one
+/// that was refused, 500 for one that failed, and 403 for a client that may not ask.
 /// </summary>
 internal static class ControlEndpoint
 {
@@ -26,17 +27,19 @@ internal static class ControlEndpoint
     public static bool Handles(string path) => path.Equals(Path, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>What to answer a POST with: the status, and the body (null for none).</summary>
-    /// <param name="from">Who asked, for the log.</param>
+    /// <param name="from">Where the request came from, for the log and the event logs: "an HTTP client at ...". The person whose token it gave is added.</param>
     /// <param name="thisPc">This PC's names; <see cref="ViewerAccess.ThisPcNames"/> unless a test says otherwise.</param>
     internal static (int Status, string? Body) Decide(string body, string? token, string? origin, string? host, StreamSettings settings, IRemoteControl control, string from, IReadOnlySet<string>? thisPc = null)
     {
-        if (ViewerAccess.Refusal("control requests", token, origin, host, settings, thisPc) is { } refused)
+        ClientIdentity who = ViewerAccess.IdentityOf(token, settings);
+        string asking = who.Describe(from); // "Alice Smith (an HTTP client at ...)"
+        if (ViewerAccess.Refusal("control requests", who, origin, host, settings, thisPc) is { } refused)
         {
-            AppLog.Warn($"Refused a control request from {from}: {refused}");
+            AppLog.Warn($"Refused a control request from {asking}: {refused}");
             return (403, ViewerProtocol.Error(refused, code: ErrorCodes.Refused));
         }
 
-        return ControlRequests.Handle(body, control, from, out JsonElement? id) switch
+        return ControlRequests.Handle(body, control, asking, out JsonElement? id, who.Name) switch
         {
             null => (204, null),
             { Code: not null } error => (400, ViewerProtocol.Error(error.Message, id, error.Code)),

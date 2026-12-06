@@ -22,41 +22,85 @@ internal enum ViewerRights
 }
 
 /// <summary>
+/// Who a client is, as its token says: a person in the people file (--people), or whoever has the
+/// shared token (--token) or the view-only token (--view-token); and so what it may do.
+/// </summary>
+/// <param name="Name">The person's name from the people file; null for the shared tokens, and when no token is needed.</param>
+/// <param name="Rights">What its token lets it do.</param>
+/// <param name="Description">How the log names its token: "Alice Smith", "the shared token", "the view-only token".</param>
+internal sealed record ClientIdentity(string? Name, ViewerRights Rights, string Description)
+{
+    /// <summary>A client that gave no token of this capture client's, when one is needed.</summary>
+    public static ClientIdentity Nobody { get; } = new(null, ViewerRights.None, "no token of this capture client's");
+
+    /// <summary>Any client, when the capture client needs no token at all.</summary>
+    public static ClientIdentity Anyone { get; } = new(null, ViewerRights.Control, "no token (none is needed)");
+
+    /// <summary>Whoever has the shared token (--token).</summary>
+    public static ClientIdentity SharedToken { get; } = new(null, ViewerRights.Control, "the shared token");
+
+    /// <summary>Whoever has the view-only token (--view-token).</summary>
+    public static ClientIdentity ViewOnlyToken { get; } = new(null, ViewerRights.Watch, "the view-only token");
+
+    /// <summary>The person in the people file whose token it gave; null for the others.</summary>
+    public Person? Person { get; init; }
+
+    /// <summary>What the page is told it is: <see cref="PersonRole.Control"/> for a token that may control, otherwise <see cref="PersonRole.View"/>.</summary>
+    public PersonRole Role => Rights == ViewerRights.Control ? PersonRole.Control : PersonRole.View;
+
+    /// <summary>A person in the people file, with the rights of their role.</summary>
+    public static ClientIdentity Of(Person person) =>
+        new(person.Name, person.Role == PersonRole.Control ? ViewerRights.Control : ViewerRights.Watch, person.Name) { Person = person };
+
+    /// <summary>Who asked, for the log and the event logs: "Alice Smith (a viewer at 10.0.0.5:50123)" for a person; otherwise <paramref name="from"/> as it is.</summary>
+    /// <param name="from">Where the request came from: "a viewer at ...", "an HTTP client at ...".</param>
+    public string Describe(string from) => Name is null ? from : $"{Name} ({from})";
+}
+
+/// <summary>
 /// Who may connect, and who may use what the server offers beyond watching. A page may open the
 /// WebSocket if it is this capture client's own or from an origin given with --allow-origin
 /// (<see cref="IsOriginAllowed"/>), and a client needs a token if there is one: the full token
-/// (--token) for everything, the view-only token (--view-token) to watch (<see cref="RightsOf"/>).
+/// (--token) for everything, the view-only token (--view-token) to watch, and each person's own
+/// token in the people file (--people) for what their role allows (<see cref="IdentityOf"/>).
 /// Over HTTP (the recordings, and control requests) a client also has to be one that could
 /// control the capture over the WebSocket: it reached this server by an IP address, localhost or
-/// this PC's name (or is a page from an origin given with --allow-origin), it gave the full
-/// token, and remote control is on (<see cref="Refusal"/>).
+/// this PC's name (or is a page from an origin given with --allow-origin), it gave a token that
+/// may control, and remote control is on (<see cref="Refusal"/>).
 /// </summary>
 internal static class ViewerAccess
 {
     /// <summary>
-    /// What a client that gave <paramref name="token"/> may do: everything when the capture client
-    /// has no token at all; otherwise everything with the full token, watch with the view-only one,
-    /// and nothing with any other or none.
+    /// Who a client that gave <paramref name="token"/> is, and so what it may do: anything when the
+    /// capture client has no token and no people file; otherwise everything with the full token,
+    /// watch with the view-only one, what their role allows with a person's own, and nothing with
+    /// any other or none.
     /// </summary>
-    public static ViewerRights RightsOf(string? token, StreamSettings settings)
+    public static ClientIdentity IdentityOf(string? token, StreamSettings settings)
     {
-        if (settings.Token is null && settings.ViewToken is null)
+        PeopleList? people = settings.People?.Current;
+        if (settings.Token is null && settings.ViewToken is null && people is null)
         {
-            return ViewerRights.Control;
+            return ClientIdentity.Anyone;
         }
 
-        // Both compared, whichever matches, so that the time taken says nothing about which one it was.
+        // Every token compared, whichever matches, so that the time taken says nothing about which one it was.
         bool full = settings.Token is { } expected && TokenMatches(token, expected);
         bool view = settings.ViewToken is { } viewOnly && TokenMatches(token, viewOnly);
-        return full ? ViewerRights.Control : view ? ViewerRights.Watch : ViewerRights.None;
+        Person? person = people?.Find(token);
+        return full ? ClientIdentity.SharedToken
+            : view ? ClientIdentity.ViewOnlyToken
+            : person is not null ? ClientIdentity.Of(person)
+            : ClientIdentity.Nobody;
     }
 
     /// <summary>Why a client may not use <paramref name="what"/> ("the recordings"); null when it may.</summary>
+    /// <param name="who">Who the client is, by its token (<see cref="IdentityOf"/>).</param>
     /// <param name="origin">The Origin header: present when a page asked (fetch), absent for a link followed or a program.</param>
     /// <param name="host">The Host header: how the client reached this server.</param>
     /// <param name="thisPc">This PC's names; <see cref="ThisPcNames"/> unless a test says otherwise.</param>
-    /// <param name="needsControl">Whether it changes or hands over something (not just reads the status), so that the full token and remote control are needed.</param>
-    public static string? Refusal(string what, string? token, string? origin, string? host, StreamSettings settings, IReadOnlySet<string>? thisPc = null, bool needsControl = true)
+    /// <param name="needsControl">Whether it changes or hands over something (not just reads the status), so that a token that may control and remote control are needed.</param>
+    public static string? Refusal(string what, ClientIdentity who, string? origin, string? host, StreamSettings settings, IReadOnlySet<string>? thisPc = null, bool needsControl = true)
     {
         bool reachable = origin is { Length: > 0 }
             ? IsOriginAllowed(origin, host, settings.AllowedOrigins, thisPc, settings.Secure)
@@ -66,15 +110,16 @@ internal static class ViewerAccess
             return $"{Capitalized(what)} are served only to this capture client's own page, opened by an IP address, localhost or this PC's name, to a program that reached it so, or to a page from an origin given with --allow-origin.";
         }
 
-        ViewerRights rights = RightsOf(token, settings);
-        if (rights == ViewerRights.None)
+        if (who.Rights == ViewerRights.None)
         {
             return $"{Capitalized(what)} need this capture client's token: add ?token=... as in the address it shows at startup.";
         }
 
-        if (needsControl && rights == ViewerRights.Watch)
+        if (needsControl && who.Rights == ViewerRights.Watch)
         {
-            return $"The view-only token lets a client watch this capture client, not use {what}.";
+            return who.Name is { } name
+                ? $"{name} may watch this capture client, not use {what} (their role in the people file is view)."
+                : $"The view-only token lets a client watch this capture client, not use {what}.";
         }
 
         return settings.RemoteControl || !needsControl ? null : $"Viewers may only watch this capture client (--no-remote-control), not use {what}.";
@@ -156,7 +201,7 @@ internal static class ViewerAccess
     public static bool TokenMatches(string? given, string expected) =>
         given is not null && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(expected));
 
-    /// <summary>A token for viewers when none was set (or only a view-only one): 128 random bits, in characters that need no escaping in a URL.</summary>
+    /// <summary>A new token: for viewers when none was set (or only a view-only one), and for a person in the people file (capture --new-token). 128 random bits, in characters that need no escaping in a URL.</summary>
     public static string NewToken() =>
         Convert.ToBase64String(RandomNumberGenerator.GetBytes(16)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 

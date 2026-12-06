@@ -49,19 +49,21 @@ internal sealed class ViewerConnection
     private volatile int _ownMode = -1; // a VideoMode this viewer chose for itself; -1: the server's
     private volatile int _pictureIntervalMs; // the least time between two pictures of a stream (select's maxFps); 0: no limit
     private volatile bool _closed;
+    private volatile ClientIdentity _identity;
     private volatile bool _overflowed; // MaxQueuedTextMessages reached
     private long _sendingSince;        // Environment.TickCount64 when the send in progress began; 0 when not sending
     private int _heldPictureWaitMs = Timeout.Infinite; // the sender thread's own: how long until a picture held back for maxFps may go; Timeout.Infinite when none waits
 
-    /// <param name="mayControl">
-    /// Whether the viewer gave the full token, so that it may control the capture (if remote
-    /// control is on); false for the view-only token, with which it may only watch.
+    /// <param name="identity">
+    /// Who the viewer is, by its token (<see cref="ViewerAccess.IdentityOf"/>): whether it may
+    /// control the capture (if remote control is on) or only watch, and the person in the people
+    /// file it is, if any. Anyone, with every right, unless given.
     /// </param>
-    public ViewerConnection(StreamServer server, IViewerSocket socket, bool mayControl = true)
+    public ViewerConnection(StreamServer server, IViewerSocket socket, ClientIdentity? identity = null)
     {
         _server = server;
         _socket = socket;
-        MayControl = mayControl;
+        _identity = identity ?? ClientIdentity.Anyone;
 
         // A viewer can say up front what it wants (?select=screen2&audio=0), so it is never sent anything else.
         if (socket.QueryValue("select") is { } select)
@@ -89,14 +91,29 @@ internal sealed class ViewerConnection
         new Thread(SendLoop) { IsBackground = true, Name = "websocket-sender" }.Start();
     }
 
-    /// <summary>The viewer's address and port, for the log.</summary>
-    public string Name => _socket.RemoteEndPoint;
+    /// <summary>The viewer's address and port: "10.0.0.5:50123".</summary>
+    public string Address => _socket.RemoteEndPoint;
+
+    /// <summary>The viewer, for the log: its address, after the name of the person it is, if any ("Alice Smith (10.0.0.5:50123)").</summary>
+    public string Name => Identity.Name is { } person ? $"{person} ({Address})" : Address;
 
     /// <summary>
-    /// Whether this viewer's token lets it control the capture: false for the view-only token. The
-    /// state it is sent says it cannot control (remoteControl false), so that its page offers no controls.
+    /// Who the viewer is, by its token. Replaced when the people file changes the person's name or
+    /// gives them more to do (<see cref="StreamServer"/>); a viewer whose person was removed, or may
+    /// do less, is disconnected instead.
     /// </summary>
-    public bool MayControl { get; }
+    public ClientIdentity Identity
+    {
+        get => _identity;
+        internal set => _identity = value;
+    }
+
+    /// <summary>
+    /// Whether this viewer's token lets it control the capture: false for the view-only token and a
+    /// person whose role is view. The state it is sent says it cannot control (remoteControl false),
+    /// so that its page offers no controls.
+    /// </summary>
+    public bool MayControl => Identity.Rights == ViewerRights.Control;
 
     /// <summary>How this viewer gets its video: the mode it chose for itself, or else the capture client's.</summary>
     public VideoMode Mode => _ownMode < 0 ? _server.Mode : (VideoMode)_ownMode;
@@ -533,13 +550,19 @@ internal sealed class ViewerConnection
             return;
         }
 
-        if (!MayControl)
+        ClientIdentity who = Identity;
+        if (who.Rights != ViewerRights.Control)
         {
-            SendText(ViewerProtocol.Error("This viewer connected with the view-only token: it may watch, not control the capture client.", id));
+            SendText(ViewerProtocol.Error(
+                who.Name is { } name
+                    ? $"{name} may watch this capture client, not control it (their role in the people file is view)."
+                    : "This viewer connected with the view-only token: it may watch, not control the capture client.",
+                id));
             return;
         }
 
-        if (ControlRequests.Handle(request, _server.Control, Name) is { } error)
+        // The log and the recordings' event logs say who asked: "Alice Smith (a viewer at 10.0.0.5:50123)".
+        if (ControlRequests.Handle(request, _server.Control, who.Describe($"a viewer at {Address}"), who.Name) is { } error)
         {
             SendText(ViewerProtocol.Error(error.Message, id, error.Code));
         }

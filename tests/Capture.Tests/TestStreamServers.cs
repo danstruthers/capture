@@ -15,6 +15,7 @@ internal sealed class TestStreamServers : IDisposable
     /// <param name="viewToken">The view-only token, if there is one.</param>
     /// <param name="certificate">The certificate to serve HTTPS and WSS with, if any.</param>
     /// <param name="allowedOrigins">The origins given with --allow-origin; none unless given.</param>
+    /// <param name="people">The people file, if there is one.</param>
     public StreamServer Create(
         string? token = null,
         bool remoteControl = true,
@@ -25,9 +26,10 @@ internal sealed class TestStreamServers : IDisposable
         int port = 8081,
         string? viewToken = null,
         X509Certificate2? certificate = null,
-        IReadOnlyList<string>? allowedOrigins = null)
+        IReadOnlyList<string>? allowedOrigins = null,
+        PeopleFile? people = null)
     {
-        var settings = new StreamSettings(IPAddress.Loopback, port, allowedOrigins ?? [], null, H264Profile.Baseline, remoteControl, token, viewToken, certificate);
+        var settings = new StreamSettings(IPAddress.Loopback, port, allowedOrigins ?? [], null, H264Profile.Baseline, remoteControl, token, viewToken, certificate, people);
         var server = new StreamServer(settings, control ?? new FakeRemoteControl(), StreamingState.Streaming, mode, hasAudio)
         {
             StuckSendLimit = stuckSendLimit ?? TimeSpan.FromSeconds(10),

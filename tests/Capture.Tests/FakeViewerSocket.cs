@@ -134,6 +134,9 @@ internal sealed class FakeRemoteControl : IRemoteControl
 {
     public ConcurrentQueue<object> Requests { get; } = new();
 
+    /// <summary>Who asked for each request, as the event logs would note it: <see cref="RequestContext.From"/> and <see cref="RequestContext.Person"/>.</summary>
+    public ConcurrentQueue<(string? From, string? Person)> Askers { get; } = new();
+
     /// <summary>Set to refuse every request with this message.</summary>
     public string? Refusal { get; set; }
 
@@ -175,6 +178,7 @@ internal sealed class FakeRemoteControl : IRemoteControl
     private void Handle(object request)
     {
         Requests.Enqueue(request);
+        Askers.Enqueue((RequestContext.From, RequestContext.Person));
         if (Refusal is { } refusal)
         {
             throw new RefusedException(refusal);

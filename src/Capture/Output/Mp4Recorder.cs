@@ -725,12 +725,13 @@ internal sealed class Mp4Recorder : IDisposable
         long now = _pauses.Clock.Now;
         DateTimeOffset at = DateTimeOffset.Now;
         string? from = @event.From ?? RequestContext.From;
+        string? person = @event.From is null ? RequestContext.Person : @event.Person;
         foreach (Track track in _tracks)
         {
             if (track.Segment is { } segment)
             {
                 double time = Math.Max(0, segment.FileTime(now)) / (double)MediaClock.TicksPerSecond;
-                segment.Journal.Add(@event with { Time = Math.Round(time, 3), At = at, From = from });
+                segment.Journal.Add(@event with { Time = Math.Round(time, 3), At = at, From = from, Person = person });
             }
         }
     }

@@ -176,6 +176,14 @@
   // token is always needed, and made up at each start unless "token" is set.
   // "viewToken": "another-long-secret",
 
+  // A people file: each person who may connect, with their name, a role ("view": watch only;
+  // "control": watch and control) and only the SHA-256 of a token of their own, so that the log,
+  // the recordings' event logs and the viewer page name who did what. capture --new-token makes a
+  // token and the line for the file. It is read again when it changes: edit it to add, change or
+  // revoke someone. Several PCs can share one file, on a share (\\server\share\people.json).
+  // Without "token" beside it, no shared token is made up. The README's Security has the rest.
+  // "people": "C:\\Capture\\people.json",
+
   // Serve the page and the WebSocket over HTTPS and WSS, and nothing unencrypted, with this
   // certificate: a .pfx file with its private key, and its password (or leave "certPassword" out
   // and set the CAPTURE_CERT_PASSWORD environment variable). Instead of both, a certificate in

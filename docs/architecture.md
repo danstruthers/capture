@@ -154,6 +154,29 @@ whether a file an earlier run left was finished from the types of its records al
 (`EncryptedFile.IsComplete`). `capture --decrypt` (`DecryptCommand.cs`) needs nothing of Media
 Foundation or the rest of the capture client.
 
+## Who may connect
+
+A client gives a token in the address it connects to (`?token=`). `ViewerAccess.IdentityOf` says
+who that makes it (`ClientIdentity`): whoever has the shared token (`--token`) or the view-only
+token (`--view-token`), or a person in the people file (`--people`, `PeopleList.cs`), with a name
+and a role, view or control. The file holds only the SHA-256 of each person's token: a token given
+is hashed, and the hash compared with every person's with `CryptographicOperations.FixedTimeEquals`,
+whichever matches, as the shared tokens are compared. A connection keeps its identity
+(`ViewerConnection.Identity`): the state it is sent says who it is (`you`) and whether it may
+control (`remoteControl`), and its requests are carried out as coming from the person
+(`RequestContext.Asking(from, person)`), which is how the recordings' event logs name them
+(`RecordingEvent.From` and `Person`). `POST /control`, the downloads and `/health` work out the
+identity for each request.
+
+`PeopleFile.cs` reads the file again when it changes: a FileSystemWatcher says when it may have,
+and its time and size are looked at every 10 seconds besides, since a watcher misses changes on a
+network share; a burst of changes is read once, half a second after the last. A valid change
+replaces the list, and the server (`StreamServer.OnPeopleChanged`) disconnects each client whose
+person is gone or whose role went down, and gives the others their new name or role. A change
+with a mistake in it is warned about once and changes nothing. `capture --new-token`
+(`NewTokenCommand.cs`) makes a token the way the capture client makes up its own, and prints its
+SHA-256 for the file.
+
 ## The viewer page
 
 The viewer is one static page in `src/Capture/wwwroot`: HTML, CSS and a few JavaScript modules,

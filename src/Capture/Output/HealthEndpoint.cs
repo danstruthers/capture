@@ -13,6 +13,7 @@ namespace Capture.Output;
 /// <param name="FreeBytes">Free space where the recordings go; null when it cannot be told.</param>
 /// <param name="Problems">What is wrong now, for people: a stream that cannot be captured, a recording that stopped by itself, a device lost, little room left, recordings that have waited long to be moved off the PC.</param>
 /// <param name="Offload">How moving the finished recordings off the PC (--copy-to) is doing; null without it.</param>
+/// <param name="Connected">Who is connected to the WebSocket, by name (null for the shared tokens) and role.</param>
 internal sealed record HealthReport(
     string Status,
     string Version,
@@ -23,7 +24,13 @@ internal sealed record HealthReport(
     int Clients,
     long? FreeBytes,
     IReadOnlyList<string> Problems,
-    OffloadReport? Offload = null);
+    OffloadReport? Offload = null,
+    IReadOnlyList<ConnectedClient>? Connected = null);
+
+/// <summary>A client connected to the WebSocket, as GET /health lists it.</summary>
+/// <param name="Name">The name of the person in the people file (--people) whose token it gave; null for the shared tokens, and when no token is needed.</param>
+/// <param name="Role">What its token lets it do: control (and watch), or view (watch only).</param>
+internal sealed record ConnectedClient(string? Name, PersonRole Role);
 
 /// <summary>The offloading's part of GET /health (<see cref="OffloadStatus"/>).</summary>
 /// <param name="Destination">Where the files go (--copy-to).</param>
@@ -36,9 +43,9 @@ internal sealed record OffloadReport(string Destination, OffloadMode Mode, int W
 
 /// <summary>
 /// The capture client's health and running totals over HTTP, for monitoring many PCs: GET /health
-/// (<see cref="HealthReport"/> as JSON: 200 when all is well, 503 when something is wrong) and
+/// (<see cref="HealthReport"/> as JSON, with who is connected: 200 when all is well, 503 when something is wrong) and
 /// GET /metrics (the same and each stream's running totals, in the Prometheus text format). They
-/// only read, so remote control does not have to be on and the view-only token will do; the token
+/// only read, so remote control does not have to be on and a token that may only watch will do; the token
 /// and the address checks apply as for everything else (<see cref="ViewerAccess"/>). A page from an
 /// origin given with --allow-origin may read the answers (CORS).
 /// </summary>
@@ -59,7 +66,8 @@ internal static class HealthEndpoint
 
     /// <summary>How the capture client is doing now.</summary>
     /// <param name="freeSpace">The free space in a folder, or null if unknown: <see cref="Win32.FreeSpace"/>, unless a test says otherwise.</param>
-    internal static HealthReport Health(ICaptureStatus status, Func<string, long?> freeSpace)
+    /// <param name="connected">Who is connected to the server (<see cref="StreamServer.ConnectedClients"/>); null to leave it out.</param>
+    internal static HealthReport Health(ICaptureStatus status, Func<string, long?> freeSpace, IReadOnlyList<ConnectedClient>? connected = null)
     {
         StateMessage state = status.GetState();
         long? free = freeSpace(status.GetRecordings().Folder);
@@ -102,7 +110,8 @@ internal static class HealthEndpoint
             free,
             problems,
             offload is null ? null : new OffloadReport(
-                offload.Destination, offload.Mode, offload.Waiting, Math.Round(offload.OldestWait.TotalSeconds), offload.Offloaded, offload.LastError));
+                offload.Destination, offload.Mode, offload.Waiting, Math.Round(offload.OldestWait.TotalSeconds), offload.Offloaded, offload.LastError),
+            connected);
     }
 
     /// <summary>"40 min", "3 h 5 min".</summary>
@@ -178,11 +187,12 @@ internal static class HealthEndpoint
             response.Headers.Vary = "Origin";
         }
 
-        // Either token will do: the status only reads.
-        string? refusal = ViewerAccess.Refusal("the status", HttpRequests.Query(request, "token"), origin, host, server.Settings, needsControl: false);
+        // Any token of this capture client will do: the status only reads.
+        ClientIdentity who = ViewerAccess.IdentityOf(HttpRequests.Query(request, "token"), server.Settings);
+        string? refusal = ViewerAccess.Refusal("the status", who, origin, host, server.Settings, needsControl: false);
         if (refusal is not null)
         {
-            AppLog.Warn($"Refused {request.Path} to {HttpRequests.RemoteEndPoint(context)}: {refusal}");
+            AppLog.Warn($"Refused {request.Path} to {who.Describe($"an HTTP client at {HttpRequests.RemoteEndPoint(context)}")}: {refusal}");
             return Send(context, 403, "text/plain; charset=utf-8", refusal);
         }
 
@@ -191,7 +201,7 @@ internal static class HealthEndpoint
             return Send(context, 200, "text/plain; version=0.0.4; charset=utf-8", Metrics(server.Control, Win32.FreeSpace));
         }
 
-        HealthReport health = Health(server.Control, Win32.FreeSpace);
+        HealthReport health = Health(server.Control, Win32.FreeSpace, server.ConnectedClients);
         return Send(context, health.Problems.Count == 0 ? 200 : 503, "application/json; charset=utf-8", ViewerProtocol.Serialize(health));
     }
 

@@ -8,6 +8,7 @@ export const el = {
   url: byId('url'),
   connect: byId('connect'),
   status: byId('status'),
+  you: byId('you'),
   stage: byId('stage'),
   tiles: byId('tiles'),
   placeholder: byId('placeholder'),

@@ -188,6 +188,12 @@ button.primary {
   background: var(--bad);
 }
 
+/* Who this window is connected as: the person in the capture client's people file. */
+.you {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
 @keyframes pulse {
   50% {
     opacity: 0.35;

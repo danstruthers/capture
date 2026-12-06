@@ -10,17 +10,19 @@ namespace Capture;
 /// </summary>
 internal static class StartupNotices
 {
-    /// <summary>Logs where viewers open the page, with which token, and the warnings (<see cref="ExposureWarnings"/>).</summary>
+    /// <summary>Logs where viewers open the page, with which token, how many people have tokens of their own, and the warnings (<see cref="ExposureWarnings"/>).</summary>
     /// <param name="token">The token viewers need to watch and control, or null if they need none.</param>
     /// <param name="certificate">The certificate the server serves HTTPS with, or null for HTTP.</param>
-    public static void Log(Options options, string? token, X509Certificate2? certificate = null)
+    /// <param name="people">The people file (--people), whose people have tokens of their own; null for none.</param>
+    public static void Log(Options options, string? token, X509Certificate2? certificate = null, PeopleFile? people = null)
     {
         if (options.Server)
         {
             string control = options.RemoteControl ? "watch and control" : "watch";
             string streaming = $"Streaming is {(options.Stream ? $"on ({Describe(options.VideoMode)})" : "off until a viewer starts it")}.";
             IReadOnlyList<(string Url, string? Adapter)> addresses = ServerAddresses.ViewerAddresses(options.Bind, options.Port, options.UsesTls);
-            string query = token is null ? string.Empty : $"?token={token}";
+            // With a people file and no shared token, each person puts their own token in the address.
+            string query = token is not null ? $"?token={token}" : people is not null ? "?token=<your token>" : string.Empty;
             if (addresses.Count == 1)
             {
                 Capture.Log.Info($"Open {addresses[0].Url}{query} in a browser to {control}. {streaming}");
@@ -40,6 +42,18 @@ internal static class StartupNotices
                 Capture.Log.Info(addresses.Count == 1
                     ? $"Open {addresses[0].Url}?token={viewToken} {WatchOnly}."
                     : $"Open one of these with ?token={viewToken} in place of the token above {WatchOnly}, e.g. {addresses[0].Url}?token={viewToken}");
+            }
+
+            // Never the hashes: they are of no use to anyone reading the log.
+            if (people is not null)
+            {
+                Capture.Log.Info($"{PeopleFile.Describe(people.Current)} may {(options.RemoteControl ? "watch or control" : "watch")} this capture client, each with a token of their own (from {people.Path}).");
+                if (options.RemoteControl && !people.Current.AnyoneControls)
+                {
+                    Capture.Log.Warn(token is null
+                        ? "Nobody in the people file has the role control, so nobody can control this capture client from a viewer; they can only watch."
+                        : "Nobody in the people file has the role control: only the shared token (--token) can control this capture client from a viewer.");
+                }
             }
 
             if (token is not null && options.Token is null)
@@ -93,7 +107,9 @@ internal static class StartupNotices
         string watch = options.RemoteControl ? "watch and control the capture" : "watch the capture";
         if (options.Server && options.ListensBeyondThisPc)
         {
-            yield return options.ViewToken is null
+            yield return options.People is not null
+                ? $"Listening beyond this PC ({options.Bind}): anyone on the network who has one of its tokens can watch the capture{(options.RemoteControl ? ", and control it if that token may" : string.Empty)}."
+                : options.ViewToken is null
                 ? $"Listening beyond this PC ({options.Bind}): anyone on the network who has the token can {watch}."
                 : $"Listening beyond this PC ({options.Bind}): anyone on the network who has the token can {watch}, and anyone who has the view-only token can watch it.";
 
@@ -106,9 +122,9 @@ internal static class StartupNotices
 
         if (options.Server && options.AllowedOrigins.Contains("*"))
         {
-            yield return token is null
+            yield return token is null && options.People is null
                 ? $"--allow-origin * lets any web site open in a browser on this PC {watch}. Name the viewer page's origin instead, or set a --token."
-                : "--allow-origin * lets a page from any web site connect; only the token keeps them out.";
+                : "--allow-origin * lets a page from any web site connect; only the tokens keep them out.";
         }
 
         // Encrypted recordings (--encrypt-to) can only be watched by whoever holds the private key, wherever they are.

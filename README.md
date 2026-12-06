@@ -82,6 +82,8 @@ capture --copy-to \\fileserver\recordings # move each finished file to a share: 
 capture --bind 0.0.0.0                    # viewers on other PCs too: see "Watching from another PC"
 capture --bind 0.0.0.0 --cert capture.pfx # ... over HTTPS and WSS (the password in CAPTURE_CERT_PASSWORD)
 capture --view-token <secret>             # a second token that may only watch: see Security
+capture --people people.json              # each person with a token of their own: see "People with tokens of their own"
+capture --new-token                       # ... a new token, and the line for the people file
 capture --no-tray                         # no icon in the notification area: see "Running unattended"
 capture --install-logon-task --segment 600   # start like this at each sign-in: see "Running unattended"
 ```
@@ -126,6 +128,7 @@ change one; `capture --help` lists every option, those that only make sense on t
   "tray": true,                  // the notification-area icon that shows the recording; false for none
   "token": "choose-a-long-secret", // viewers open http://host:8081/?token=…; see Security
   "viewToken": "another-long-secret", // a second token, with which viewers may only watch
+  "people": "C:\\Capture\\people.json", // each person's own token and role; see People with tokens of their own
   "cert": "C:\\Certificates\\capture.pfx" // serve HTTPS and WSS; the password in "certPassword" or CAPTURE_CERT_PASSWORD
 }
 ```
@@ -263,8 +266,10 @@ PCM of the mix is encoded as AAC-LC (96 kbit/s, the lowest rate the Microsoft AA
 - Beside each file is its event log, `name.events.json` (`name.events.json.enc` beside an
   [encrypted recording](#encrypted-recordings)): what happened in the file and when, so
   that it can be shown what was kept out of it, and why. It lists, each at its time in the file
-  (seconds from the start) and by the PC's clock, with who asked (a viewer's address, a program
-  over HTTP, this PC's command line, a key): the file's beginning, with the redactions and pauses
+  (seconds from the start) and by the PC's clock, with who asked (`from`: a viewer at its
+  address, a program over HTTP, this PC's command line, a key; a person in the
+  [people file](#people-with-tokens-of-their-own) by name, `Alice Smith (a viewer at
+  10.0.0.5:50123)`, and in `person` on its own): the file's beginning, with the redactions and pauses
   already in force; every pause and resume of the recording, with the reason; every redaction
   added, changed or removed; a screen, the camera, the microphones or the speakers paused on
   their own; the sound muted or garbled; and markers. Once the file is finished, its length, size
@@ -556,7 +561,9 @@ capture --segment 600 --copy-to \\fileserver\recordings\%COMPUTERNAME%   # move 
   ScrollLock, then optionally the reason, `Ctrl+Alt+P/pci` (otherwise `manual`). A key another
   program already has is refused, with a warning.
 - For monitoring, `GET /health?token=...` says how the capture client is doing, as JSON: the
-  recording and streaming state, the free space, and what is wrong now (a stream that cannot be
+  recording and streaming state, who is connected (`connected`: each client's `name` from the
+  people file, null for a shared token, and its `role`, `view` or `control`), the free space, and
+  what is wrong now (a stream that cannot be
   captured, a recording that stopped by itself, a lost audio device, less than 1 GB free, a
   finished recording that has waited an hour or more for `--copy-to`), with
   status `200` when all is well and `503` when not. With `--copy-to` it also has `offload`:
@@ -567,8 +574,8 @@ capture --segment 600 --copy-to \\fileserver\recordings\%COMPUTERNAME%   # move 
   each stream's running totals (pictures taken, unchanged, encoded, dropped; bytes) in the
   Prometheus text format, with `capture_offload_waiting`, `capture_offload_oldest_wait_seconds`
   and `capture_offloaded_total` for `--copy-to`. They only read, so they answer with `--no-remote-control` too, and to
-  the view-only token (`--view-token`) as well as the full one; the address checks apply as for
-  the page. A page from an origin given with `--allow-origin` may read them (the overview of
+  a token that may only watch (`--view-token`, or a person whose role is view) as well as one that
+  may control; the address checks apply as for the page. A page from an origin given with `--allow-origin` may read them (the overview of
   several PCs reads the free space so).
 - `--log-file` adds the log to the end of a file, each line with its date, and errors with their
   full details. Output redirected to a file also gets dated lines.
@@ -717,7 +724,8 @@ UDP ports chosen for each session. The media go through every network adapter (o
 `--bind` names), and the capture client offers the viewer all of this PC's addresses to choose from.
 
 Anyone who can reach the port and has the token can watch, and control unless
-`--no-remote-control` is given; with the view-only token, watch.
+`--no-remote-control` is given; with the view-only token, watch. To give each person a token of
+their own instead, see [People with tokens of their own](#people-with-tokens-of-their-own) below.
 
 **HTTPS.** Without a certificate the page, the WebSocket and the tokens in their addresses are not
 encrypted (the WebRTC media are, regardless), and the capture client warns about that at startup.
@@ -736,6 +744,54 @@ only if it was issued for the name or address in the address bar by an authority
 organisation's, or a public one); a self-signed one makes them warn, which is acceptable for a
 test but teaches people to click warnings away. A certificate that cannot be opened stops the
 capture client at startup with exit code 2, saying why; one that has expired is warned about.
+
+### People with tokens of their own
+
+With one shared token, the logs can only say that "a viewer" did something. To have them say who,
+give each person a token of their own in a people file, with a role: `view` (watch only, as with
+the view-only token) or `control` (watch and control, as with the full token). The log then says
+who connects and leaves (`Alice Smith connected from 10.0.0.5:50123 (control)`), the recordings'
+event logs name whoever paused, redacted or put a marker in (in `from`, and on its own in
+`person`), the viewer page shows the name beside its status, and `GET /health` lists who is
+connected. It is a list kept for the capture client, not a Windows sign-in.
+
+Make each person's token with `capture --new-token`. It prints a new random token, shown only this
+once: give it to the person, who opens the capture client's address with `?token=<it>`. It also
+prints the line for the file, which holds only the token's SHA-256:
+
+```json
+{
+  "people": [
+    { "name": "Alice Smith", "role": "control", "tokenSha256": "3f1c…" },
+    { "name": "Training room", "role": "view", "tokenSha256": "9ab0…" }
+  ]
+}
+```
+
+Start the capture client with `--people <file>` (`"people"` in `capture.json`). As the file holds
+no tokens, a copy of it lets nobody in, so it can be on every PC, or on a share that a whole team's
+PCs point to: `--people \fileserver\capture\people.json`. Whoever can change the file can add
+themselves, though, so let only those who decide who watches write to it. At startup the capture
+client says how many people are in the file, never their hashes. Each name has to be different
+(case does not count), at most 100 characters and without control characters, and each token
+different too; a file that cannot be read or has a mistake in it stops the capture client at
+startup with exit code 2, saying which person is wrong.
+
+**Changing the file** takes effect while the capture client runs: it is read again soon after it
+is saved, and looked at every 10 seconds besides, since a change on a share is not always
+reported. Someone taken out of the file is disconnected at once, and so is someone whose role went
+from `control` to `view` (they can connect again to watch); someone added can connect, and a new
+name or a raised role applies to those already connected. That is how someone is revoked: take
+them out of the file, or give them a new token. A change with a mistake in it is warned about once,
+and the list from before stays in force until the file is put right.
+
+With a people file and no `--token` there is no shared token: none is made up at startup, even
+when listening beyond this PC, so everyone needs a token of their own (the tray icon's **Open
+viewer** then opens the page without one: add yours to the address). With `--token` or
+`--view-token` as well, those keep working beside the people's tokens, and the logs say "a viewer"
+for whoever uses them. A file with nobody whose role is `control` is allowed, for a team that only
+watches, with a warning. The overview of several PCs takes a person's token like any other; one
+whose role is `view` is the one to give it.
 
 ## Overview of several PCs
 
@@ -772,7 +828,9 @@ overview's address with the list in it, to bookmark or pass on; it holds the tok
 
 **Tokens.** Give the overview each PC's view-only token (`--view-token`, see [Watching from another
 PC](#watching-from-another-pc)): the overview only watches, and so does a viewer opened from its **Open viewer** link with that
-token, so that the page and its links never carry the token that controls the PC. A PC that turns
+token, so that the page and its links never carry the token that controls the PC. On a PC with a
+[people file](#people-with-tokens-of-their-own), a token of the supervisor's own whose role is
+`view` does the same, and the PC's log names them. A PC that turns
 the token away (or has 16 clients already) says so on its tile, with **Try again**; the overview
 does not keep trying it.
 
@@ -822,8 +880,9 @@ title say it is watched). In the browser console, `captureOverview.tiles` says w
   file; one moved off the PC by `--copy-to` is listed with `movedTo` and answered `410`) are only
   the files this run of the capture client has recorded, never anything else in the folder. They,
   and control requests over HTTP (`POST /control`, see
-  [the protocol](docs/protocol.md#http-control-requests)), are served only with the full token
-  (not the view-only one), only when viewers may control the capture (not with
+  [the protocol](docs/protocol.md#http-control-requests)), are served only with a token that may
+  control (the full token, or that of a person whose role is `control`; not the view-only one),
+  only when viewers may control the capture (not with
   `--no-remote-control`), and only to a client that reached the capture client by an IP
   address, `localhost` or this PC's name, or to a page from an origin given with `--allow-origin`,
   as for the WebSocket. A page from another site cannot post control requests: its `Origin` is not
@@ -834,15 +893,22 @@ title say it is watched). In the browser console, `captureOverview.tiles` says w
   [Watching from another PC](#watching-from-another-pc)), a client has to give it in the
   address it connects to (`?token=…`); one without it, or with the wrong one, is told why and
   disconnected. Listening beyond this PC (a `--bind` other than localhost) always takes a token:
-  if none was set, one is made up at each start and shown with the addresses. On localhost no
+  if none was set, one is made up at each start and shown with the addresses (unless there is a
+  people file, whose people bring their own). On localhost no
   token is needed unless one is set; setting one keeps out other users of the PC and other
   programs on it, which can otherwise connect like any client.
 - A second token, `--view-token`, lets a client watch and no more: connect, get the state and
   the media, choose streams and ask for a new WebRTC session, and read `/health` and `/metrics`.
   Its requests to change the capture are refused, its state says `remoteControl: false`, and it
   gets neither the recordings nor `POST /control`. It has to differ from `--token`; with it, a
-  full token is always needed (made up at each start if none was set). Tokens are compared in
-  constant time.
+  full token is always needed (made up at each start if none was set, unless there is a people
+  file). Tokens are compared in constant time.
+- With a people file (`--people`), each person has a token of their own and a role, `view` or
+  `control`, and the logs name them; see
+  [People with tokens of their own](#people-with-tokens-of-their-own). The file holds only each
+  token's SHA-256, so a copy of it gives nobody a token. A token given is hashed and compared with
+  every person's, in constant time, whichever matches. Taking someone out of the file, or lowering
+  their role, disconnects them while the capture client runs.
 - At most 16 clients are connected at once (a viewer page uses one per window). A client that
   stops reading is disconnected: when its messages pile up, when its connection reports an
   error, or when one send to it has waited for 10 seconds (a suspended browser, a computer gone to

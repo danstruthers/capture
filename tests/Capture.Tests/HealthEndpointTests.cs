@@ -85,9 +85,9 @@ public sealed class HealthEndpointTests
     {
         var settings = new StreamSettings(IPAddress.Loopback, 8081, [], null, H264Profile.Baseline, RemoteControl: false, Token: "a-test-token-0123");
 
-        Assert.Null(ViewerAccess.Refusal("the status", "a-test-token-0123", null, "localhost:8081", settings, needsControl: false));
-        Assert.NotNull(ViewerAccess.Refusal("the status", null, null, "localhost:8081", settings, needsControl: false));
-        Assert.NotNull(ViewerAccess.Refusal("control requests", "a-test-token-0123", null, "localhost:8081", settings));
+        Assert.Null(ViewerAccess.Refusal("the status", ViewerAccess.IdentityOf("a-test-token-0123", settings), null, "localhost:8081", settings, needsControl: false));
+        Assert.NotNull(ViewerAccess.Refusal("the status", ViewerAccess.IdentityOf(null, settings), null, "localhost:8081", settings, needsControl: false));
+        Assert.NotNull(ViewerAccess.Refusal("control requests", ViewerAccess.IdentityOf("a-test-token-0123", settings), null, "localhost:8081", settings));
     }
 
     [Fact]
@@ -95,8 +95,8 @@ public sealed class HealthEndpointTests
     {
         var settings = new StreamSettings(IPAddress.Loopback, 8081, [], null, H264Profile.Baseline, RemoteControl: true, Token: "a-test-token-0123", ViewToken: "a-view-token-4567");
 
-        Assert.Null(ViewerAccess.Refusal("the status", "a-view-token-4567", null, "localhost:8081", settings, needsControl: false));
-        Assert.Null(ViewerAccess.Refusal("the status", "a-test-token-0123", null, "localhost:8081", settings, needsControl: false));
-        Assert.NotNull(ViewerAccess.Refusal("the status", "another-token-890", null, "localhost:8081", settings, needsControl: false));
+        Assert.Null(ViewerAccess.Refusal("the status", ViewerAccess.IdentityOf("a-view-token-4567", settings), null, "localhost:8081", settings, needsControl: false));
+        Assert.Null(ViewerAccess.Refusal("the status", ViewerAccess.IdentityOf("a-test-token-0123", settings), null, "localhost:8081", settings, needsControl: false));
+        Assert.NotNull(ViewerAccess.Refusal("the status", ViewerAccess.IdentityOf("another-token-890", settings), null, "localhost:8081", settings, needsControl: false));
     }
 }

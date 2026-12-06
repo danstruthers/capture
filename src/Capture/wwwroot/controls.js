@@ -10,7 +10,7 @@ import { sendRequest, session } from './session.js';
 import { ownVideoMode, setOwnVideoMode, videoMode } from './watch.js';
 
 /** Why the page cannot change something (the state's remoteControl is false): said in several places, the same way. */
-export const REMOTE_CONTROL_OFF = 'This viewer may only watch (remote control is off on the capture client, or the address has its view-only token)';
+export const REMOTE_CONTROL_OFF = 'This viewer may only watch (remote control is off on the capture client, or the token in the address may only watch)';
 
 /**
  * The files this run of the capture client has recorded, from GET /recordings: fetched again

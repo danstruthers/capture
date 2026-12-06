@@ -2,7 +2,7 @@
 // when it is lost and connecting again, and the status line and stage placeholder that say how
 // it stands (worked out in connection-status.js).
 
-import { describeConnection, retrySeconds, SILENCE_LIMIT_MS } from './connection-status.js';
+import { describeConnection, describeYou, retrySeconds, SILENCE_LIMIT_MS } from './connection-status.js';
 import { forgetRecordings } from './controls.js';
 import { el, log } from './dom.js';
 import { ERROR_CODE } from './protocol.js';
@@ -35,8 +35,9 @@ const link = {
 };
 
 /**
- * The status line under the page title, the placeholder over the stage and the Connect button:
- * worked out from the connection (link) and the session; nothing sets them directly.
+ * The status line under the page title, who this window is connected as beside it, the placeholder
+ * over the stage and the Connect button: worked out from the connection (link) and the session;
+ * nothing sets them directly.
  */
 export function renderConnection() {
   const s = session;
@@ -61,6 +62,10 @@ export function renderConnection() {
 
   el.status.dataset.state = status.state;
   el.status.textContent = status.text;
+  const you = describeYou(state);
+  el.you.hidden = you === null;
+  el.you.textContent = you?.text ?? '';
+  el.you.title = you?.title ?? '';
   el.placeholder.hidden = placeholder.hidden;
   el.placeholderTitle.textContent = placeholder.title;
   el.placeholderText.textContent = placeholder.text;

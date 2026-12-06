@@ -28,8 +28,11 @@ internal sealed record RecordingEvent(double Time, DateTimeOffset At, string Typ
     /// <summary>The redaction as it is after the change (for a removal, as it was).</summary>
     public Redaction? Redaction { get; init; }
 
-    /// <summary>Who asked: a viewer's address, "an HTTP client at ...", "this PC's command line", a key; null when nobody did.</summary>
+    /// <summary>Who asked: "a viewer at ...", "an HTTP client at ...", "this PC's command line", a key, with the name of the person in the people file first when the request came with their token ("Alice Smith (a viewer at ...)"); null when nobody did.</summary>
     public string? From { get; init; }
+
+    /// <summary>The name of the person in the people file (--people) whose token the request came with, as it is in <see cref="From"/>; null when it came with none.</summary>
+    public string? Person { get; init; }
 }
 
 /// <summary>

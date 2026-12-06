@@ -228,11 +228,14 @@ public sealed class ViewerProtocolTests
                 Camera: null,
                 Microphone: PauseReason.Break,
                 Speakers: null,
-                Audio: RedactionAudio.Mute));
+                Audio: RedactionAudio.Mute),
+            You: new YouInfo("Alice Smith", PersonRole.Control));
 
         JsonElement json = Json(ViewerProtocol.Serialize(state));
 
-        Assert.Equal(["type", "version", "remoteControl", "layout", "recording", "streaming", "video", "sources", "audio", "camera", "privacy"], json.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["type", "version", "remoteControl", "layout", "recording", "streaming", "video", "sources", "audio", "camera", "privacy", "you"], json.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(("Alice Smith", "control"), (json.GetProperty("you").GetProperty("name").GetString(), json.GetProperty("you").GetProperty("role").GetString()));
+        Assert.Equal(["name", "role"], json.GetProperty("you").EnumerateObject().Select(p => p.Name));
         Assert.Equal("state", json.GetProperty("type").GetString());
         Assert.Equal(AppVersion.Text, json.GetProperty("version").GetString());
         Assert.Equal("separate", json.GetProperty("layout").GetString());

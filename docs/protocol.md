@@ -7,7 +7,8 @@ writing a client of their own, or changing the capture client.
 ## The WebSocket
 
 A client connects to `ws://<host>:8081/`, or `ws://<host>:8081/?token=<token>` when the capture
-client has a token (see [Security](../README.md#security)); `wss://` when it serves HTTPS
+client has tokens: a shared one, or each person's own from a people file (see
+[Security](../README.md#security) and [People with tokens of their own](../README.md#people-with-tokens-of-their-own)); `wss://` when it serves HTTPS
 (`--cert`). Text messages are JSON, with camelCase names and values (`"h264"`). The code that
 defines them is [`ViewerProtocol.cs`](../src/Capture/Output/ViewerProtocol.cs) (the framing), with
 [`ViewerMessages.cs`](../src/Capture/Output/ViewerMessages.cs) (what the capture client sends) and
@@ -19,7 +20,7 @@ From the capture client:
 
 | Message | Meaning |
 |---|---|
-| `{"type":"state", "version":"1.0.0+5f1c2a9", "remoteControl":true, "layout":"separate", "recording":{…}, "streaming":{…}, "video":{…}, "sources":[…], "audio":{…}, "camera":{…}, "privacy":{…}}` | Current state; sent on connect, on every change and once a second. `version` is what `capture --version` prints. `remoteControl` says whether this client may control the capture: false with `--no-remote-control`, and for a client that connected with the view-only token. |
+| `{"type":"state", "version":"1.0.0+5f1c2a9", "remoteControl":true, "layout":"separate", "recording":{…}, "streaming":{…}, "video":{…}, "sources":[…], "audio":{…}, "camera":{…}, "privacy":{…}, "you":{…}}` | Current state; sent on connect, on every change and once a second. `version` is what `capture --version` prints. `remoteControl` says whether this client may control the capture: false with `--no-remote-control`, and for a client whose token may only watch (the view-only token, or that of a person whose role is `view`). `you` says who the client is, by its token. |
 | `{"type":"error","message":"…","request":7,"code":null}` | A request was refused or failed, or a message could not be understood. `message` is written for the person who asked; `request` is the `id` of the request it answers, if that had one. `code` says what kind of error it is: `invalid` (a message this capture client does not understand: not JSON, no type or one it does not know, or a field it cannot take), `webrtc` (a WebRTC session could not be set up; ask for another with `restart`) or `refused` (the connection is not accepted: no token, the wrong one, or too many clients; the capture client closes it next, and trying the same address again will not help). A request that was understood, and then refused or failed, has no `code`. |
 | `{"type":"offer","session":1,"sdp":"…","sources":{"1":"screen1","2":"screen2"}}` | WebRTC offer (H.264 mode), with the stream each video section (by `mid`) carries. Reply with the answer. `session` numbers this client's WebRTC sessions; see below. |
 | `{"candidate":"…","sdpMid":"…","sdpMLineIndex":0,"session":1}` | ICE candidate. |
@@ -36,6 +37,7 @@ The parts of the state:
 | `camera` | `selected` (the id of the camera being captured, or null), `frameRate`, `mode` (how it runs, for display), `problem` (why it is not delivering pictures, or why the last one asked for could not be used), `devices` (each camera's `id`, `name` and whether it is `selected`) |
 | `audio` | `enabled`, `selected` (the ids being recorded), `source` (`microphone`, `desktop`, `both` or `none` when the selection is just default devices, otherwise `devices`), `sampleRate` (of the PCM audio viewers get in JPEG mode: 8000; over WebRTC they get Opus at 48000, and recordings have 48000), `channels` (how the recordings' sound is laid out: `mono`, or `split` with the recording devices on the left and the playback devices on the right; viewers get the mono mix either way; set at startup with `--audio-channels`, and `configure` cannot change it), `devices` |
 | `privacy` | `redactions` (each one's `id`, `kind` (`pci`, `sensitive` or `display`), `left`, `top`, `width`, `height` in desktop pixels, `video` (`blank` or `blur`), `color` (for a blank one: `black`, `white` or `gray`), `audio` (`none`, `mute` or `garble`), `fixed` for those set with `--redact` or kept by a privacy rule, which cannot be changed, and `rule`, the privacy rule that keeps one over a window (null for the others); those set with `--redact` first, then the rules', then the others oldest first: the order they are painted in), `screens` (the screens paused on their own: `screen`, its number, and `reason`), `camera`, `microphone` and `speakers` (why each is paused on its own, or null), `audio` (what the redactions do to the sound now: `none`, `mute` or `garble`; muting wins). See [Privacy](../README.md#privacy). |
+| `you` | `name` (the person in the capture client's people file whose token the client gave; null for a shared token, and when none is needed) and `role` (`control`, or `view`: what the token lets it do; `remoteControl` says whether it may control now). Each client is sent its own. A person's name or role can change while connected, when the people file changes; a client whose person was taken out of the file, or whose role went down, is disconnected. |
 
 Each entry of `audio.devices`:
 
@@ -59,8 +61,9 @@ To the capture client:
 | `{"candidate":"…","sdpMid":"…","sdpMLineIndex":0,"session":1}` | ICE candidate. |
 | `{"type":"restart","session":1}` | The session failed on this side (or the capture client closed it as `failed`): set up a new one. Ignored if that session has been replaced already. Allowed even when remote control is off. |
 
-`command`, `redact` and `configure` need remote control and the full token: with
-`--no-remote-control`, or from a client that connected with the view-only token, each is refused
+`command`, `redact` and `configure` need remote control and a token that may control (the full
+token, or that of a person whose role is `control`): with
+`--no-remote-control`, or from a client whose token may only watch, each is refused
 with an error saying so (without a `code`; the client stays connected). `select`, `restart`, the
 answer and ICE candidates are always allowed.
 
@@ -103,7 +106,8 @@ body: `{"type":"command","target":"recording","action":"pause","reason":"pci"}`.
 answer is `204` when it was done; otherwise the `error` message above, as JSON, with `400` for a
 request that could not be understood, `409` for one that was refused, `500` for one that failed
 and `403` for a client that may not ask. Who may ask is as for the recordings (see
-[Security](../README.md#security)): the view-only token is not enough. On the PC itself,
+[Security](../README.md#security)): a token that may only watch is not enough. The log and the
+recordings' event logs name the person whose token it came with. On the PC itself,
 `capture --pause` and `capture --resume` do the same without the server.
 
 ## HTTP endpoints
@@ -118,4 +122,4 @@ certificate. Who may reach each is under [Security](../README.md#security).
 | `GET /` with `Upgrade: websocket` | The WebSocket above. |
 | `GET /recordings` | The files this run has recorded, as JSON; `GET /recordings/{id}` downloads a finished one (as `video/mp4`, or as `application/octet-stream` for one encrypted with `--encrypt-to`, `name.mp4.enc`), or answers `410 Gone` for one moved off the PC by `--copy-to`. |
 | `POST /control` | One request, as [above](#http-control-requests). |
-| `GET /health`, `GET /metrics` | How the capture client is doing, as JSON or in the Prometheus text format (see [Running unattended](../README.md#running-unattended)). |
+| `GET /health`, `GET /metrics` | How the capture client is doing, as JSON (with who is connected: `connected`, each client's `name` and `role` as in the state's `you`) or in the Prometheus text format (see [Running unattended](../README.md#running-unattended)). |

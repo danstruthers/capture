@@ -8,12 +8,12 @@ using Capture.Video;
 namespace Capture;
 
 /// <summary>
-/// The command line: reads the options, then prints help or the version, sets up the logon task,
-/// sends a request to a running capture client, decrypts recordings, lists the devices, or runs a
-/// capture session until it is stopped.
+/// The command line: reads the options, then prints help or the version, makes a token, sets up the
+/// logon task, sends a request to a running capture client, decrypts recordings, lists the devices,
+/// or runs a capture session until it is stopped.
 /// A capture exits with 0 when all went well; 1 when it failed, or a recording stopped by itself;
-/// 2 for options, devices, a log file or a certificate that cannot be used; and 3 when the server
-/// cannot listen on its port. A request to a running client, the logon task and --decrypt
+/// 2 for options, devices, a log file, a certificate or a people file that cannot be used; and 3
+/// when the server cannot listen on its port. A request to a running client, the logon task and --decrypt
 /// (<see cref="DecryptCommand"/>) have their own.
 /// </summary>
 internal static class Program
@@ -62,6 +62,12 @@ internal static class Program
         {
             Console.WriteLine($"capture {AppVersion.Text}");
             return 0;
+        }
+
+        // capture --new-token: prints a token for a person in the people file, and ends.
+        if (options.NewTokenRequest)
+        {
+            return NewTokenCommand.Run(Console.Out);
         }
 
         // capture --install-logon-task [options] and --uninstall-logon-task: sets up Task Scheduler, and ends.
@@ -129,18 +135,22 @@ internal static class Program
         // The certificate the recordings are encrypted to (--encrypt-to) and the server's (--cert,
         // --cert-thumbprint), opened before anything starts: one that cannot be used is a mistake
         // in the options.
+        // So is the people file (--people), read here too; once running, it is read again whenever it changes.
         EncryptionRecipient? encryptTo = null;
         X509Certificate2? certificate = null;
+        PeopleFile? people = null;
         if (!options.ListDevices)
         {
             try
             {
                 encryptTo = EncryptionRecipient.Load(options);
                 certificate = options.Server ? ServerCertificate.Load(options) : null;
+                people = options.Server && options.People is { } peopleFile ? PeopleFile.Load(peopleFile) : null;
             }
             catch (ArgumentException ex)
             {
                 encryptTo?.Dispose();
+                certificate?.Dispose();
                 Log.Flush(TimeSpan.FromSeconds(1)); // so that this comes after what was logged
                 Console.Error.WriteLine($"capture: {ex.Message}");
                 return 2;
@@ -149,13 +159,15 @@ internal static class Program
 
         using (encryptTo)
         using (certificate)
+        using (people)
         {
-            return StartCapture(options, certificate, encryptTo);
+            people?.Watch();
+            return StartCapture(options, certificate, encryptTo, people);
         }
     }
 
     /// <summary>Starts Media Foundation, then lists the devices or runs the capture.</summary>
-    private static int StartCapture(Options options, X509Certificate2? certificate, EncryptionRecipient? encryptTo)
+    private static int StartCapture(Options options, X509Certificate2? certificate, EncryptionRecipient? encryptTo, PeopleFile? people)
     {
         try
         {
@@ -200,7 +212,7 @@ internal static class Program
                 return 2;
             }
 
-            return Run(options, certificate, encryptTo, screens, audioSelection, camera);
+            return Run(options, certificate, encryptTo, people, screens, audioSelection, camera);
         }
         catch (ListenFailedException ex)
         {
@@ -218,7 +230,7 @@ internal static class Program
         }
     }
 
-    private static int Run(Options options, X509Certificate2? certificate, EncryptionRecipient? encryptTo, IReadOnlyList<DisplayInfo> screens, string[] audioSelection, CameraDevice? camera)
+    private static int Run(Options options, X509Certificate2? certificate, EncryptionRecipient? encryptTo, PeopleFile? people, IReadOnlyList<DisplayInfo> screens, string[] audioSelection, CameraDevice? camera)
     {
         using var stopRequested = new ManualResetEventSlim(false);
         using var finished = new ManualResetEventSlim(false);
@@ -260,7 +272,7 @@ internal static class Program
 
         try
         {
-            using var session = new CaptureSession(options, screens, audioSelection, camera, certificate: certificate, encryptTo: encryptTo);
+            using var session = new CaptureSession(options, screens, audioSelection, camera, certificate: certificate, encryptTo: encryptTo, people: people);
             session.Faulted += _ => stopRequested.Set();
             session.Start();
 

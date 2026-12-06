@@ -9,8 +9,9 @@ namespace Capture.Output;
 /// The recordings, over HTTP on the viewer's port: GET /recordings lists the files this run of the
 /// capture client has recorded (<see cref="RecordingsList"/>, as JSON), and GET /recordings/{id}
 /// downloads a finished one. Only those files, never anything else in the folder, and only to a
-/// client that could control the capture: one with the full token, not the view-only one
-/// (<see cref="ViewerAccess"/>). A file moved off this PC (--copy-to, <see cref="RecordingOffload"/>)
+/// client that could control the capture: one with the full token or the token of a person whose
+/// role is control, not a token that may only watch (<see cref="ViewerAccess"/>); the log says who
+/// each file is sent to. A file moved off this PC (--copy-to, <see cref="RecordingOffload"/>)
 /// stays in the list, saying where it went; asking for it is answered 410 Gone, with that place.
 /// An encrypted file (--encrypt-to, name.mp4.enc) is listed and downloaded as it is, encrypted.
 /// </summary>
@@ -32,7 +33,7 @@ internal static class RecordingDownloads
     /// <param name="thisPc">This PC's names; <see cref="ViewerAccess.ThisPcNames"/> unless a test says otherwise.</param>
     internal static Answer Decide(string path, string? token, string? origin, string? host, StreamSettings settings, IRemoteControl control, IReadOnlySet<string>? thisPc = null)
     {
-        if (ViewerAccess.Refusal("the recordings", token, origin, host, settings, thisPc) is { } refused)
+        if (ViewerAccess.Refusal("the recordings", ViewerAccess.IdentityOf(token, settings), origin, host, settings, thisPc) is { } refused)
         {
             return new Refusal(403, refused);
         }
@@ -72,7 +73,9 @@ internal static class RecordingDownloads
         HttpResponse response = context.Response;
         string? origin = HttpRequests.Header(request, "Origin");
         string? host = HttpRequests.Header(request, "Host");
-        Answer answer = Decide(request.Path.Value!, HttpRequests.Query(request, "token"), origin, host, server.Settings, server.Control);
+        string? token = HttpRequests.Query(request, "token");
+        Answer answer = Decide(request.Path.Value!, token, origin, host, server.Settings, server.Control);
+        string from = ViewerAccess.IdentityOf(token, server.Settings).Describe($"an HTTP client at {HttpRequests.RemoteEndPoint(context)}");
 
         response.Headers.CacheControl = "no-store";
         response.Headers.XContentTypeOptions = "nosniff";
@@ -89,7 +92,7 @@ internal static class RecordingDownloads
             case Refusal refusal:
                 if (refusal.Status == 403)
                 {
-                    AppLog.Warn($"Refused {request.Path} to {HttpRequests.RemoteEndPoint(context)}: {refusal.Message}");
+                    AppLog.Warn($"Refused {request.Path} to {from}: {refusal.Message}");
                 }
 
                 await HttpRequests.Send(response, refusal.Status, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(refusal.Message), context.RequestAborted);
@@ -100,6 +103,7 @@ internal static class RecordingDownloads
                 break;
 
             case Download download:
+                AppLog.Info($"Sending {download.Name} to {from}.");
                 await SendFile(context, download);
                 break;
         }

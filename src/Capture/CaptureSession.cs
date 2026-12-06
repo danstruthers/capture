@@ -51,7 +51,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private readonly RecordingRetention? _retention; // --keep-days and --max-folder-gb
     private readonly RecordingOffload? _offload; // --copy-to
     private readonly StreamServer? _server;
-    private readonly string? _viewerToken; // what viewers have to give to watch and control: --token, or one made up
+    private readonly string? _viewerToken; // the shared token that lets viewers watch and control: --token, or one made up; null with a people file and no --token
+    private readonly PeopleFile? _people;   // --people: people with tokens of their own; the caller keeps it
     private readonly object _layoutLock = new();
     private readonly TimedList<AudioDeviceInfo> _audioDevices; // the devices connected, for the state
     private readonly TimedList<CameraDevice> _cameras;         // likewise the cameras
@@ -84,9 +85,11 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// <param name="host">The machine's screens, cameras, audio devices and encoders: <see cref="SessionHost.Real"/>, unless a test puts stand-ins in their place.</param>
     /// <param name="certificate">The certificate the server serves HTTPS and WSS with (<see cref="ServerCertificate"/>), or null for HTTP and WS. The caller keeps it, and disposes of it after the session.</param>
     /// <param name="encryptTo">The certificate the recordings are encrypted to (--encrypt-to, <see cref="EncryptionRecipient"/>), or null to write them as they are. The caller keeps it, and disposes of it after the session.</param>
-    public CaptureSession(Options options, IReadOnlyList<DisplayInfo> screens, IReadOnlyList<string> audioSelection, CameraDevice? camera = null, SessionHost? host = null, X509Certificate2? certificate = null, EncryptionRecipient? encryptTo = null)
+    /// <param name="people">The people file (--people, <see cref="PeopleFile"/>), or null for none. The caller keeps it, watches it and disposes of it after the session.</param>
+    public CaptureSession(Options options, IReadOnlyList<DisplayInfo> screens, IReadOnlyList<string> audioSelection, CameraDevice? camera = null, SessionHost? host = null, X509Certificate2? certificate = null, EncryptionRecipient? encryptTo = null, PeopleFile? people = null)
     {
         _options = options;
+        _people = people;
         _clock = new MediaClock();
         _pauses = new PauseTimeline(_clock);
         _privacy = new Privacy(_clock);
@@ -153,7 +156,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             {
                 _viewerToken = FullToken(options);
                 var settings = new StreamSettings(
-                    options.Bind, options.Port, options.AllowedOrigins, options.Stun, options.Profile, options.RemoteControl, _viewerToken, options.ViewToken, certificate);
+                    options.Bind, options.Port, options.AllowedOrigins, options.Stun, options.Profile, options.RemoteControl, _viewerToken, options.ViewToken, certificate, people);
                 StreamingState initial = options.Stream ? StreamingState.Streaming : StreamingState.Stopped;
                 _server = new StreamServer(settings, this, initial, options.VideoMode, _audio is not null);
                 _server.Changed += OnStateChanged;
@@ -242,7 +245,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     public void Start()
     {
         _server?.Start();
-        StartupNotices.Log(_options, _viewerToken, _server?.Settings.Certificate);
+        StartupNotices.Log(_options, _viewerToken, _server?.Settings.Certificate, _people);
 
         _audio?.Start();
         lock (_layoutLock)
@@ -647,12 +650,13 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     }
 
     /// <summary>
-    /// The token viewers need to watch and control: --token if it was set. Otherwise one is made up
-    /// when listening beyond this PC, where a token is a must, and beside a view-only token, without
-    /// which nobody could control the capture (<see cref="ViewerAccess.RightsOf"/>); otherwise none.
+    /// The shared token that lets viewers watch and control: --token if it was set. Otherwise one is
+    /// made up when listening beyond this PC, where a token is a must, and beside a view-only token,
+    /// without which nobody could control the capture (<see cref="ViewerAccess.IdentityOf"/>); but
+    /// not with a people file (--people), whose people have tokens of their own. Otherwise none.
     /// </summary>
     internal static string? FullToken(Options options) =>
-        options.Token ?? (options.ListensBeyondThisPc || options.ViewToken is not null ? ViewerAccess.NewToken() : null);
+        options.Token ?? (options.People is null && (options.ListensBeyondThisPc || options.ViewToken is not null) ? ViewerAccess.NewToken() : null);
 
     private StreamServer Server() =>
         _server ?? throw new RefusedException("The capture client was started without its server (--no-server).");

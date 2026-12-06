@@ -55,9 +55,10 @@ internal interface IRemoteControl : ICaptureStatus
 internal sealed class ListenFailedException(string message, Exception inner) : Exception(message, inner);
 
 /// <param name="RemoteControl">Whether viewers may control the capture, or only watch.</param>
-/// <param name="Token">The secret a client has to give (?token=) to connect with full rights; null lets in any client that passes the origin check.</param>
+/// <param name="Token">The shared secret a client can give (?token=) to connect with full rights. When it, <paramref name="ViewToken"/> and <paramref name="People"/> are all null, any client that passes the origin check is let in.</param>
 /// <param name="ViewToken">A second secret, with which a client may watch but not control the capture or download recordings (<see cref="ViewerRights.Watch"/>); null for none.</param>
 /// <param name="Certificate">The certificate, with its private key, to serve HTTPS and WSS with (--cert); null for HTTP and WS.</param>
+/// <param name="People">The people file (--people): people with tokens of their own, each with a role; null for none. With one, a client needs a token even if <paramref name="Token"/> is null.</param>
 internal sealed record StreamSettings(
     IPAddress BindAddress,
     int Port,
@@ -67,7 +68,8 @@ internal sealed record StreamSettings(
     bool RemoteControl,
     string? Token = null,
     string? ViewToken = null,
-    X509Certificate2? Certificate = null)
+    X509Certificate2? Certificate = null,
+    PeopleFile? People = null)
 {
     /// <summary>Whether the server serves HTTPS and WSS (only), rather than HTTP and WS.</summary>
     public bool Secure => Certificate is not null;
@@ -124,6 +126,10 @@ internal sealed class StreamServer : IDisposable
         HasAudio = hasAudio;
         _state = initialState;
         _mode = initialMode;
+        if (settings.People is { } people)
+        {
+            people.Changed += OnPeopleChanged;
+        }
     }
 
     /// <summary>Raised when the streaming state, the video mode, the streams on offer, the set of viewers or what they watch changes.</summary>
@@ -176,6 +182,10 @@ internal sealed class StreamServer : IDisposable
 
     /// <summary>Viewers receiving the given stream.</summary>
     public int ViewersOf(string sourceId) => _connections.Keys.Count(connection => connection.Receives(sourceId));
+
+    /// <summary>Who is connected, by name (null for the shared tokens) and role, in no particular order: for GET /health.</summary>
+    public IReadOnlyList<ConnectedClient> ConnectedClients =>
+        [.. _connections.Keys.Select(connection => connection.Identity).Select(who => new ConnectedClient(who.Name, who.Role))];
 
     // Each viewer gets its video in its own mode (ViewerConnection.Mode): the capture client's
     // mode, unless the viewer chose another. So a stream may be wanted as H.264 and as JPEG at once.
@@ -484,6 +494,11 @@ internal sealed class StreamServer : IDisposable
     /// </summary>
     public void Dispose()
     {
+        if (Settings.People is { } people)
+        {
+            people.Changed -= OnPeopleChanged;
+        }
+
         var stopping = new Thread(Stop) { IsBackground = true, Name = "server-stop" };
         stopping.Start();
         if (!stopping.Join(StopTimeout))
@@ -533,9 +548,12 @@ internal sealed class StreamServer : IDisposable
     /// it may. The count is checked without a lock: two clients arriving together can take it one
     /// or two over the limit, which does no harm.
     /// </summary>
-    internal string? Admit(string? token)
+    internal string? Admit(string? token) => Admit(token, ViewerAccess.IdentityOf(token, Settings));
+
+    /// <summary><see cref="Admit(string?)"/>, for a client already known by its token.</summary>
+    private string? Admit(string? token, ClientIdentity who)
     {
-        if (ViewerAccess.RightsOf(token, Settings) == ViewerRights.None)
+        if (who.Rights == ViewerRights.None)
         {
             return token is null
                 ? "This capture client needs a token. Open the address it shows at startup, which ends in ?token=..."
@@ -549,14 +567,16 @@ internal sealed class StreamServer : IDisposable
 
     /// <summary>
     /// A client that has just connected (and passed the origin check): refused, told why and
-    /// disconnected if <see cref="Admit"/> says so; otherwise it becomes a viewer, which gets the
-    /// state, and a WebRTC offer if streaming in H.264 mode. One that gave the view-only token may
-    /// only watch (<see cref="ViewerConnection.MayControl"/>). Null if it was refused or could not be set up.
+    /// disconnected if <see cref="Admit(string?)"/> says so; otherwise it becomes a viewer, which gets the
+    /// state, and a WebRTC offer if streaming in H.264 mode. One that gave the view-only token, or
+    /// the token of a person whose role is view, may only watch (<see cref="ViewerConnection.MayControl"/>).
+    /// Null if it was refused or could not be set up.
     /// </summary>
     internal ViewerConnection? Open(IViewerSocket socket)
     {
         string? token = socket.QueryValue("token");
-        if (Admit(token) is { } refusal)
+        ClientIdentity who = ViewerAccess.IdentityOf(token, Settings);
+        if (Admit(token, who) is { } refusal)
         {
             // Said before closing, so that the viewer can show why and stop trying.
             AppLog.Warn($"Refused client {socket.RemoteEndPoint}: {refusal}");
@@ -565,10 +585,11 @@ internal sealed class StreamServer : IDisposable
             return null;
         }
 
-        bool mayControl = ViewerAccess.RightsOf(token, Settings) == ViewerRights.Control;
-        var connection = new ViewerConnection(this, socket, mayControl);
+        var connection = new ViewerConnection(this, socket, who);
         _connections[connection] = 0;
-        AppLog.Info($"Client {connection.Name} connected{(mayControl ? string.Empty : " with the view-only token")}. Clients: {_connections.Count}");
+        AppLog.Info(who.Name is { } name
+            ? $"{name} connected from {connection.Address} ({who.Role.ToString().ToLowerInvariant()}). Clients: {_connections.Count}"
+            : $"Client {connection.Name} connected{(who == ClientIdentity.ViewOnlyToken ? " with the view-only token" : string.Empty)}. Clients: {_connections.Count}");
 
         try
         {
@@ -585,6 +606,39 @@ internal sealed class StreamServer : IDisposable
 
         Changed?.Invoke();
         return connection;
+    }
+
+    /// <summary>
+    /// The people file changed: each client connected with a person's token is let go if that
+    /// person is no longer in it, or now has a role that does less; otherwise it is known by its
+    /// name and role in the new list. (A client let go for a lower role that connects again gets in
+    /// with that role.) Clients with the shared tokens are left alone.
+    /// </summary>
+    private void OnPeopleChanged(PeopleList before, PeopleList after)
+    {
+        foreach (ViewerConnection connection in _connections.Keys)
+        {
+            if (connection.Identity.Person is not { } person)
+            {
+                continue;
+            }
+
+            Person? now = after.FindByHash(person.TokenSha256);
+            if (now is null)
+            {
+                connection.Close("no longer in the people file");
+            }
+            else if (now.Role < person.Role)
+            {
+                connection.Close("their role in the people file is now view; they may connect again to watch");
+            }
+            else if (now != person)
+            {
+                connection.Identity = ClientIdentity.Of(now);
+            }
+        }
+
+        Changed?.Invoke();
     }
 
     /// <summary>Forgets a connection that has closed, and raises <see cref="Changed"/> if it was still known.</summary>
@@ -705,18 +759,29 @@ internal sealed class StreamServer : IDisposable
     }
 
     /// <summary>
-    /// The state as each viewer is sent it, each form serialized once, when first wanted: as it is,
-    /// and for a viewer with the view-only token, saying that it may not control the capture.
+    /// The state as each viewer is sent it, each form serialized once, when first wanted: saying who
+    /// the viewer is (its name and role), and, for one that may only watch, that it may not control
+    /// the capture.
     /// </summary>
     private sealed class StateMessages(StateMessage state)
     {
-        private string? _asItIs;
-        private string? _watchOnly;
+        private readonly Dictionary<(string? Name, PersonRole Role), string> _forms = [];
 
         /// <summary>The state message to send this connection.</summary>
-        public string For(ViewerConnection connection) =>
-            connection.MayControl || !state.RemoteControl
-                ? _asItIs ??= ViewerProtocol.Serialize(state)
-                : _watchOnly ??= ViewerProtocol.Serialize(state with { RemoteControl = false });
+        public string For(ViewerConnection connection)
+        {
+            ClientIdentity who = connection.Identity;
+            if (!_forms.TryGetValue((who.Name, who.Role), out string? json))
+            {
+                json = ViewerProtocol.Serialize(state with
+                {
+                    RemoteControl = state.RemoteControl && who.Rights == ViewerRights.Control,
+                    You = new YouInfo(who.Name, who.Role),
+                });
+                _forms[(who.Name, who.Role)] = json;
+            }
+
+            return json;
+        }
     }
 }

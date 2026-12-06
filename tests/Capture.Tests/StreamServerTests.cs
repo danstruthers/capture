@@ -60,16 +60,16 @@ public sealed class StreamServerTests : IDisposable
     public void The_full_token_gives_every_right_and_the_view_only_token_watching()
     {
         StreamSettings both = Settings(token: "full-token-0123", viewToken: "view-token-4567");
-        Assert.Equal(ViewerRights.Control, ViewerAccess.RightsOf("full-token-0123", both));
-        Assert.Equal(ViewerRights.Watch, ViewerAccess.RightsOf("view-token-4567", both));
-        Assert.Equal(ViewerRights.None, ViewerAccess.RightsOf(null, both));
-        Assert.Equal(ViewerRights.None, ViewerAccess.RightsOf("view-token-456", both));
-        Assert.Equal(ViewerRights.None, ViewerAccess.RightsOf(string.Empty, both));
+        Assert.Equal(ViewerRights.Control, ViewerAccess.IdentityOf("full-token-0123", both).Rights);
+        Assert.Equal(ViewerRights.Watch, ViewerAccess.IdentityOf("view-token-4567", both).Rights);
+        Assert.Equal(ViewerRights.None, ViewerAccess.IdentityOf(null, both).Rights);
+        Assert.Equal(ViewerRights.None, ViewerAccess.IdentityOf("view-token-456", both).Rights);
+        Assert.Equal(ViewerRights.None, ViewerAccess.IdentityOf(string.Empty, both).Rights);
 
         // Without tokens anyone who passes the other checks may do everything, as before.
-        Assert.Equal(ViewerRights.Control, ViewerAccess.RightsOf(null, Settings(token: null, viewToken: null)));
-        Assert.Equal(ViewerRights.Control, ViewerAccess.RightsOf("anything", Settings(token: null, viewToken: null)));
-        Assert.Equal(ViewerRights.None, ViewerAccess.RightsOf(null, Settings(token: "full-token-0123", viewToken: null)));
+        Assert.Equal(ViewerRights.Control, ViewerAccess.IdentityOf(null, Settings(token: null, viewToken: null)).Rights);
+        Assert.Equal(ViewerRights.Control, ViewerAccess.IdentityOf("anything", Settings(token: null, viewToken: null)).Rights);
+        Assert.Equal(ViewerRights.None, ViewerAccess.IdentityOf(null, Settings(token: "full-token-0123", viewToken: null)).Rights);
     }
 
     [Fact]
