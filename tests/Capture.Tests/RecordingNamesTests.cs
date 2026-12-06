@@ -79,4 +79,21 @@ public sealed class RecordingNamesTests
         Assert.Equal(In("capture-20261123-090507-2.mp4"), names.ForRecording(1, ["screen1"], Now, disk.Contains));
         Assert.Equal(Folder, names.Folder);
     }
+
+    [Fact]
+    public void Encrypted_files_have_the_extension_added_and_taken_names_are_judged_by_it()
+    {
+        var names = new RecordingNames(Folder, "take.mp4", segmented: true, overwrite: false, encrypted: true);
+        HashSet<string> encrypted = [In("take-screen1-001.mp4.enc")];
+        HashSet<string> plain = [In("take-screen1-001.mp4")];
+
+        Assert.Throws<RefusedException>(() => names.ForRecording(1, ["screen1", "screen2"], Now, encrypted.Contains));
+        string recording = names.ForRecording(1, ["screen1", "screen2"], Now, plain.Contains);
+        Assert.Equal(In("take.mp4"), recording);
+        Assert.Equal((In("take-screen1-002.mp4.enc"), 2), names.NextFile(RecordingNames.ForStream(recording, "screen1", several: true), 0, encrypted.Contains));
+        Assert.True(names.Makes(In("take-screen1-001.mp4.enc")) && names.Makes(In("take-screen1-001.mp4")));
+        Assert.False(names.Makes(In("take-screen1-001.mp4.enc.tmp")));
+        Assert.Equal(("take (2)", ".mp4.enc"), RecordingNames.Split("take (2).mp4.enc"));
+        Assert.Equal(("take", ".mp4"), RecordingNames.Split("take.mp4"));
+    }
 }

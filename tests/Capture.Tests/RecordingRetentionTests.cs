@@ -19,6 +19,9 @@ public sealed class RecordingRetentionTests : IDisposable
     [InlineData("holiday.mp4", false)]
     [InlineData("capture-notes.mp4", false)]
     [InlineData("capture-20261201-101500.mkv", false)]
+    [InlineData("capture-20261201-101500-screen1.mp4.enc", true)]
+    [InlineData("capture-20261201-101500.events.json.enc", false)]
+    [InlineData("capture-20261201-101500.enc", false)]
     [InlineData("capture-20261201-101500-edited.mp4", false)]
     public void Only_the_recorders_own_timestamped_names_are_recordings(string name, bool recording) =>
         Assert.Equal(recording, new RecordingNames(_folder, null, segmented: false, overwrite: false).Makes(Path.Combine(_folder, name)));
@@ -65,6 +68,20 @@ public sealed class RecordingRetentionTests : IDisposable
 
         Assert.Equal([oldest], deleted);
         Assert.True(System.IO.File.Exists(middle) && System.IO.File.Exists(newest));
+    }
+
+    [Fact]
+    public void Encrypted_recordings_are_deleted_with_their_encrypted_event_logs()
+    {
+        string old = File("capture-20261120-090000.mp4.enc", days: 15);
+        string log = File("capture-20261120-090000.events.json.enc", days: 15);
+        string recent = File("capture-20261203-090000-screen1.mp4.enc", days: 2);
+
+        IReadOnlyList<string> deleted = Retention(keepDays: 7).Sweep(Now);
+
+        Assert.Equal([old], deleted);
+        Assert.False(System.IO.File.Exists(log));
+        Assert.True(System.IO.File.Exists(recent));
     }
 
     private RecordingRetention Retention(double? keepDays = null, double? maxGigabytes = null, string[]? inUse = null)

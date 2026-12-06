@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Capture.Output;
 using Capture.Video;
@@ -212,6 +213,25 @@ public sealed class RecordingOffloadTests : IDisposable
         Assert.Equal(["take.events.json", "take.mp4"], DestinationFiles());
     }
 
+    [Fact]
+    public void An_encrypted_file_an_earlier_run_finished_is_moved_with_its_log_though_this_pc_can_read_neither()
+    {
+        using X509Certificate2 certificate = TestCertificates.Rsa();
+        using EncryptionRecipient recipient = TestCertificates.Recipient(certificate);
+        string finished = RecordedEncrypted("take.mp4.enc", recipient, finished: true);
+        string unfinished = RecordedEncrypted("take-2.mp4.enc", recipient, finished: false);
+        Directory.CreateDirectory(_destination);
+        File.WriteAllText(Path.Combine(_destination, "take.mp4.enc"), "another PC's take");
+
+        using RecordingOffload offload = Offload(OffloadMode.Move);
+        Assert.Equal([finished], offload.Waiting);
+        offload.RunOnce();
+
+        Assert.Equal(["take (2).events.json.enc", "take (2).mp4.enc", "take.mp4.enc"], DestinationFiles());
+        Assert.False(File.Exists(finished) || File.Exists(RecordingJournal.PathFor(finished)));
+        Assert.True(File.Exists(unfinished));
+    }
+
     private RecordingOffload Offload(OffloadMode mode, Action<string>? afterCopy = null) =>
         new(_destination, mode, _local, _names.Makes, () => [], start: false, clock: () => _now) { AfterCopy = afterCopy };
 
@@ -221,6 +241,23 @@ public sealed class RecordingOffloadTests : IDisposable
         string path = Path.Combine(_local, name);
         File.WriteAllBytes(path, RandomNumberGenerator.GetBytes(300_000));
         new RecordingJournal(path, "screen1", DateTimeOffset.Now).Finish(10);
+        return path;
+    }
+
+    /// <summary>An encrypted recording in the local folder, finished or not, with its encrypted event log finished as the recorder does it.</summary>
+    private string RecordedEncrypted(string name, EncryptionRecipient recipient, bool finished)
+    {
+        string path = Path.Combine(_local, name);
+        using (var sink = new EncryptedFileSink(new FileStream(path, FileMode.Create, FileAccess.ReadWrite), recipient))
+        {
+            sink.Append(RandomNumberGenerator.GetBytes(300_000));
+            if (finished)
+            {
+                sink.Finish();
+            }
+        }
+
+        new RecordingJournal(path, "screen1", DateTimeOffset.Now, encryptTo: recipient).Finish(10);
         return path;
     }
 

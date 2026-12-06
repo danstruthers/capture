@@ -119,6 +119,41 @@ the sound. The usual layout (`--container mp4`) is written by Media Foundation's
 (`Mp4FileWriter.cs`). What the files hold, and what is left of them after a crash, is under
 [Recording](../README.md#recording) in the README.
 
+The fragmented writer hands its bytes to an `IRecordingSink` (`RecordingSink.cs`): it adds bytes
+at the end as it goes, then, when the file is finished, patches the lengths into the header, and
+finishes. `PlainFileSink` writes to the file as it is. `EncryptedFileSink` (with `--encrypt-to`)
+never writes anything twice: each piece is a record of an encrypted file (`EncryptedFile.cs`),
+the patches are kept, and finishing writes them as the file's last record, which decrypting
+applies. An encrypted file:
+
+```
+header   "CAPENC", version 1
+         SHA-256 thumbprint of the certificate (32 bytes): how capture --decrypt finds the key
+         key wrap 1 (RSA-OAEP with SHA-256), the wrapped key's length (2 bytes) and the wrapped key:
+           a random AES-256 key made for this file alone
+         nonce prefix (7 random bytes)
+records  length of the plaintext (4 bytes, big-endian, at most 1 MiB)
+         type: 1 data, 2 patches (only ever the last); 0x80 added on the last record
+         AES-256-GCM ciphertext, then its 16-byte tag
+           nonce: prefix, the record's number from 0 (4 bytes), 1 on the last record or else 0
+           associated data: SHA-256 of the header, the type byte, the length
+patches  how many (4 bytes), then each one's offset (8 bytes), length (4) and bytes
+```
+
+So no nonce is used twice under a key; a record cannot be changed, moved, retyped or put under
+another file's header without failing to authenticate; and a file cut short (the program killed,
+the power cut) lacks its last record and decrypts as unfinished, up to the last record that
+authenticates. Decrypting takes a record that fails as such an end, not as damage, when it is the
+last in the file or only zeros follow it (a power cut leaves what Windows had not written to the
+disk as zeros), or when its length runs past the end of the file: none of these gives someone who
+changes the file more than cutting it short would. The event log (`RecordingJournal.cs`) is
+written whole at each change, so with encryption each write is a whole encrypted file of its own,
+with a new key: one data record, which is also the last. The capture PC has only the
+certificate's public key (`EncryptionRecipient.cs`), so it cannot read either; `--copy-to` tells
+whether a file an earlier run left was finished from the types of its records alone
+(`EncryptedFile.IsComplete`). `capture --decrypt` (`DecryptCommand.cs`) needs nothing of Media
+Foundation or the rest of the capture client.
+
 ## The viewer page
 
 The viewer is one static page in `src/Capture/wwwroot`: HTML, CSS and a few JavaScript modules,

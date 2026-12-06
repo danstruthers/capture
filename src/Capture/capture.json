@@ -99,6 +99,12 @@
   // fragmented MP4.
   // "container": "fmp4",
 
+  // Encrypt every recording and its event log to a certificate (name.mp4.enc, name.events.json.enc),
+  // so that only whoever holds its private key can play or read them, with "capture --decrypt";
+  // not this PC. A .cer file, or the thumbprint of a certificate in the Windows certificate store.
+  // RSA of 2048 bits or more; needs "container": "fmp4". Not encrypted unless set.
+  // "encryptTo": "C:\\Certificates\\recordings.cer",
+
   // Delete recordings older than this many days, and the oldest while they take more than this
   // many GB (only files this program named, in the output folder). Kept for ever unless set.
   // "keepDays": 30,

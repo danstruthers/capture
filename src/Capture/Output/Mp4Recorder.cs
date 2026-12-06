@@ -111,6 +111,11 @@ internal sealed class Mp4Recorder : IDisposable
     /// <param name="pauses">Where the pauses are kept for the video pipelines and the audio mixer to follow; a timeline of its own if none.</param>
     /// <param name="createJournal">Makes a file's event log from its path and stream id: one beside the file, unless a test keeps them.</param>
     /// <param name="audioChannels">With <paramref name="hasAudio"/>, whether the files' audio is mono or split into two channels, as the mixer's frames have it (<see cref="AudioFrame.Recorded"/>).</param>
+    /// <param name="encryptTo">
+    /// The certificate the files and their event logs are encrypted to (--encrypt-to), which are
+    /// then named name.mp4.enc and name.events.json.enc; null to write them as they are. Only with
+    /// <see cref="ContainerFormat.Fmp4"/>. The caller keeps it, and disposes of it after the recorder.
+    /// </param>
     public Mp4Recorder(
         string directory,
         string? outputPath,
@@ -124,15 +129,21 @@ internal sealed class Mp4Recorder : IDisposable
         ContainerFormat format = ContainerFormat.Fmp4,
         PauseTimeline? pauses = null,
         Func<string, string, RecordingJournal>? createJournal = null,
-        AudioChannels audioChannels = AudioChannels.Mono)
+        AudioChannels audioChannels = AudioChannels.Mono,
+        EncryptionRecipient? encryptTo = null)
     {
-        _createJournal = createJournal ?? ((file, stream) => new RecordingJournal(file, stream, DateTimeOffset.Now));
+        if (encryptTo is not null && format != ContainerFormat.Fmp4)
+        {
+            throw new ArgumentException("Only fragmented MP4 files can be encrypted.", nameof(encryptTo));
+        }
+
+        _createJournal = createJournal ?? ((file, stream) => new RecordingJournal(file, stream, DateTimeOffset.Now, encryptTo: encryptTo));
         _pauses = pauses ?? new PauseTimeline(new MediaClock());
-        _names = new RecordingNames(directory, outputPath, segmentLength is not null, overwrite);
+        _names = new RecordingNames(directory, outputPath, segmentLength is not null, overwrite, encrypted: encryptTo is not null);
         _segmentLength = segmentLength?.Ticks;
         _audioChannels = hasAudio ? audioChannels.Count() : 0;
         _createFile = createFile ?? (format == ContainerFormat.Fmp4
-            ? (path, video, sequenceHeader, channels) => FragmentedMp4Writer.Create(path, video, sequenceHeader, channels)
+            ? (path, video, sequenceHeader, channels) => FragmentedMp4Writer.Create(path, video, sequenceHeader, channels, encryptTo)
             : (path, video, sequenceHeader, channels) => Mp4FileWriter.Create(path, video, sequenceHeader, channels));
         _exists = exists ?? File.Exists;
         _freeSpace = freeSpace ?? Win32.FreeSpace;

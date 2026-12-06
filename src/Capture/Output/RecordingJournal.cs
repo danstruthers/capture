@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -38,6 +39,12 @@ internal sealed record RecordingEvent(double Time, DateTimeOffset At, string Typ
 /// whole at each event, through a file put in its place, so that it is always complete JSON, even
 /// after a crash. The writes go to the disk in order on a thread pool thread, never under the
 /// recorder's lock.
+/// <para>
+/// Beside an encrypted recording (--encrypt-to, name.mp4.enc) the log is encrypted too, as
+/// <c>name.events.json.enc</c>: each write is a whole encrypted file of its own, with a new key
+/// (<see cref="EncryptedFile.Seal"/>). The size and SHA-256 it records are then the encrypted
+/// file's, as it is on the disk.
+/// </para>
 /// </summary>
 internal sealed class RecordingJournal
 {
@@ -57,6 +64,7 @@ internal sealed class RecordingJournal
     private readonly DateTimeOffset _started;
     private readonly Action<string> _write;
     private readonly Func<(long? Bytes, string? Sha256)> _measure;
+    private readonly EncryptionRecipient? _encryptTo;
     private Task _writing = Task.CompletedTask;
     private Ending? _ending;
     private bool _warned;
@@ -65,21 +73,26 @@ internal sealed class RecordingJournal
     /// <param name="stream">The stream it records: "screen1", "desktop", "camera".</param>
     /// <param name="write">Writes the log's JSON; to <see cref="Path"/> unless a test keeps it.</param>
     /// <param name="measure">The finished file's size and SHA-256; read from it unless a test says.</param>
-    public RecordingJournal(string file, string stream, DateTimeOffset started, Action<string>? write = null, Func<(long? Bytes, string? Sha256)>? measure = null)
+    /// <param name="encryptTo">The certificate the log is encrypted to when it is written to <see cref="Path"/>; null to write it as it is.</param>
+    public RecordingJournal(string file, string stream, DateTimeOffset started, Action<string>? write = null, Func<(long? Bytes, string? Sha256)>? measure = null, EncryptionRecipient? encryptTo = null)
     {
         _file = file;
         _stream = stream;
         _started = started;
+        _encryptTo = encryptTo;
         Path = PathFor(file);
         _write = write ?? WriteFile;
         _measure = measure ?? Measure;
     }
 
-    /// <summary>Where the log is: beside the file, <c>name.events.json</c>.</summary>
+    /// <summary>Where the log is: beside the file, <c>name.events.json</c>, or <c>name.events.json.enc</c> beside an encrypted <c>name.mp4.enc</c>.</summary>
     public string Path { get; }
 
-    /// <summary>The log of a recording file.</summary>
-    public static string PathFor(string file) => System.IO.Path.ChangeExtension(file, ".events.json");
+    /// <summary>The log of a recording file: name.events.json for name.mp4, name.events.json.enc for name.mp4.enc.</summary>
+    public static string PathFor(string file) =>
+        EncryptedFile.IsEncrypted(file)
+            ? System.IO.Path.ChangeExtension(EncryptedFile.WithoutExtension(file), ".events.json") + EncryptedFile.Extension
+            : System.IO.Path.ChangeExtension(file, ".events.json");
 
     /// <summary>Adds an event, and writes the log again.</summary>
     public void Add(RecordingEvent @event)
@@ -136,7 +149,15 @@ internal sealed class RecordingJournal
         string temporary = Path + ".tmp";
         try
         {
-            File.WriteAllText(temporary, json);
+            if (_encryptTo is null)
+            {
+                File.WriteAllText(temporary, json);
+            }
+            else
+            {
+                File.WriteAllBytes(temporary, EncryptedFile.Seal(_encryptTo, Encoding.UTF8.GetBytes(json)));
+            }
+
             File.Move(temporary, Path, overwrite: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

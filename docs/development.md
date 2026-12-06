@@ -140,6 +140,7 @@ src/Capture/              the capture client
   LogonTask.cs            --install-logon-task and --uninstall-logon-task
   ControlPipe.cs          the named pipe behind capture --pause, --resume and --mark
   StopSignal.cs           the named event behind capture --stop
+  DecryptCommand.cs       capture --decrypt
   PauseHotkey.cs          --pause-key
   SessionEndWatcher.cs    finishes the files when Windows signs out or shuts down
   DesktopWindows.cs       the windows on the desktop, for --window and the privacy rules (WindowMatch.cs)
@@ -154,7 +155,8 @@ src/Capture/              the capture client
                           resampler, the garbler, the AAC and Opus encoders
   Output/                 the MP4 recorder (Mp4Recorder.cs) and its files (fragmented MP4 written box by box;
                           the usual layout through Media Foundation), event logs (RecordingJournal.cs),
-                          names, retention and --copy-to (RecordingOffload.cs); the web server
+                          names, retention and --copy-to (RecordingOffload.cs), encryption (--encrypt-to:
+                          EncryptedFile.cs, RecordingSink.cs, EncryptionRecipient.cs); the web server
                           (StreamServer.cs: Kestrel; ServerCertificate.cs: TLS), the HTTP endpoints, one connection per viewer
                           (ViewerConnection.cs), WebRTC sessions and RTP; the protocol (ViewerProtocol.cs,
                           ViewerMessages.cs, ViewerRequests.cs); tokens and origins (ViewerAccess.cs)

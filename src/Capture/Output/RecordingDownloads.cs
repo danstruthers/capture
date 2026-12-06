@@ -12,6 +12,7 @@ namespace Capture.Output;
 /// client that could control the capture: one with the full token, not the view-only one
 /// (<see cref="ViewerAccess"/>). A file moved off this PC (--copy-to, <see cref="RecordingOffload"/>)
 /// stays in the list, saying where it went; asking for it is answered 410 Gone, with that place.
+/// An encrypted file (--encrypt-to, name.mp4.enc) is listed and downloaded as it is, encrypted.
 /// </summary>
 internal static class RecordingDownloads
 {
@@ -111,6 +112,10 @@ internal static class RecordingDownloads
         return $"attachment; filename=\"{plain}\"; filename*=UTF-8''{Uri.EscapeDataString(name)}";
     }
 
+    /// <summary>What a download is sent as: an MP4 video, or bytes that only capture --decrypt makes sense of (name.mp4.enc).</summary>
+    internal static string ContentType(string name) =>
+        EncryptedFile.IsEncrypted(name) ? "application/octet-stream" : "video/mp4";
+
     private static async Task SendFile(HttpContext context, Download download)
     {
         HttpResponse response = context.Response;
@@ -129,7 +134,7 @@ internal static class RecordingDownloads
         await using (file)
         {
             response.StatusCode = 200;
-            response.ContentType = "video/mp4";
+            response.ContentType = ContentType(download.Name);
             response.ContentLength = file.Length;
             response.Headers.ContentDisposition = ContentDisposition(download.Name);
 

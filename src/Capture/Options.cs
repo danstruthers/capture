@@ -115,7 +115,7 @@ internal sealed class Options
         ("Recording",
         [
             Value("--output-dir", "<folder>", "Where recordings are saved (default: Capture in your Videos folder). Environment variables work: %USERPROFILE%\\Recordings",
-                (o, name, value) => o.OutputDirectory = ParseFolder(name, value)),
+                (o, name, value) => (o.OutputDirectory, o.OutputDirectoryGiven) = (ParseFolder(name, value), true)),
             Value("-o|--output", "<file>", "File name (default: capture-<date>-<time>.mp4), in the output folder unless it is a full path. With several streams, one file each: name-screen1.mp4, ...",
                 (o, name, value) => o.Output = ParseOutputName(name, value)),
             Value("--container", "<type>", "fmp4 or mp4 (default: fmp4). Fragmented MP4 (fmp4) still plays up to its last fragment, a third of a second or so before the end, if the program is killed or crashes before finishing the file; the usual layout (mp4) then does not play at all, but suits programs that cannot read fmp4.",
@@ -130,7 +130,9 @@ internal sealed class Options
                 (o, name, value) => o.CopyTo = ParseCopyTo(name, value)),
             Value("--copy-mode", "<mode>", "move or copy (default: move). copy keeps the local files once they are copied, for --keep-days and --max-folder-gb to delete.",
                 (o, name, value) => o.CopyMode = ParseEnum<OffloadMode>(name, value)),
-            Switch("--overwrite", "Replace the output file if it exists", (o, on) => o.Overwrite = on),
+            Value("--encrypt-to", "<cert>", "Encrypt every recording and its event log to this certificate, so that only whoever holds its private key can play or read them (capture --decrypt), not this PC: a .cer file, or the thumbprint of a certificate in the Windows certificate store (\"My\", then \"Trusted People\", of the current user, then of the computer). Only its public key is needed here. RSA of 2048 bits or more. The files are name.mp4.enc and name.events.json.enc. Needs --container fmp4. none for no encryption.",
+                (o, name, value) => o.ParseEncryptTo(name, value)),
+            Switch("--overwrite", "Replace the output file if it exists (with --decrypt, the decrypted file)", (o, on) => o.Overwrite = on),
             Switch("--record", "Do not start recording at launch (a viewer can start it)", (o, on) => o.Record = on, shownOff: true),
             Value("--pause-key", "<keys>", $"A key that pauses and resumes the recording from any program, e.g. Ctrl+Alt+P: Ctrl, Alt, Shift or Win with a letter, digit, F1-F24, Pause or ScrollLock; then optionally /reason ({EnumNames.List<PauseReason>()}; default manual), e.g. Ctrl+Alt+P/pci",
                 (o, name, value) => o.PauseKey = ParsePauseKey(name, value)),
@@ -145,11 +147,11 @@ internal sealed class Options
                 (o, name, value) => o.Token = ParseToken(name, value)),
             Value("--view-token", "<secret>", "A second token, with which viewers may only watch: not control the capture, download recordings or POST /control (GET /health and /metrics take either token). Written like --token, and different from it. With it, a --token is made up at each start unless given.",
                 (o, name, value) => o.ViewToken = ParseToken(name, value)),
-            Value("--cert", "<file>", $"Serve HTTPS and WSS, and nothing unencrypted, with this certificate: a .pfx file with its private key. Its password is --cert-password, or the {CertificatePasswordVariable} environment variable.",
+            Value("--cert", "<file>", $"Serve HTTPS and WSS, and nothing unencrypted, with this certificate: a .pfx file with its private key. Its password is --cert-password, or the {CertificatePasswordVariable} environment variable. With --decrypt, the certificate whose private key decrypts.",
                 (o, name, value) => o.CertificateFile = ParseFile(name, value)),
             Value("--cert-password", "<password>", $"The password of the --cert file. Setting the {CertificatePasswordVariable} environment variable instead keeps it off the command line.",
                 (o, _, value) => o.CertificatePassword = value),
-            Value("--cert-thumbprint", "<hex>", "Serve HTTPS and WSS with this certificate from the Windows certificate store (\"My\" of the current user, then of the computer), instead of --cert. It needs its private key.",
+            Value("--cert-thumbprint", "<hex>", "Serve HTTPS and WSS with this certificate from the Windows certificate store (\"My\" of the current user, then of the computer), instead of --cert. It needs its private key. With --decrypt, the certificate whose private key decrypts.",
                 (o, name, value) => o.CertificateThumbprint = ParseThumbprint(name, value)),
             List("--allow-origin", "<url>", "Another web origin whose pages may connect, e.g. http://192.168.1.20:8000 for a copy of the viewer page served elsewhere (repeatable; * allows any). The page this program serves is always allowed.",
                 (o, name, value) => o.AllowedOrigins.Add(ParseText(name, value).TrimEnd('/')), o => o.AllowedOrigins.Clear()),
@@ -182,6 +184,8 @@ internal sealed class Options
             Switch("--resume", "Resume the recording of the capture client that listens on --port", (o, on) => o.ResumeRequest = on, commandLineOnly: true),
             Value("--mark", "<label>", "Put a marker in the recording of the capture client that listens on --port, with this label (its files' event logs have it)",
                 (o, name, value) => o.MarkRequest = ParseText(name, value), commandLineOnly: true),
+            List("--decrypt", "<file>", $"Decrypt recordings and event logs made with --encrypt-to (name.mp4.enc, name.events.json.enc; more files can follow), each to its name without .enc, beside it or in --output-dir, then end. The private key is that of --cert (a .pfx file) or --cert-thumbprint, or else of the certificate the file names, in \"My\" of the current user, then of the computer. capture.json is not read. Exits with {DecryptCommand.UnfinishedExitCode} if a file was never finished (it is decrypted up to where it ends), 1 if one could not be decrypted.",
+                (o, name, value) => o.DecryptFiles.Add(ParseFile(name, value)), o => o.DecryptFiles.Clear(), commandLineOnly: true),
             Switch("--list-devices", "List screens, cameras, audio devices and H.264 encoders", (o, on) => o.ListDevices = on, commandLineOnly: true),
             Switch("-v|--verbose", "Detailed logging", (o, on) => o.Verbose = on),
             Switch("-h|--help|-?|/?", "Show this help", (o, on) => o.Help = on, commandLineOnly: true),
@@ -290,6 +294,21 @@ internal sealed class Options
 
     /// <summary>The folder recordings are saved in, as a full path.</summary>
     public string OutputDirectory { get; private set; } = DefaultOutputDirectory;
+
+    /// <summary>Whether --output-dir was given, rather than left at its default: --decrypt then writes there rather than beside each file.</summary>
+    public bool OutputDirectoryGiven { get; private set; }
+
+    /// <summary>--encrypt-to as a .cer file, as a full path; null unless one was named (<see cref="EncryptionRecipient"/>).</summary>
+    public string? EncryptToFile { get; private set; }
+
+    /// <summary>--encrypt-to as the SHA-1 thumbprint, in upper-case hex, of a certificate in the Windows certificate store; null unless one was given.</summary>
+    public string? EncryptToThumbprint { get; private set; }
+
+    /// <summary>Whether the recordings and their event logs are encrypted (--encrypt-to).</summary>
+    public bool Encrypts => EncryptToFile is not null || EncryptToThumbprint is not null;
+
+    /// <summary>--decrypt: the encrypted files to decrypt, as full paths, instead of starting; empty for none (<see cref="DecryptCommand"/>).</summary>
+    public List<string> DecryptFiles { get; } = [];
 
     /// <summary>The recording's file name or path; a relative one is relative to <see cref="OutputDirectory"/>.</summary>
     public string? Output { get; private set; }
@@ -447,7 +466,10 @@ internal sealed class Options
         // Asking for help or the version never depends on the configuration file, which might be what needs fixing.
         bool help = args.Any(argument => ByName.TryGetValue(argument, out var known)
             && (known.Option.Names.Contains("--help") || known.Option.Names.Contains("--version")));
-        string? configFile = help ? null : FindConfigFile(args);
+
+        // Nor does decrypting, which a capture.json meant for recording (its server's --cert, say) would only confuse.
+        bool decrypting = args.Any(IsDecrypt);
+        string? configFile = help || decrypting ? null : FindConfigFile(args);
         var options = new Options
         {
             ConfigFile = configFile,
@@ -541,8 +563,10 @@ internal sealed class Options
     private static Option Value(string names, string valueName, string help, Action<Options, string, string> apply, bool commandLineOnly = false) =>
         new(names.Split('|'), OptionKind.Value, valueName, help, (o, name, value) => apply(o, name, value!), null, false, commandLineOnly);
 
-    private static Option List(string names, string valueName, string help, Action<Options, string, string> add, Action<Options> clear) =>
-        new(names.Split('|'), OptionKind.List, valueName, help, (o, name, value) => add(o, name, value!), clear, false, false);
+    private static Option List(string names, string valueName, string help, Action<Options, string, string> add, Action<Options> clear, bool commandLineOnly = false) =>
+        new(names.Split('|'), OptionKind.List, valueName, help, (o, name, value) => add(o, name, value!), clear, false, commandLineOnly);
+
+    private static bool IsDecrypt(string argument) => argument == "--decrypt" || argument.StartsWith("--decrypt=", StringComparison.Ordinal);
 
     /// <param name="shownOff">Whether the help shows the --no- form: the option is on unless switched off.</param>
     private static Option Switch(string names, string help, Action<Options, bool> set, bool shownOff = false, bool commandLineOnly = false) =>
@@ -849,6 +873,30 @@ internal sealed class Options
             : throw new ArgumentException($"{name} must be a certificate's thumbprint: 40 hex digits, as certmgr.msc shows it (got '{text}').");
     }
 
+    /// <summary>
+    /// --encrypt-to: a certificate's thumbprint (40 hex digits, as <see cref="ParseThumbprint"/>
+    /// takes them), or else a .cer file; none (or false in the configuration file) for neither.
+    /// Whether the certificate is there and can be used is asked at startup (<see cref="EncryptionRecipient"/>).
+    /// </summary>
+    private void ParseEncryptTo(string name, string text)
+    {
+        (EncryptToFile, EncryptToThumbprint) = (null, null);
+        if (IsNone(text))
+        {
+            return;
+        }
+
+        string digits = new([.. text.Where(c => !char.IsWhiteSpace(c) && c is not ':' and not '‎' and not '‏')]);
+        if (digits.Length == 40 && digits.All(char.IsAsciiHexDigit))
+        {
+            EncryptToThumbprint = ParseThumbprint(name, text);
+        }
+        else
+        {
+            EncryptToFile = ParseFile(name, text);
+        }
+    }
+
     private static string ParseText(string name, string text) =>
         string.IsNullOrWhiteSpace(text) ? throw new ArgumentException($"{name} needs a value.") : text.Trim();
 
@@ -963,6 +1011,7 @@ internal sealed class Options
     private void Apply(string[] args)
     {
         var listsGiven = new HashSet<Option>(ReferenceEqualityComparer.Instance);
+        bool decrypting = args.Any(IsDecrypt);
         for (int i = 0; i < args.Length; i++)
         {
             string name = args[i];
@@ -973,6 +1022,13 @@ internal sealed class Options
             {
                 inlineValue = name[(equals + 1)..];
                 name = name[..equals];
+            }
+
+            // capture --decrypt a.mp4.enc b.mp4.enc: the files after the first need no --decrypt of their own.
+            if (decrypting && !name.StartsWith('-') && !ByName.ContainsKey(name))
+            {
+                name = "--decrypt";
+                inlineValue = args[i];
             }
 
             if (!ByName.TryGetValue(name, out var found))
@@ -1017,6 +1073,33 @@ internal sealed class Options
     {
         if (Help || ShowVersion)
         {
+            return;
+        }
+
+        if (DecryptFiles.Count > 0)
+        {
+            string? other = (InstallLogonTask ? "--install-logon-task" : null)
+                ?? (UninstallLogonTask ? "--uninstall-logon-task" : null)
+                ?? (Stop ? "--stop" : null)
+                ?? (PauseRequest is not null ? "--pause" : null)
+                ?? (ResumeRequest ? "--resume" : null)
+                ?? (MarkRequest is not null ? "--mark" : null)
+                ?? (ListDevices ? "--list-devices" : null);
+            if (other is not null)
+            {
+                throw new ArgumentException($"--decrypt cannot go with {other}.");
+            }
+
+            if (CertificateFile is not null && CertificateThumbprint is not null)
+            {
+                throw new ArgumentException("--cert and --cert-thumbprint both name the certificate to decrypt with; give one of them.");
+            }
+
+            if (CertificatePassword is not null && CertificateFile is null)
+            {
+                throw new ArgumentException("--cert-password is the password of a --cert file, and no --cert was given.");
+            }
+
             return;
         }
 
@@ -1069,6 +1152,11 @@ internal sealed class Options
         if (CertificatePassword is not null && CertificateFile is null)
         {
             throw new ArgumentException("--cert-password is the password of a --cert file, and no --cert was given.");
+        }
+
+        if (Encrypts && Container != ContainerFormat.Fmp4)
+        {
+            throw new ArgumentException("--encrypt-to needs --container fmp4 (the default): a file in the usual MP4 layout is rewritten when it is finished, which an encrypted file, written once from start to end, cannot be.");
         }
 
         if (Region is not null && Window is not null)

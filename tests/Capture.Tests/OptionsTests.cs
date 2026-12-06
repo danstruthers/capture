@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography.X509Certificates;
 using Capture.Audio;
 using Capture.Output;
 using Capture.Video;
@@ -241,6 +242,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal($@"\\fileserver\recordings\{Environment.UserName}", share.CopyTo);
         Assert.Equal(OffloadMode.Copy, share.CopyMode);
         Assert.Contains("moved to another computer", Assert.Single(StartupNotices.ExposureWarnings(Load("--copy-to", @"\\fileserver\recordings", "--no-server"), token: null)));
+        Assert.Empty(StartupNotices.ExposureWarnings(Load("--copy-to", @"\\fileserver\recordings", "--no-server", "--encrypt-to", "recordings.cer"), token: null)); // only the private key opens them
 
         // The command line undoes the file's.
         string config = Config("""{ "copyTo": "D:\\Archive", "copyMode": "move" }""");
@@ -612,5 +614,73 @@ public sealed class OptionsTests : IDisposable
 
         ArgumentException wrong = Assert.Throws<ArgumentException>(() => Load("--redact", "10,20,30"));
         Assert.Contains("--redact", wrong.Message);
+    }
+
+    [Fact]
+    public void Recordings_are_encrypted_to_a_certificate_file_or_one_in_the_store_by_its_thumbprint()
+    {
+        Assert.False(Load().Encrypts);
+
+        Options file = Load("--encrypt-to", @"C:\Certificates\recordings.cer");
+        Assert.Equal((@"C:\Certificates\recordings.cer", null, true), (file.EncryptToFile, file.EncryptToThumbprint, file.Encrypts));
+
+        Options thumbprint = Load("--config", Config("""{ "encryptTo": "ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01" }"""));
+        Assert.Equal((null, "ABCDEF0123456789ABCDEF0123456789ABCDEF01"), (thumbprint.EncryptToFile, thumbprint.EncryptToThumbprint));
+
+        // The command line undoes the file's.
+        Assert.False(Load("--config", Config("""{ "encryptTo": "C:\recordings.cer" }"""), "--encrypt-to", "none").Encrypts);
+    }
+
+    [Fact]
+    public void Encryption_needs_the_fragmented_container()
+    {
+        ArgumentException refused = Assert.Throws<ArgumentException>(() => Load("--encrypt-to", "recordings.cer", "--container", "mp4"));
+
+        Assert.Contains("--container fmp4", refused.Message);
+        Assert.True(Load("--encrypt-to", "recordings.cer", "--container", "fmp4").Encrypts);
+    }
+
+    [Fact]
+    public void A_certificate_to_encrypt_to_that_is_missing_unknown_not_RSA_or_too_short_is_refused_at_startup()
+    {
+        using X509Certificate2 small = TestCertificates.Rsa(1024);
+        using X509Certificate2 ecdsa = TestCertificates.Ecdsa();
+        using X509Certificate2 good = TestCertificates.Rsa();
+
+        string Refusal(params string[] args) => Assert.Throws<ArgumentException>(() => EncryptionRecipient.Load(Load(args), _ => null)).Message;
+
+        Assert.Contains("does not exist", Refusal("--encrypt-to", Path.Combine(_directory, "missing.cer")));
+        Assert.Contains("1024 bits", Refusal("--encrypt-to", TestCertificates.ExportCer(small, Path.Combine(_directory, "small.cer"))));
+        Assert.Contains("RSA key", Refusal("--encrypt-to", TestCertificates.ExportCer(ecdsa, Path.Combine(_directory, "ecdsa.cer"))));
+        Assert.Contains(".cer file", Refusal("--encrypt-to", TestCertificates.ExportPfx(good, Path.Combine(_directory, "with-key.pfx"), "pw")));
+        Assert.Contains("no certificate with the thumbprint", Refusal("--encrypt-to", good.Thumbprint));
+
+        // Looked up in this PC's stores, only to be read; a made-up thumbprint is in none of them.
+        Assert.Contains("no certificate with the thumbprint", Assert.Throws<ArgumentException>(() => EncryptionRecipient.Load(Load("--encrypt-to", new string('0', 40)))).Message);
+
+        using EncryptionRecipient fromFile = EncryptionRecipient.Load(Load("--encrypt-to", TestCertificates.ExportCer(good, Path.Combine(_directory, "good.cer"))))!;
+        Assert.Equal(good.GetCertHash(System.Security.Cryptography.HashAlgorithmName.SHA256), fromFile.Thumbprint);
+        Assert.False(fromFile.HasPrivateKey);
+        using EncryptionRecipient fromStore = EncryptionRecipient.Load(Load("--encrypt-to", good.Thumbprint), thumbprint => thumbprint == good.Thumbprint ? X509CertificateLoader.LoadCertificate(good.RawData) : null)!;
+        Assert.Equal(good.Thumbprint, fromStore.Sha1Thumbprint);
+        Assert.Null(fromStore.DateWarning(DateTime.Now));
+        Assert.Contains("expired", fromStore.DateWarning(DateTime.Now.AddDays(60)));
+    }
+
+    [Fact]
+    public void Decrypt_takes_the_files_that_follow_and_reads_no_configuration_file()
+    {
+        string broken = Config("{ this is not JSON");
+        Options options = Options.Load(["--config", broken, "--decrypt", "a.mp4.enc", "a.events.json.enc", "--cert", "key.pfx", "b.mp4.enc"]);
+
+        Assert.Equal([Path.GetFullPath("a.mp4.enc"), Path.GetFullPath("a.events.json.enc"), Path.GetFullPath("b.mp4.enc")], options.DecryptFiles);
+        Assert.Equal(Path.GetFullPath("key.pfx"), options.CertificateFile);
+        Assert.False(options.OutputDirectoryGiven);
+        Assert.True(Options.Load(["--decrypt", "a.mp4.enc", "--output-dir", _directory]).OutputDirectoryGiven);
+
+        Assert.Contains("cannot go with --stop", Assert.Throws<ArgumentException>(() => Options.Load(["--decrypt", "a.mp4.enc", "--stop"])).Message);
+        Assert.Contains("give one of them", Assert.Throws<ArgumentException>(() => Options.Load(["--decrypt", "a.mp4.enc", "--cert", "k.pfx", "--cert-thumbprint", new string('A', 40)])).Message);
+        Assert.Contains("command line", Assert.Throws<ArgumentException>(() => Load("--config", Config("""{ "decrypt": "a.mp4.enc" }"""))).Message);
+        Assert.Contains("Unknown option 'a.mp4.enc'", Assert.Throws<ArgumentException>(() => Load("a.mp4.enc")).Message);
     }
 }

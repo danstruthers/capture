@@ -116,6 +116,6 @@ certificate. Who may reach each is under [Security](../README.md#security).
 | `GET /` | The viewer page; its files beside it (`/viewer.js`, ...). |
 | `GET /overview` | The overview of several PCs (see [the README](../README.md#overview-of-several-pcs)). |
 | `GET /` with `Upgrade: websocket` | The WebSocket above. |
-| `GET /recordings` | The files this run has recorded, as JSON; `GET /recordings/{id}` downloads a finished one, or answers `410 Gone` for one moved off the PC by `--copy-to`. |
+| `GET /recordings` | The files this run has recorded, as JSON; `GET /recordings/{id}` downloads a finished one (as `video/mp4`, or as `application/octet-stream` for one encrypted with `--encrypt-to`, `name.mp4.enc`), or answers `410 Gone` for one moved off the PC by `--copy-to`. |
 | `POST /control` | One request, as [above](#http-control-requests). |
 | `GET /health`, `GET /metrics` | How the capture client is doing, as JSON or in the Prometheus text format (see [Running unattended](../README.md#running-unattended)). |

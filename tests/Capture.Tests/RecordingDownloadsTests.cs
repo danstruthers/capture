@@ -143,6 +143,21 @@ public sealed class RecordingDownloadsTests : IDisposable
         Assert.Equal("attachment; filename=\"_ber _quoted_.mp4\"; filename*=UTF-8''%C3%BCber%20%22quoted%22.mp4", RecordingDownloads.ContentDisposition("über \"quoted\".mp4"));
     }
 
+    [Fact]
+    public void An_encrypted_file_is_listed_and_downloaded_as_it_is_and_sent_as_bytes_rather_than_video()
+    {
+        string encrypted = Path.Combine(_folder, "take-4.mp4.enc");
+        File.WriteAllBytes(encrypted, new byte[500]);
+        _control.Recordings = (_folder, [new RecordedFile(6, encrypted, DateTimeOffset.Now, Finished: true)]);
+
+        var listing = Assert.IsType<RecordingDownloads.Listing>(Decide("/recordings"));
+        Assert.Equal(("take-4.mp4.enc", 500L), (listing.List.Files[0].Name, listing.List.Files[0].Bytes));
+        var download = Assert.IsType<RecordingDownloads.Download>(Decide("/recordings/6"));
+        Assert.Equal((encrypted, "take-4.mp4.enc"), (download.Path, download.Name));
+        Assert.Equal("application/octet-stream", RecordingDownloads.ContentType(download.Name));
+        Assert.Equal("video/mp4", RecordingDownloads.ContentType("take-4.mp4"));
+    }
+
     private RecordingDownloads.Answer Decide(
         string path,
         string? token = Token,

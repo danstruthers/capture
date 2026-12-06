@@ -115,6 +115,7 @@ change one; `capture --help` lists every option, those that only make sense on t
   "audioChannels": "mono",       // "mono", or "split": recording devices left, playback devices right
   "outputDir": "D:\\Recordings", // where recordings are saved (default: Capture in Videos)
   "container": "fmp4",           // "fmp4" (fragmented: survives a crash) or "mp4" (the usual layout)
+  "encryptTo": "C:\\Certificates\\recordings.cer", // encrypt the recordings; see Encrypted recordings
   "copyTo": "\\\\fileserver\\recordings\\%COMPUTERNAME%", // move each finished file there; see Running unattended
   "record": true,                // start recording at launch
   "stream": true,                // start streaming at launch
@@ -259,7 +260,8 @@ PCM of the mix is encoded as AAC-LC (96 kbit/s, the lowest rate the Microsoft AA
     capture client warns about that at startup.
 - A name an earlier run left in the folder is passed over (`-part3` after an old `-part2`)
   unless `--overwrite` is given.
-- Beside each file is its event log, `name.events.json`: what happened in the file and when, so
+- Beside each file is its event log, `name.events.json` (`name.events.json.enc` beside an
+  [encrypted recording](#encrypted-recordings)): what happened in the file and when, so
   that it can be shown what was kept out of it, and why. It lists, each at its time in the file
   (seconds from the start) and by the PC's clock, with who asked (a viewer's address, a program
   over HTTP, this PC's command line, a key): the file's beginning, with the redactions and pauses
@@ -314,6 +316,70 @@ to the disk. The fragments add well under 1% to the size.
 at the end, for a program that cannot read fragmented MP4 (some older video editors). Such a
 file is only playable once finalized: a crash leaves it unplayable, so `--segment <seconds>`
 (new files every N seconds: `name-screen1-001.mp4`, ...) is the way to limit what one costs.
+
+### Encrypted recordings
+
+`--encrypt-to <certificate>` (`"encryptTo"`) encrypts every recording and its event log to a
+certificate, so that only whoever holds its private key can play or read them. The capture PC
+needs only the certificate itself, the public key: a `.cer` file, or the thumbprint of a
+certificate in the Windows certificate store ("My", then "Trusted People", of the current user,
+then of the computer). It then cannot play its own recordings, and neither can anyone who copies
+them off it, reads them on the share `--copy-to` moves them to, or downloads them from the viewer.
+
+- The files are `name.mp4.enc` and `name.events.json.enc` (with `-screen1`, `-001` and so on as
+  usual); nothing is written in the clear. Each file, and each version of an event log, has a
+  random key of its own, which only the certificate's private key can open. The viewer's list
+  and its downloads, `--copy-to`, `--keep-days` and `--max-folder-gb` handle the encrypted files
+  as they would the others; a download is the encrypted file.
+- It needs RSA of 2048 bits or more, and `--container fmp4` (the default): `--container mp4` is
+  refused with it, since Media Foundation rewrites the start of such a file when it finishes it.
+  A certificate that is missing, not RSA or too short stops the capture client at startup (exit
+  code 2); one that has expired is warned about and still used. At startup the log says which
+  certificate the recordings are encrypted to (its subject and thumbprint), and warns if this PC
+  has its private key as well.
+- The event log's size and SHA-256 are those of the encrypted file, as it is on the disk, so a
+  copy can be checked without decrypting it. This PC cannot read its encrypted event logs, so
+  `--copy-to` checks each copy against the file as it read it, not against the SHA-256 in the
+  log, and takes a file an earlier run left as finished when the file says it was.
+- What it does not protect: what viewers watch (use a certificate for the server, `--cert`, and a
+  token); the screens of the PC while it records; the names, sizes and times of the files, and
+  the capture client's own log; and a PC whose administrator can change the program or watch the
+  screen some other way. A recording stopped by a crash or a power cut decrypts up to where it
+  ends, as an unencrypted one plays up to its last fragment.
+
+Making a certificate, on the PC that is to decrypt the recordings (not a capture PC):
+
+```powershell
+$certificate = New-SelfSignedCertificate -Subject 'CN=Recordings' -Type DocumentEncryptionCert `
+    -KeyAlgorithm RSA -KeyLength 3072 -KeyExportPolicy Exportable `
+    -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddYears(10)
+Export-Certificate -Cert $certificate -FilePath recordings.cer      # for the capture PCs
+Export-PfxCertificate -Cert $certificate -FilePath recordings.pfx `
+    -Password (Read-Host -AsSecureString 'Password for the .pfx')   # the private key: keep it safe
+```
+
+Copy `recordings.cer` to each capture PC and give it with `--encrypt-to` (`"encryptTo":
+"C:\\Certificates\\recordings.cer"`). Keep the private key, the `.pfx`, off the capture PCs, and
+somewhere it cannot be lost: without it nobody can decrypt the recordings.
+
+Decrypting, with `capture --decrypt <file>...`, which needs nothing else of the capture client
+and reads no `capture.json`:
+
+```powershell
+capture --decrypt D:\Recordings\take.mp4.enc D:\Recordings\take.events.json.enc
+capture --decrypt (Get-ChildItem D:\Recordings\*.enc).FullName --cert recordings.pfx --output-dir D:\Plain
+```
+
+- The private key is that of `--cert` (a `.pfx` file; its password from `--cert-password` or the
+  `CAPTURE_CERT_PASSWORD` environment variable) or `--cert-thumbprint`, or, with neither, that of
+  the certificate each file names, looked up in "My" of the current user, then of the computer.
+- Each file is decrypted to its name without `.enc`, beside it or in `--output-dir`. A file
+  already there is not replaced unless `--overwrite` is given.
+- The exit code: 0 when every file was decrypted whole; 4 when one was never finished (the
+  capture client was killed, the power was cut): it is decrypted up to where it ends, with a
+  warning, and plays up to its last fragment; 1 when one could not be decrypted: there is no key
+  for it, or it was changed or damaged, in which case what came before the damage is decrypted
+  and the rest is not; 2 for a certificate that cannot be used.
 
 ## Privacy
 
@@ -515,7 +581,8 @@ capture --segment 600 --copy-to \\fileserver\recordings\%COMPUTERNAME%   # move 
 - The exit code says how it went: 0 when all went well, 1 when capture failed or the last
   recording stopped by itself (a write error, too little space; without the server or remote
   control, nobody could start it again, so the run ends then), 2 for a mistake in the options, 3
-  when the port is in use.
+  when the port is in use. `capture --decrypt` has its own (see
+  [Encrypted recordings](#encrypted-recordings)).
 
 ## The viewer
 
@@ -782,8 +849,11 @@ title say it is watched). In the browser console, `captureOverview.tiles` says w
   sleep), so that it no longer keeps its screens captured.
 - At startup the capture client warns about each setting that lets others see more: listening
   beyond this PC, doing so without TLS, `--allow-origin *`, and recordings saved or moved (`--copy-to`) to a shared folder or a network
-  drive. It also says when `capture.json` was found in the current folder, since whoever can put
+  drive (unless they are encrypted). It also says when `capture.json` was found in the current folder, since whoever can put
   a file there can change the settings.
+- With `--encrypt-to` the recordings and their event logs are encrypted on the disk to a
+  certificate whose private key the capture PC need not have, so that only its holder can play
+  them; see [Encrypted recordings](#encrypted-recordings) for what that does and does not protect.
 - With a certificate (`--cert` with a `.pfx` file, or `--cert-thumbprint` for one in the Windows
   certificate store) the port serves HTTPS and WSS only: the page, the tokens, the state, JPEG
   pictures and their sound, and downloads are encrypted. Without one they cross the network in

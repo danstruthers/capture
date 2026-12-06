@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Capture.Audio;
 using Capture.Output;
@@ -286,6 +288,44 @@ public sealed class CaptureSessionTests : IDisposable
         Assert.Equal("the sound muted", events[3].GetProperty("text").GetString());
         Assert.Equal(1, events[4].GetProperty("screen").GetInt32());
         Assert.True(log.RootElement.TryGetProperty("sha256", out _));
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void Encrypted_to_a_certificate_the_file_and_its_log_are_there_only_encrypted_and_decrypt_to_a_playable_file()
+    {
+        using X509Certificate2 certificate = TestCertificates.Rsa();
+        string cer = TestCertificates.ExportCer(certificate, Path.Combine(_directory, "recordings.cer"));
+        using EncryptionRecipient recipient = EncryptionRecipient.FromFile(cer);
+        var machine = new FakeSessionHost(screens: 1);
+        machine.AudioDevices.Add("mic", AudioDeviceKind.Input, isDefault: true).Level = 4000;
+        using (CaptureSession session = Session(machine, audio: [AudioSelection.DefaultInput], recipient, "--encrypt-to", cer))
+        {
+            session.Start();
+            WaitForFrames(machine.Screens);
+            session.Execute(new CommandRequest(CommandTarget.Recording, CommandAction.Mark, Label: "encrypted"));
+        }
+
+        string file = Path.Combine(_directory, "take.mp4.enc");
+        string log = Path.Combine(_directory, "take.events.json.enc");
+        Assert.Equal(["take.events.json.enc", "take.mp4.enc"], Directory.GetFiles(_directory, "take*").Select(Path.GetFileName).Order());
+        Assert.True(EncryptedFile.IsComplete(file));
+
+        string pfx = TestCertificates.ExportPfx(certificate, Path.Combine(_directory, "recordings.pfx"), "test-password");
+        string decrypted = Directory.CreateDirectory(Path.Combine(_directory, "decrypted")).FullName;
+        Options decrypt = Options.Load(["--decrypt", file, log, "--cert", pfx, "--cert-password", "test-password", "--output-dir", decrypted]);
+        var output = new StringWriter();
+        var error = new StringWriter();
+        Assert.Equal(0, DecryptCommand.Run(decrypt, output, error));
+        Assert.Equal(string.Empty, error.ToString());
+
+        Mp4File mp4 = Mp4File.Read(Path.Combine(decrypted, "take.mp4"));
+        Assert.Equal((TestFrames.Width, TestFrames.Height), (mp4.Width, mp4.Height));
+        Assert.True(mp4.VideoFrames > 0 && mp4.HasAudio);
+        using JsonDocument events = JsonDocument.Parse(File.ReadAllText(Path.Combine(decrypted, "take.events.json")));
+        Assert.Equal("take.mp4.enc", events.RootElement.GetProperty("file").GetString());
+        Assert.Contains(events.RootElement.GetProperty("events").EnumerateArray(), e => e.GetProperty("type").GetString() == "marker");
+        Assert.Equal(new FileInfo(file).Length, events.RootElement.GetProperty("bytes").GetInt64()); // of the encrypted file, as it is on the disk
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(file))), events.RootElement.GetProperty("sha256").GetString());
     }
 
     [FactNeeding(Needs.MediaFoundation)]
@@ -593,7 +633,10 @@ public sealed class CaptureSessionTests : IDisposable
     private CaptureSession Session(FakeSessionHost machine, params string[] extra) => Session(machine, audio: null, extra);
 
     /// <summary>As <see cref="Session(FakeSessionHost, string[])"/>, with audio recorded from <paramref name="audio"/> (null: no audio).</summary>
-    private CaptureSession Session(FakeSessionHost machine, IReadOnlyList<string>? audio, params string[] extra)
+    private CaptureSession Session(FakeSessionHost machine, IReadOnlyList<string>? audio, params string[] extra) => Session(machine, audio, encryptTo: null, extra);
+
+    /// <summary>As <see cref="Session(FakeSessionHost, IReadOnlyList{string}, string[])"/>, recording encrypted to <paramref name="encryptTo"/> unless it is null.</summary>
+    private CaptureSession Session(FakeSessionHost machine, IReadOnlyList<string>? audio, EncryptionRecipient? encryptTo, params string[] extra)
     {
         string config = Path.Combine(_directory, "capture.json");
         File.WriteAllText(config, "{}");
@@ -601,7 +644,7 @@ public sealed class CaptureSessionTests : IDisposable
             "--config", config, "--no-server", .. audio is null ? ["--no-audio"] : Array.Empty<string>(), "--stats", "0", "--fps", "15", "--camera-fps", "15",
             "--output-dir", _directory, "-o", "take.mp4", "--encoder", "software", .. extra]);
         CameraDevice? camera = options.CameraSelector is { } name ? machine.Cameras.Single(device => device.Name == name) : null;
-        return new CaptureSession(options, machine.Displays, audio ?? [], camera, machine.Host);
+        return new CaptureSession(options, machine.Displays, audio ?? [], camera, machine.Host, encryptTo: encryptTo);
     }
 
     private static string[] SourceIds(CaptureSession session) => [.. session.GetState().Sources.Select(source => source.Id)];

@@ -24,17 +24,23 @@ internal static class ServerCertificate
     }
 
     /// <summary>A certificate and its private key from a .pfx (PKCS #12) file.</summary>
-    internal static X509Certificate2 FromFile(string path, string? password)
+    internal static X509Certificate2 FromFile(string path, string? password) => Usable(OpenPfx(path, password), $"--cert: the certificate in {path}");
+
+    /// <summary>
+    /// The certificate in a .pfx (PKCS #12) file (--cert), with its private key if the file has
+    /// one; throws <see cref="ArgumentException"/>, saying why, if the file cannot be opened. Also
+    /// what capture --decrypt takes its key from.
+    /// </summary>
+    internal static X509Certificate2 OpenPfx(string path, string? password)
     {
         if (!File.Exists(path))
         {
             throw new ArgumentException($"--cert: {path} does not exist.");
         }
 
-        X509Certificate2 certificate;
         try
         {
-            certificate = X509CertificateLoader.LoadPkcs12FromFile(path, password);
+            return X509CertificateLoader.LoadPkcs12FromFile(path, password);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -46,8 +52,6 @@ internal static class ServerCertificate
                 $"--cert: {path} cannot be opened ({ex.Message.TrimEnd('.', ' ', '\r', '\n')}). It has to be a .pfx file; is the password right (--cert-password, or the {Options.CertificatePasswordVariable} environment variable)?",
                 ex);
         }
-
-        return Usable(certificate, $"--cert: the certificate in {path}");
     }
 
     /// <summary>A certificate from the "My" store of the current user, or else of the computer, by its SHA-1 thumbprint.</summary>

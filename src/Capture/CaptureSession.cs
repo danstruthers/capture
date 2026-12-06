@@ -83,7 +83,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// <param name="camera">The camera to capture as well, if any. If it cannot be used, the capture starts without it and viewers are told why.</param>
     /// <param name="host">The machine's screens, cameras, audio devices and encoders: <see cref="SessionHost.Real"/>, unless a test puts stand-ins in their place.</param>
     /// <param name="certificate">The certificate the server serves HTTPS and WSS with (<see cref="ServerCertificate"/>), or null for HTTP and WS. The caller keeps it, and disposes of it after the session.</param>
-    public CaptureSession(Options options, IReadOnlyList<DisplayInfo> screens, IReadOnlyList<string> audioSelection, CameraDevice? camera = null, SessionHost? host = null, X509Certificate2? certificate = null)
+    /// <param name="encryptTo">The certificate the recordings are encrypted to (--encrypt-to, <see cref="EncryptionRecipient"/>), or null to write them as they are. The caller keeps it, and disposes of it after the session.</param>
+    public CaptureSession(Options options, IReadOnlyList<DisplayInfo> screens, IReadOnlyList<string> audioSelection, CameraDevice? camera = null, SessionHost? host = null, X509Certificate2? certificate = null, EncryptionRecipient? encryptTo = null)
     {
         _options = options;
         _clock = new MediaClock();
@@ -120,10 +121,15 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             }
 
             TimeSpan? segment = options.SegmentSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null;
-            _recorder = new Mp4Recorder(options.OutputDirectory, options.Output, segment, options.Overwrite, _audio is not null, format: options.Container, pauses: _pauses, audioChannels: options.AudioChannels);
+            _recorder = new Mp4Recorder(options.OutputDirectory, options.Output, segment, options.Overwrite, _audio is not null, format: options.Container, pauses: _pauses, audioChannels: options.AudioChannels, encryptTo: encryptTo);
             _recorder.StateChanged += OnStateChanged;
             _recorder.InForce = _privacyControl.InForce;
             Log.Info($"Recordings are saved in {_recorder.Folder}");
+            if (encryptTo is not null)
+            {
+                LogEncryption(encryptTo);
+            }
+
             IEnumerable<string> BeingWritten() => _recorder.GetFiles().Where(file => !file.Finished).Select(file => file.Path);
             if (options.CopyTo is { } copyTo)
             {
@@ -567,6 +573,21 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         Step("retention", () => _retention?.Dispose());
         Step("server", () => _server?.Dispose());
         Log.Debug($"Shut down: {string.Join(", ", steps)}.");
+    }
+
+    /// <summary>Says at startup who the recordings are encrypted to, and warns of a certificate that has expired or whose private key this PC has.</summary>
+    private static void LogEncryption(EncryptionRecipient encryptTo)
+    {
+        Log.Info($"Recordings and their event logs are encrypted to {encryptTo.Description}: only whoever holds its private key can decrypt them (capture --decrypt).");
+        if (encryptTo.DateWarning(DateTime.Now) is { } expired)
+        {
+            Log.Warn(expired);
+        }
+
+        if (encryptTo.HasPrivateKey)
+        {
+            Log.Warn($"This PC has the private key of {encryptTo.Subject} as well, so the recordings can be decrypted here. Keep only its public key (a .cer file) on the PCs that record.");
+        }
     }
 
     /// <summary>"the default recording device (Microphone (USB Audio)) + Speakers (Realtek(R) Audio)".</summary>

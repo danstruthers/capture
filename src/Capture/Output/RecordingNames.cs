@@ -12,17 +12,24 @@ namespace Capture.Output;
 /// the recording later (the camera, switched on) always has its id: take-camera.mp4;</item>
 /// <item>a stream's n-th file: take-001.mp4, take-002.mp4, ... with a segment length; otherwise
 /// take.mp4, then take-part2.mp4, ... if the encoder configuration changes, or another stream
-/// takes the place of this one (another camera).</item>
+/// takes the place of this one (another camera);</item>
+/// <item>an encrypted file (--encrypt-to) has <see cref="EncryptedFile.Extension"/> added: take.mp4.enc,
+/// take-screen1-001.mp4.enc.</item>
 /// </list>
-/// Only <see cref="ForRecording"/> and <see cref="NextFile"/> look at the disk, through the
-/// function they are given.
+/// A recording's and a stream's names (<see cref="ForRecording"/>, <see cref="ForStream"/>) are
+/// without it; the files' (<see cref="ForFile"/>, <see cref="NextFile"/>) have it. Only
+/// <see cref="ForRecording"/> and <see cref="NextFile"/> look at the disk, through the function
+/// they are given.
 /// </summary>
 /// <param name="directory">The folder recordings go to.</param>
 /// <param name="output">The recording's name (relative to <paramref name="directory"/> unless it is a full path), or null for timestamped names.</param>
 /// <param name="segmented">Whether a segment length is set (--segment): a stream's files are then numbered -001, -002, ...</param>
 /// <param name="overwrite">Whether names already taken are used again (--overwrite) rather than passed over.</param>
-internal sealed class RecordingNames(string directory, string? output, bool segmented, bool overwrite)
+/// <param name="encrypted">Whether the files are encrypted (--encrypt-to), and so named with <see cref="EncryptedFile.Extension"/> at the end.</param>
+internal sealed class RecordingNames(string directory, string? output, bool segmented, bool overwrite, bool encrypted = false)
 {
+    private readonly string _suffix = encrypted ? EncryptedFile.Extension : string.Empty;
+
     private readonly string _directory = Path.GetFullPath(directory);
     private readonly string? _output = output is null ? null : Path.GetFullPath(output, Path.GetFullPath(directory));
 
@@ -38,9 +45,9 @@ internal sealed class RecordingNames(string directory, string? output, bool segm
     /// <summary>The <paramref name="number"/>-th file of a stream, counting from 1.</summary>
     /// <param name="stream">The name of the stream's files (<see cref="ForStream"/>), a full path.</param>
     public string ForFile(string stream, int number) =>
-        segmented ? $"{Stem(stream)}-{number:000}{Path.GetExtension(stream)}"
+        (segmented ? $"{Stem(stream)}-{number:000}{Path.GetExtension(stream)}"
         : number == 1 ? stream
-        : $"{Stem(stream)}-part{number}{Path.GetExtension(stream)}";
+        : $"{Stem(stream)}-part{number}{Path.GetExtension(stream)}") + _suffix;
 
     /// <summary>
     /// The stream's next file after its <paramref name="last"/>-th (0 for its first): the next
@@ -113,7 +120,8 @@ internal sealed class RecordingNames(string directory, string? output, bool segm
     /// <summary>
     /// Whether <paramref name="path"/> is a file of this naming in <see cref="Folder"/>: the
     /// recording's name (capture-&lt;date&gt;-&lt;time&gt; without --output), then optionally a
-    /// recording's number, a stream's id and a part or segment number, as the names above have them.
+    /// recording's number, a stream's id and a part or segment number, as the names above have them,
+    /// encrypted or not (so that the files of runs with and without --encrypt-to are both).
     /// What retention may delete, so that nothing else in the folder ever is.
     /// </summary>
     public bool Makes(string path)
@@ -127,8 +135,19 @@ internal sealed class RecordingNames(string directory, string? output, bool segm
         string extension = Regex.Escape(_output is null ? ".mp4" : Path.GetExtension(_output));
         return Regex.IsMatch(
             Path.GetFileName(path),
-            $@"^{stem}(-\d+)?(-(screen\d+|desktop|camera))?(-part\d+|-\d{{3}})?{extension}$",
+            $@"^{stem}(-\d+)?(-(screen\d+|desktop|camera))?(-part\d+|-\d{{3}})?{extension}({Regex.Escape(EncryptedFile.Extension)})?$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+
+    /// <summary>
+    /// A file's name split where a number can go in it: take.mp4 into take and .mp4, and an
+    /// encrypted take.mp4.enc into take and .mp4.enc.
+    /// </summary>
+    /// <param name="fileName">A file's name, without its folder.</param>
+    public static (string Stem, string Extension) Split(string fileName)
+    {
+        string stem = Path.GetFileNameWithoutExtension(EncryptedFile.WithoutExtension(fileName));
+        return (stem, fileName[stem.Length..]);
     }
 
     private static string Stem(string path) => Path.Combine(Path.GetDirectoryName(path) ?? string.Empty, Path.GetFileNameWithoutExtension(path));

@@ -41,6 +41,12 @@ internal sealed record OffloadStatus(string Destination, OffloadMode Mode, int W
 /// destination has been checked.
 /// </para>
 /// <para>
+/// An encrypted file (--encrypt-to, <c>name.mp4.enc</c>) and its encrypted log are moved the same
+/// way, but this PC cannot read the log: a file an earlier run left counts as finished when it has
+/// its last record (<see cref="EncryptedFile.IsComplete"/>) and a log beside it, and the copy is
+/// checked against the file as it was read, not against the SHA-256 in the log.
+/// </para>
+/// <para>
 /// Threads: the copying is done on a thread of its own, so a slow or unreachable share never holds
 /// up the recording. A destination that cannot be reached (a share offline, a full disk, access
 /// denied) is tried again after a wait that grows to ten minutes (<see cref="Backoff"/>); so is a
@@ -307,6 +313,12 @@ internal sealed class RecordingOffload : IDisposable
     /// </summary>
     private static bool IsFinished(string file)
     {
+        // An encrypted file's log cannot be read here: the file itself says whether it was finished.
+        if (EncryptedFile.IsEncrypted(file))
+        {
+            return File.Exists(RecordingJournal.PathFor(file)) && EncryptedFile.IsComplete(file);
+        }
+
         try
         {
             return ReadJournal(file) is { Finished: true };
@@ -545,8 +557,7 @@ internal sealed class RecordingOffload : IDisposable
     /// </summary>
     private (string Target, bool There) ChooseTarget(string local, long bytes, Journal? journal, Func<string> expected, CancellationToken cancel)
     {
-        string stem = Path.GetFileNameWithoutExtension(local);
-        string extension = Path.GetExtension(local);
+        (string stem, string extension) = RecordingNames.Split(Path.GetFileName(local));
         for (int number = 1; number <= MaxNameNumber; number++)
         {
             string target = Path.Combine(_destination, number == 1 ? $"{stem}{extension}" : $"{stem} ({number}){extension}");
@@ -576,11 +587,12 @@ internal sealed class RecordingOffload : IDisposable
     /// Whether the file at the destination, of the same size, is this one. In copy mode an event log
     /// there the same as this file's is enough (it holds the SHA-256 the copy was checked against
     /// when it was made), so that the files kept here are not read back at every start; before the
-    /// local file is deleted, the copy itself is checked.
+    /// local file is deleted, the copy itself is checked. An encrypted log cannot be read here, but
+    /// it is only put beside the copy once the copy has been checked, and no two are the same.
     /// </summary>
     private bool IsSame(string target, string targetJournal, Journal? journal, Func<string> expected, CancellationToken cancel)
     {
-        if (_mode == OffloadMode.Copy && journal?.Sha256 is not null && File.Exists(targetJournal)
+        if (_mode == OffloadMode.Copy && (journal?.Sha256 is not null || (journal is not null && EncryptedFile.IsEncrypted(target))) && File.Exists(targetJournal)
             && File.ReadAllBytes(targetJournal).AsSpan().SequenceEqual(journal.Content))
         {
             return true;
@@ -684,6 +696,11 @@ internal sealed class RecordingOffload : IDisposable
         catch (FileNotFoundException)
         {
             return null;
+        }
+
+        if (EncryptedFile.IsEncrypted(path))
+        {
+            return new Journal(content, false, null); // only its private key's holder can read it
         }
 
         try

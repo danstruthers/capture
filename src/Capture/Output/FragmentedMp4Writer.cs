@@ -19,9 +19,11 @@ namespace Capture.Output;
 /// frames played late from there on, out of step with the sound.
 /// </para>
 /// <para>
-/// When the file is finished, its length is written into the header. Writes to the disk happen on
-/// a thread of the file's own, so that a slow disk does not hold the encoders up; a write that
-/// fails makes the next call throw.
+/// When the file is finished, its length is written into the header. The bytes go through an
+/// <see cref="IRecordingSink"/>: to the disk as they are, or encrypted (--encrypt-to), where the
+/// length goes into the file's last record instead. Writes to the disk happen on a thread of the
+/// file's own, so that a slow disk does not hold the encoders up; a write that fails makes the next
+/// call throw.
 /// </para>
 /// <para>
 /// Times are on the file's own timeline, which starts at zero. Not thread-safe: the recorder
@@ -33,7 +35,7 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
     /// <summary>A new fragment begins once the one being gathered holds this much video.</summary>
     private const long FragmentLength = MediaClock.TicksPerSecond / 3;
 
-    private readonly FileStream _file;
+    private readonly IRecordingSink _sink;
     private readonly BlockingCollection<byte[]> _writes = [];
     private readonly Thread _writer;
     private readonly AacEncoder? _aac;
@@ -45,10 +47,10 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
     private long _audioFramesWritten;              // AAC frames in fragments already
     private uint _sequence;
 
-    private FragmentedMp4Writer(string path, FileStream file, FragmentedMp4Layout.Header header, int audioChannels)
+    private FragmentedMp4Writer(string path, IRecordingSink sink, FragmentedMp4Layout.Header header, int audioChannels)
     {
         Path = path;
-        _file = file;
+        _sink = sink;
         _header = header;
         _aac = audioChannels > 0 ? new AacEncoder(audioChannels) : null;
         _track = new PcmTrack(Math.Max(1, audioChannels));
@@ -68,19 +70,23 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
 
     /// <summary>Creates the file and writes its header; see <see cref="RecordingFileFactory"/>.</summary>
     /// <param name="sequenceHeader">The stream's SPS and PPS, in Annex B form (<see cref="AnnexB.BuildSequenceHeader"/>).</param>
-    public static FragmentedMp4Writer Create(string path, H264EncoderConfig video, byte[] sequenceHeader, int audioChannels)
+    /// <param name="encryptTo">The certificate to encrypt the file to (<see cref="EncryptedFile"/>), or null to write it as it is.</param>
+    public static FragmentedMp4Writer Create(string path, H264EncoderConfig video, byte[] sequenceHeader, int audioChannels, EncryptionRecipient? encryptTo = null)
     {
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
         FragmentedMp4Layout.Header header = FragmentedMp4Layout.Header.Build(video, sequenceHeader, audioChannels);
 
         // Shared for reading while it is written: a recording being made can be copied.
         var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+        IRecordingSink? sink = null;
         try
         {
-            return new FragmentedMp4Writer(path, file, header, audioChannels);
+            sink = encryptTo is null ? new PlainFileSink(file) : new EncryptedFileSink(file, encryptTo);
+            return new FragmentedMp4Writer(path, sink, header, audioChannels);
         }
         catch
         {
+            sink?.Dispose();
             file.Dispose();
             throw;
         }
@@ -154,6 +160,7 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
             if (error is null)
             {
                 WriteLength();
+                _sink.Finish();
             }
         }
         catch (Exception ex)
@@ -162,7 +169,7 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
         }
         finally
         {
-            _file.Dispose();
+            _sink.Dispose();
             _writes.Dispose();
         }
 
@@ -238,11 +245,8 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
         foreach ((int offset, ulong number) in _header.Lengths((ulong)Math.Max(0, Duration), audioEnd))
         {
             BinaryPrimitives.WriteUInt64BigEndian(value, number);
-            _file.Seek(offset, SeekOrigin.Begin);
-            _file.Write(value);
+            _sink.Patch(offset, value);
         }
-
-        _file.Flush();
     }
 
     private void ThrowIfWriteFailed()
@@ -264,8 +268,7 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
 
             try
             {
-                _file.Write(bytes);
-                _file.Flush(); // to Windows, so that what is written so far survives the process
+                _sink.Append(bytes); // and to Windows, so that what is written so far survives the process
             }
             catch (Exception ex)
             {

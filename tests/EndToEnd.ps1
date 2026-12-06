@@ -10,7 +10,8 @@
     frame rate and the bit rate, switching to JPEG pictures and back, the camera, choosing which
     audio devices are recorded, redactions drawn with the mouse and paused screens and devices,
     pausing, stopping and starting the stream, switching between separate screens and the whole
-    desktop, the overview of several PCs, reconnecting, and capture --stop.
+    desktop, the overview of several PCs, reconnecting, and capture --stop. Before that, a recording
+    encrypted to a certificate made for the run, and capture --decrypt.
 
     Almost every check is made on numbers and states the pages report (frames shown, codec,
     recording state, ...). Only the privacy checks look at the picture: that a redacted area
@@ -269,6 +270,47 @@ function Test-UnattendedRecording {
     $negative = @($lines | Select-String '(?<![\w.])-\d+(\.\d+)? (fps|kbit/s|samples/s)')
     Assert-That 'the status line shows its figures, and none of them negative' (($lines | Select-String ' fps( \(\d+% unchanged\))?, capture ') -and $negative.Count -eq 0) ($negative -join ' / ')
     Assert-That 'the tray icon is shown, saying what it is for' ([bool]($lines | Select-String -SimpleMatch 'The tray icon shows whether this PC is being recorded')) (@($lines | Select-String 'tray') -join ' / ')
+}
+
+# Checks a recording encrypted to a certificate (--encrypt-to a .cer file): only encrypted files are
+# saved, and capture --decrypt with the .pfx gives back a file Windows reads as a finished MP4. The
+# certificate is made in memory, and its files go in the work folder, never in a certificate store.
+function Test-EncryptedRecording {
+    Write-Host 'Recording encrypted to a certificate, and decrypting it'
+    $encrypted = Join-Path $work 'encrypted'
+    $encryptedLog = Join-Path $work 'encrypted.log'
+    $cer = Join-Path $work 'recordings.cer'
+    $pfx = Join-Path $work 'recordings.pfx'
+    $password = "end-to-end-$([guid]::NewGuid().ToString('N'))"
+    $key = [Security.Cryptography.RSA]::Create(2048)
+    try {
+        $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=capture end-to-end', $key, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        $certificate = $request.CreateSelfSigned([DateTimeOffset]::Now.AddDays(-1), [DateTimeOffset]::Now.AddDays(1))
+        [IO.File]::WriteAllBytes($cer, $certificate.Export([Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+        [IO.File]::WriteAllBytes($pfx, $certificate.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx, $password))
+        $certificate.Dispose()
+    }
+    finally { $key.Dispose() }
+
+    $run = Start-Capture @('--config', $config, '--no-server', '--duration', '4', '--layout', 'desktop', '--output-dir', $encrypted, '-o', 'secret.mp4', '--stats', '0', '--encoder', $Encoder, '--encrypt-to', $cer) $encryptedLog -Wait
+    $names = @(Get-ChildItem $encrypted -ErrorAction SilentlyContinue | ForEach-Object Name | Sort-Object)
+    Assert-That 'it saves the recording and its event log encrypted, and nothing in the clear' ($run.ExitCode -eq 0 -and ($names -join ', ') -eq 'secret.events.json.enc, secret.mp4.enc') "exit code $($run.ExitCode); files: $($names -join ', ')"
+    Assert-That 'it says who the recordings are encrypted to' ([bool](Select-String -Path $encryptedLog -SimpleMatch 'encrypted to CN=capture end-to-end'))
+
+    $decrypted = Join-Path $work 'decrypted'
+    $decryptLog = Join-Path $work 'decrypt.log'
+    $decrypt = Start-Capture @('--decrypt', (Join-Path $encrypted 'secret.mp4.enc'), (Join-Path $encrypted 'secret.events.json.enc'), '--cert', $pfx, '--cert-password', $password, '--output-dir', $decrypted) $decryptLog -Wait
+    $mp4 = Join-Path $decrypted 'secret.mp4'
+    $eventLog = Join-Path $decrypted 'secret.events.json'
+    $header = if (Test-Path $mp4) { [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($mp4), 4, 4) } else { '' }
+    $sha256 = if (Test-Path $eventLog) { (Get-Content $eventLog -Raw | ConvertFrom-Json).sha256 } else { $null }
+    $expected = (Get-FileHash (Join-Path $encrypted 'secret.mp4.enc') -Algorithm SHA256).Hash.ToLowerInvariant()
+    Assert-That 'capture --decrypt with the .pfx gives back the MP4 and its event log, which has the SHA-256 of the encrypted file' ($decrypt.ExitCode -eq 0 -and $header -eq 'ftyp' -and $sha256 -eq $expected) "exit code $($decrypt.ExitCode): $(Get-Content "$decryptLog.err" -Raw); header '$header'; sha256 $sha256, file $expected"
+
+    # Windows shows a length only for a fragmented MP4 that was finished (its length written into its header).
+    $shell = New-Object -ComObject Shell.Application
+    $length = $shell.Namespace($decrypted)?.ParseName('secret.mp4')?.ExtendedProperty('System.Media.Duration')
+    Assert-That 'and Windows reads it as a finished video of about the length recorded' ($length -gt 2e7 -and $length -lt 6e7) "length $length (100 ns units)"
 }
 
 # Starts the capture client and Edge, and attaches to the viewer page as 'main'.
@@ -929,6 +971,7 @@ try {
     Test-MissingDevices
     Test-HelpAndDeviceList
     Test-UnattendedRecording
+    Test-EncryptedRecording
     Start-Viewer
     Test-WebRtcStreams
     Test-Refusals
