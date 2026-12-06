@@ -110,7 +110,7 @@ internal sealed unsafe class PauseCard : IDisposable
     /// Writes <paramref name="title"/> in large white letters across the middle of the picture,
     /// and <paramref name="detail"/> smaller beneath it. Returns false if GDI could not draw them.
     /// </summary>
-    internal static bool Write(byte* pixels, int width, int height, string title, string detail)
+    private static bool Write(byte* pixels, int width, int height, string title, string detail)
     {
         // "PAUSED" is about four letter-heights wide in a bold face: sized to fit narrow pictures too.
         int titleHeight = Math.Max(8, Math.Min(height / 7, width / 5));

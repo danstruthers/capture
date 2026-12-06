@@ -196,7 +196,7 @@ internal sealed unsafe class RedactionMask
     }
 
     /// <summary>The grey levels of a blank box: inside, its edge, and its text, which stands out against the inside.</summary>
-    internal static (byte Fill, byte Edge, byte Text) Shades(RedactionColor color) => color switch
+    private static (byte Fill, byte Edge, byte Text) Shades(RedactionColor color) => color switch
     {
         RedactionColor.White => (0xFF, 0xC0, 0x00),
         RedactionColor.Gray => (0x80, 0x60, 0x00), // black text reads better on 50% grey than white does
