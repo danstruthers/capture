@@ -20,6 +20,13 @@ internal sealed unsafe class H264Encoder : IDisposable
 {
     private static readonly TimeSpan SelfTestTimeout = TimeSpan.FromSeconds(3);
 
+    // How long the self-test waits for a key frame after each test frame before it sends the next, in ms.
+    private const int SelfTestFrameWaitMs = 50;
+
+    // The output buffer of an encoder that does not allocate its own, in bytes a pixel, when the encoder
+    // asks for less: an encoded frame is far smaller than its 1.5-byte-a-pixel NV12 picture.
+    private const int OutputBytesPerPixel = 1;
+
     private readonly object _lock = new();
     private readonly H264EncoderConfig _config;
     private readonly IMFTransform* _transform;
@@ -83,7 +90,7 @@ internal sealed unsafe class H264Encoder : IDisposable
             _transformAllocatesOutput = (info.dwFlags & allocates) != 0;
             if (!_transformAllocatesOutput)
             {
-                _outputBuffer = Mf.CreateBuffer(Math.Max((int)info.cbSize, config.Width * config.Height));
+                _outputBuffer = Mf.CreateBuffer(Math.Max((int)info.cbSize, config.Width * config.Height * OutputBytesPerPixel));
             }
 
             ReadSequenceHeaderFromOutputType();
@@ -109,10 +116,13 @@ internal sealed unsafe class H264Encoder : IDisposable
     /// </summary>
     public event Action<EncodedVideoFrame>? FrameEncoded;
 
+    /// <summary>The encoder's friendly name, for the log and the state: "Microsoft H264 Encoder MFT", or the hardware MFT's.</summary>
     public string Name { get; }
 
+    /// <summary>Whether it is a hardware encoder (a GPU's) rather than the Microsoft software encoder.</summary>
     public bool IsHardware { get; }
 
+    /// <summary>Whether it is an asynchronous MFT, driven by events on a thread of its own (all hardware encoders are).</summary>
     public bool IsAsync => _async is not null;
 
     /// <summary>Input frames discarded because an asynchronous encoder was not ready for them.</summary>
@@ -146,6 +156,11 @@ internal sealed unsafe class H264Encoder : IDisposable
         }
     }
 
+    /// <summary>
+    /// <see cref="Close"/> with a drain: frames the encoder still holds are delivered first (for the
+    /// software encoder on this thread, for a hardware one on its event thread). Blocks until that is
+    /// done; a hardware encoder is given up to 1 s to drain, and 2 s more for its event thread to stop.
+    /// </summary>
     public void Dispose() => Close(drain: true);
 
     /// <param name="drain">Whether to let the encoder finish and deliver frames it is still holding.</param>
@@ -206,7 +221,7 @@ internal sealed unsafe class H264Encoder : IDisposable
             for (int i = 0; elapsed.Elapsed < SelfTestTimeout; i++)
             {
                 Encode(CreateTestFrame(i));
-                if (keyFrameSeen.Wait(50))
+                if (keyFrameSeen.Wait(SelfTestFrameWaitMs))
                 {
                     return;
                 }
@@ -591,6 +606,15 @@ internal sealed unsafe class H264Encoder : IDisposable
         /// <summary>Frames allowed to wait for the encoder before the oldest is dropped.</summary>
         private const int MaxPendingInputs = 2;
 
+        // An encoder that takes this many seconds' worth of frames without giving one back has stalled;
+        // but never fewer than MinStallFrames, so that a low frame rate gives it time.
+        private const int StallSeconds = 3;
+        private const int MinStallFrames = 30;
+
+        // How long Close waits for the encoder to drain, and then for the event thread to stop.
+        private static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(1);
+        private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(2);
+
         private readonly H264Encoder _encoder;
         private readonly Queue<ComPtr<IMFSample>> _pendingInputs = new();
         private readonly ManualResetEventSlim _drainComplete = new(false);
@@ -604,7 +628,7 @@ internal sealed unsafe class H264Encoder : IDisposable
         public AsyncDriver(H264Encoder encoder)
         {
             _encoder = encoder;
-            _stallFrameLimit = Math.Max(encoder._config.Fps * 3, 30);
+            _stallFrameLimit = Math.Max(encoder._config.Fps * StallSeconds, MinStallFrames);
             _eventThread = new Thread(EventLoop) { IsBackground = true, Name = "h264-encoder-events" };
             _eventThread.SetApartmentState(ApartmentState.MTA);
             _eventThread.Start();
@@ -639,7 +663,7 @@ internal sealed unsafe class H264Encoder : IDisposable
                 transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
                 if (transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).SUCCEEDED)
                 {
-                    _drainComplete.Wait(TimeSpan.FromSeconds(1));
+                    _drainComplete.Wait(DrainTimeout);
                 }
             }
 
@@ -653,9 +677,10 @@ internal sealed unsafe class H264Encoder : IDisposable
                 Com.Release(shutdown);
             }
 
-            return Threads.Stop(_eventThread, TimeSpan.FromSeconds(2), $"leaving {_encoder.Name} behind");
+            return Threads.Stop(_eventThread, StopTimeout, $"leaving {_encoder.Name} behind");
         }
 
+        /// <summary>Frees the drain signal; called once the event thread has stopped (<see cref="Close"/>).</summary>
         public void Dispose() => _drainComplete.Dispose();
 
         /// <summary>Queues a frame (dropping the oldest if the queue is full) and hands the encoder what it has asked for; takes ownership of the sample.</summary>

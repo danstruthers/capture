@@ -4,8 +4,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, isDefaultDeviceEntry, layoutApplies, parseMediaMessage, pcmSamples, PICTURE_MESSAGE,
-  recordingsAddress, redactionsDrawnOn, redactMessage, restartMessage, selectMessage, SOURCE_KIND,
+  addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, isDefaultDeviceEntry, LAYOUT, LAYOUT_CHOICES, layoutApplies, parseMediaMessage, PAUSE_REASON,
+  PAUSE_REASON_CHOICES, PAUSE_REASON_LABEL, pcmSamples, PICTURE_MESSAGE, recordingsAddress, REDACTION_AUDIO, REDACTION_COLOR, REDACTION_KIND,
+  REDACTION_KIND_CHOICES, REDACTION_LOOK_CHOICES, REDACTION_SOUND_CHOICES, REDACTION_VIDEO, redactionsDrawnOn, redactMessage, restartMessage,
+  selectMessage, SOURCE_KIND, VIDEO_MODE, VIDEO_MODE_CHOICES,
 } from '../../src/Capture/wwwroot/protocol.js';
 
 test('a binary media message is read by its header', () => {
@@ -76,4 +78,15 @@ test('the layout cannot be changed while the stream of the screens is a region o
   assert.equal(layoutApplies({ sources: [{ kind: 'screen' }, { kind: 'camera' }] }), true);
   assert.equal(layoutApplies({ sources: [{ kind: 'region' }, { kind: 'camera' }] }), false);
   assert.equal(layoutApplies({ sources: [{ kind: 'window' }] }), false);
+});
+
+test('the page offers every value of each list it fills, and nothing else, in the order of its enum', () => {
+  assert.deepEqual(Object.keys(PAUSE_REASON_CHOICES), Object.values(PAUSE_REASON));
+  assert.deepEqual(Object.keys(PAUSE_REASON_LABEL), Object.values(PAUSE_REASON));
+  assert.deepEqual(Object.keys(REDACTION_KIND_CHOICES), Object.values(REDACTION_KIND));
+  assert.deepEqual(Object.keys(REDACTION_LOOK_CHOICES), [...Object.values(REDACTION_COLOR), REDACTION_VIDEO.blur]);
+  assert.deepEqual(Object.keys(REDACTION_SOUND_CHOICES), Object.values(REDACTION_AUDIO).filter((audio) => audio !== REDACTION_AUDIO.none));
+  assert.deepEqual(Object.keys(LAYOUT_CHOICES), Object.values(LAYOUT));
+  assert.deepEqual(Object.keys(VIDEO_MODE_CHOICES), Object.values(VIDEO_MODE));
+  assert.equal(PAUSE_REASON_CHOICES.pci, 'PCI (card details)');
 });

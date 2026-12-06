@@ -48,6 +48,7 @@ internal sealed unsafe class SessionEndWatcher : IDisposable
     /// <summary>The hidden window, or null if it could not be created (then nothing is heard).</summary>
     internal HWND Window { get; private set; }
 
+    /// <summary>Closes the hidden window and ends its thread, waiting for up to 2 s.</summary>
     public void Dispose()
     {
         if (Window != HWND.NULL)

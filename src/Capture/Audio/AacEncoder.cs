@@ -19,6 +19,10 @@ internal sealed unsafe class AacEncoder : IDisposable
 
     private const int ProfileLevel = 0x29; // AAC-LC
 
+    // The least room given each encoded frame, in bytes, should the encoder ask for less (or say 0): an
+    // AAC-LC frame takes at most 768 bytes a channel.
+    private const uint MinOutputBytes = 8192;
+
     private static readonly Guid AacEncoderClsid = new("93AF0C51-2275-45d2-A35B-F2BA21CAED00");
 
     private readonly IMFTransform* _transform;
@@ -27,6 +31,7 @@ internal sealed unsafe class AacEncoder : IDisposable
     private long _inputSamples;
     private bool _disposed;
 
+    /// <summary>Creates and sets up the Microsoft AAC encoder; throws an <see cref="MfException"/> if Windows does not have it, or it refuses the format.</summary>
     /// <param name="channels">The PCM's channels, 1 or 2; the AAC has as many.</param>
     public AacEncoder(int channels)
     {
@@ -46,7 +51,7 @@ internal sealed unsafe class AacEncoder : IDisposable
 
             MFT_OUTPUT_STREAM_INFO info = default;
             Mf.Check(_transform->GetOutputStreamInfo(0, &info), "AAC encoder GetOutputStreamInfo");
-            _outputSize = (int)Math.Max(info.cbSize, 8192);
+            _outputSize = (int)Math.Max(info.cbSize, MinOutputBytes);
 
             Mf.StartStreaming(_transform, "AAC encoder");
         }
@@ -156,6 +161,7 @@ internal sealed unsafe class AacEncoder : IDisposable
         Collect(frame);
     }
 
+    /// <summary>Ends streaming and releases the encoder. Does not drain it: what it holds is lost (<see cref="Drain"/> first).</summary>
     public void Dispose()
     {
         if (_disposed)

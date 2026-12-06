@@ -15,6 +15,7 @@ internal interface IAudioSource : IDisposable
     /// <summary>How long after a moment its audio can be relied on to be on the timeline, in 100 ns units.</summary>
     long Latency { get; }
 
+    /// <summary>Where its audio is placed by when it was captured, on the session clock, for the mixer to read.</summary>
     AudioTimeline Timeline { get; }
 
     /// <summary>Set if the source stopped by itself (device unplugged, format changed, ...).</summary>

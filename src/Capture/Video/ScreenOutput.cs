@@ -11,8 +11,9 @@ internal interface IScreenDuplication : IDisposable
 
     /// <summary>
     /// Reads <paramref name="part"/> of the image (in the screen's own pixels) into
-    /// <paramref name="destination"/>, where the part's top-left pixel goes; false if it could not
-    /// be read (then duplication counts as lost).
+    /// <paramref name="destination"/>, where the part's top-left pixel goes; false if there is no
+    /// image yet (no <see cref="Update"/> has taken one) or it could not be read. Either way the
+    /// caller counts duplication as lost.
     /// </summary>
     bool Read(IntPtr destination, int destinationStride, DesktopRect part);
 
@@ -72,10 +73,13 @@ internal sealed class ScreenOutput : IDisposable
         _create = create ?? DesktopDuplication.TryCreate;
     }
 
+    /// <summary>The screen.</summary>
     public DisplayInfo Display { get; }
 
+    /// <summary>Where the screen's left edge falls in the area's bitmap, in pixels from its left; below 0 when the area begins inside the screen.</summary>
     public int X { get; }
 
+    /// <summary>Where the screen's top edge falls in the area's bitmap, in pixels from its top.</summary>
     public int Y { get; }
 
     /// <summary>Whether the last <see cref="Update"/> found a duplicated image ready to read.</summary>
@@ -149,6 +153,7 @@ internal sealed class ScreenOutput : IDisposable
         return false;
     }
 
+    /// <summary>Gives up the screen's duplication, so that another capturer can take the screen over.</summary>
     public void Dispose()
     {
         _duplication?.Dispose();

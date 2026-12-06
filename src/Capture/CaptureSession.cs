@@ -193,14 +193,20 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         }
     }
 
-    /// <summary>Raised once when capture cannot continue.</summary>
+    /// <summary>
+    /// Raised once when capture cannot continue: on the failing screen stream's own thread when its
+    /// video fails, or on the update thread when the recording stopped by itself and nobody can start
+    /// it again. A failing camera does not raise it; the capture goes on without the camera.
+    /// </summary>
     public event Action<Exception>? Faulted;
 
+    /// <summary>Why capture could not continue, once <see cref="Faulted"/> has been raised; null until then. The program exits non-zero when it is set.</summary>
     public Exception? Failure { get; private set; }
 
     /// <summary>Why the last recording stopped by itself, if it did; null once a new one starts.</summary>
     public string? RecordingProblem => _recorder.GetStatus().Problem;
 
+    /// <summary>Whether the recorder is stopped, recording or paused, now.</summary>
     public RecordingState RecordingState => _recorder.State;
 
     /// <summary>
@@ -222,6 +228,11 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         return new PresenceState(status.State, status.PauseReason, _server?.ViewerCount, _camera.Pipeline is { IsCapturing: true });
     }
 
+    /// <summary>
+    /// Starts the server, the audio, the streams, the recording (unless --no-record), the privacy rules,
+    /// the update thread and the status line, and logs where viewers connect. Call it once, after the
+    /// constructor; requests from viewers may arrive as soon as it starts the server.
+    /// </summary>
     public void Start()
     {
         _server?.Start();
@@ -282,6 +293,12 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             Camera: _camera.Describe(_cameras.Get()),
             Privacy: _privacyControl.Describe());
 
+    /// <summary>
+    /// Starts, stops, pauses or resumes the recording or the streaming, puts a marker in the
+    /// recording, or pauses or resumes one screen, the camera or the audio devices of one kind, on the
+    /// thread that asked. Throws <see cref="RefusedException"/>, with a message for the person who
+    /// asked, if it cannot be done (also while the session shuts down).
+    /// </summary>
     public void Execute(CommandRequest command)
     {
         RefuseIfShuttingDown();
@@ -309,8 +326,10 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     public (string Folder, IReadOnlyList<RecordedFile> Files) GetRecordings() =>
         (_recorder.Folder, [.. _recorder.GetFiles().Select(file => file.Finished && _offload?.MovedTo(file.Path) is { } moved ? file with { MovedTo = moved } : file)]);
 
+    /// <inheritdoc/>
     public IReadOnlyList<(string Id, VideoStats Stats)> GetVideoStats() => [.. _pipelines.Select(pipeline => (pipeline.Id, pipeline.GetStats()))];
 
+    /// <inheritdoc/>
     public OffloadStatus? GetOffload() => _offload?.GetStatus();
 
     /// <inheritdoc cref="PrivacyControl.Redact"/>
@@ -488,6 +507,12 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         OnStateChanged();
     }
 
+    /// <summary>
+    /// Shuts the capture down and finishes the recording: stops the update thread (waiting up to 2 s),
+    /// then the streams, the audio, the recorder, the offload, the retention and the server, in that
+    /// order, so that the last frames reach the files. Blocks until they are closed; the streams are
+    /// skipped if a change of streams holds them for more than 2 s. Later calls do nothing.
+    /// </summary>
     public void Dispose()
     {
         if (_disposed)

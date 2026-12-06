@@ -1,9 +1,9 @@
 namespace Capture.Video;
 
 /// <summary>
-/// Keeps an H.264 stream's latest SPS and PPS, and makes sure every key frame carries them.
-/// Receivers that join mid-stream, and every new file, need them with the key frame, while some
-/// encoders send them only once, at the start or only in their output media type.
+/// Keeps an H.264 stream's latest SPS and PPS, and makes sure every key frame carries them once
+/// they are known. Receivers that join mid-stream, and every new file, need them with the key
+/// frame, while some encoders send them only once, at the start or only in their output media type.
 /// </summary>
 internal sealed class ParameterSets
 {
@@ -23,7 +23,8 @@ internal sealed class ParameterSets
     /// <summary>
     /// Takes note of the parameter sets in an access unit and returns its bytes to send: a key
     /// frame without SPS and PPS gets them put in, ahead of the picture. Null for an access unit
-    /// that has no picture (parameter sets on their own).
+    /// that has no picture (parameter sets on their own). A key frame that comes before both are
+    /// known goes out as it is, without them: consumers have to allow for that.
     /// </summary>
     public (byte[] Data, bool IsKeyFrame)? Complete(ReadOnlySpan<byte> accessUnit)
     {

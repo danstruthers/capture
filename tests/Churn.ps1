@@ -34,20 +34,16 @@ $ErrorActionPreference = 'Stop'
 $captureExe = Get-CaptureExe $Configuration
 $work = New-WorkFolder 'capture-churn'
 $config = Join-Path $work 'capture.json'
+$log = Join-Path $work 'capture.log'
 $token = "churn-$([Guid]::NewGuid().ToString('N'))"
 $address = "ws://127.0.0.1:$Port/?token=$token"
 
-function Send-Text([System.Net.WebSockets.ClientWebSocket]$socket, [string]$text, [Threading.CancellationToken]$token) {
-    $bytes = [Text.Encoding]::UTF8.GetBytes($text)
-    $socket.SendAsync([ArraySegment[byte]]::new($bytes), 'Text', $true, $token).GetAwaiter().GetResult() | Out-Null
-}
-
 # One viewer: connects, and leaves in one of the ways viewers do.
 function Invoke-Visit([int]$number, [string[]]$sources) {
-    $socket = [System.Net.WebSockets.ClientWebSocket]::new()
+    $socket = $null
     $timeout = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(10))
     try {
-        $socket.ConnectAsync([Uri]$address, $timeout.Token).GetAwaiter().GetResult() | Out-Null
+        $socket = Connect-WebSocket $address $timeout.Token
         switch ($number % 5) {
             0 { $socket.Abort(); return }                                     # drops the connection at once
             1 { $socket.CloseAsync('NormalClosure', 'bye', $timeout.Token).GetAwaiter().GetResult() | Out-Null; return } # leaves before reading
@@ -68,7 +64,7 @@ function Invoke-Visit([int]$number, [string[]]$sources) {
         # A connection the capture client closed first, or a timeout: what matters is what it holds afterwards.
     }
     finally {
-        $socket.Dispose()
+        if ($socket) { $socket.Dispose() }
     }
 }
 
@@ -78,10 +74,9 @@ function Measure-Capture([System.Diagnostics.Process]$process) {
 }
 
 function Get-State {
-    $socket = [System.Net.WebSockets.ClientWebSocket]::new()
     $timeout = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(10))
+    $socket = Connect-WebSocket $address $timeout.Token
     try {
-        $socket.ConnectAsync([Uri]$address, $timeout.Token).GetAwaiter().GetResult() | Out-Null
         Receive-Message $socket $timeout.Token | ConvertFrom-Json
     }
     finally {
@@ -92,15 +87,9 @@ function Get-State {
 
 $capture = $null
 try {
-    $capture = Start-Process -FilePath $captureExe -WorkingDirectory $work -PassThru -WindowStyle Hidden `
-        -ArgumentList @('--config', $config, '--port', $Port, '--token', $token, '--video-mode', 'jpeg', '--no-record', '--stats', '0', '--duration', '1800') `
-        -RedirectStandardOutput (Join-Path $work 'capture.log') -RedirectStandardError (Join-Path $work 'capture.err')
-    $deadline = (Get-Date).AddSeconds(30)
-    $state = $null
-    while (-not $state -and (Get-Date) -lt $deadline) {
-        try { $state = Get-State } catch { Start-Sleep -Milliseconds 250 }
-    }
-    if (-not $state) { throw 'The capture client did not start listening.' }
+    $capture = Start-Capture @('--config', $config, '--port', $Port, '--token', $token, '--video-mode', 'jpeg', '--no-record', '--stats', '0', '--duration', '1800') $log
+    Wait-Port $Port $capture 30
+    $state = Get-State
     $sources = @($state.sources | ForEach-Object id)
     Write-Host "Capturing $($sources -join ', '); $Connections connections, one after another"
 
@@ -132,8 +121,8 @@ catch {
     Assert-That 'the run completed' $false $_.Exception.Message
 }
 finally {
-    if ($capture -and -not $capture.HasExited) { Stop-Process -Id $capture.Id -Force -ErrorAction SilentlyContinue }
-    Complete-Run $work @((Join-Path $work 'capture.log'), (Join-Path $work 'capture.err'))
+    Stop-Started $capture
+    Complete-Run $work @($log, "$log.err")
 }
 
 exit $script:failures

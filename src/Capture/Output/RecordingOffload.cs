@@ -707,8 +707,10 @@ internal sealed class RecordingOffload : IDisposable
     {
         private Backoff _retry = retry;
 
+        /// <summary>The file to offload, a full path.</summary>
         public string Path { get; } = path;
 
+        /// <summary>When it was queued, by the offloader's clock.</summary>
         public TimeSpan Queued { get; } = queued;
 
         /// <summary>Why its last try failed; null if none has.</summary>

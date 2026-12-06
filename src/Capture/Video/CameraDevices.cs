@@ -14,6 +14,10 @@ namespace Capture.Video;
 internal sealed record CameraDevice(string Id, string Name, int Number);
 
 /// <summary>One way a camera can deliver pictures: a format, a size and a frame rate.</summary>
+/// <param name="Subtype">The Media Foundation video subtype the camera sends: NV12, YUY2, MJPG and so on.</param>
+/// <param name="Width">The picture's width in pixels.</param>
+/// <param name="Height">The picture's height in pixels.</param>
+/// <param name="Fps">Frames a second, to two decimals: 29.97, 30.</param>
 internal sealed record CameraMode(Guid Subtype, int Width, int Height, double Fps)
 {
     /// <summary>"NV12", "MJPG", "YUY2".</summary>
@@ -73,6 +77,7 @@ internal static unsafe partial class CameraDevices
     /// </summary>
     public static CameraDevice Find(string selector) => Find(Enumerate(), selector);
 
+    /// <summary>As <see cref="Find(string)"/>, but among <paramref name="cameras"/>, not the cameras connected now.</summary>
     internal static CameraDevice Find(IReadOnlyList<CameraDevice> cameras, string selector)
     {
         if (DeviceLookup.IsNumber(selector, out int number))

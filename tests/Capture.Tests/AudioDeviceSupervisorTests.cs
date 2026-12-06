@@ -122,9 +122,9 @@ public sealed class AudioDeviceSupervisorTests : IDisposable
 
         // Turning audio on returns while a device is still opening (held back until OpenAll, below);
         // if it waited for that device, this would time out.
-        await Task.Run(() => devices.SetActive(true)).WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Run(() => devices.SetActive(true)).WaitAsync(TestTimeouts.Brief);
 
-        Assert.True(SpinWait.SpinUntil(() => devices.GetEntries()[0].State == AudioEntryState.Capturing, TimeSpan.FromSeconds(5)));
+        Assert.True(SpinWait.SpinUntil(() => devices.GetEntries()[0].State == AudioEntryState.Capturing, TestTimeouts.Brief));
         Assert.Equal(AudioEntryState.Starting, devices.GetEntries()[1].State);
 
         _endpoints.OpenAll();

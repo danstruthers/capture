@@ -6,13 +6,20 @@ using Capture.Video;
 
 namespace Capture.Output;
 
+/// <summary>Whether viewers are being sent media (<see cref="StreamServer.State"/>).</summary>
 internal enum StreamingState
 {
+    /// <summary>Nothing is sent, and no WebRTC session is kept; viewers stay connected, and get the state.</summary>
     Stopped,
+
+    /// <summary>Viewers are sent what they selected.</summary>
     Streaming,
+
+    /// <summary>Nothing is sent for now, but the WebRTC sessions are kept, so that resuming is quick.</summary>
     Paused,
 }
 
+/// <summary>How a viewer gets its video and sound.</summary>
 internal enum VideoMode
 {
     /// <summary>H.264 video and Opus audio (G.711 for a browser that does not take Opus) over WebRTC.</summary>
@@ -26,11 +33,11 @@ internal enum VideoMode
 /// The messages between the capture client and its viewers: their JSON, the binary framing of
 /// media on the WebSocket, and the checks on what viewers send. This file (the framing),
 /// ViewerMessages.cs (what the capture client sends) and ViewerRequests.cs (what viewers send,
-/// read by <see cref="ViewerRequest.Read"/>) are the one definition on this side; the README's
-/// "WebSocket protocol" section describes it for people, and
-/// src/Capture/wwwroot/protocol.js is the other side: the messages the page builds, and the values
-/// of the state it compares against (keep them in step with the enums the state uses, here and
-/// beside the code they belong to: PauseReason, RedactionKind, SourceKind and so on).
+/// read by <see cref="ViewerRequest.Read"/>) are the one definition on this side; docs/protocol.md
+/// describes it for people, and src/Capture/wwwroot/protocol.js is the other side: the messages
+/// the page builds, and the values of the state it compares against (keep them in step with the
+/// enums the state uses, here and beside the code they belong to: PauseReason, RedactionKind,
+/// SourceKind and so on).
 /// <para>
 /// From the capture client: "state" (<see cref="StateMessage"/>, on connect, on every change and
 /// once a second), "error" (<see cref="ErrorMessage"/>), "offer" (<see cref="OfferMessage"/>),
@@ -63,12 +70,14 @@ internal static class ViewerProtocol
     /// <summary>[type: 1 byte][stream number: 1 byte][timestamp: int64 little-endian, 100 ns units], then the payload.</summary>
     public const int MediaHeaderLength = 10;
 
+    /// <summary>How every message is written and read: camelCase names, and enum values as camelCase strings.</summary>
     public static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
     };
 
+    /// <summary>The message as JSON, written with <see cref="Json"/>.</summary>
     public static string Serialize<T>(T message) => JsonSerializer.Serialize(message, Json);
 
     /// <param name="request">The "id" of the request this refuses, when the viewer gave one.</param>

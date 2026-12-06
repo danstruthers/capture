@@ -1,6 +1,7 @@
 # What the PowerShell test scripts (EndToEnd.ps1, Churn.ps1) share. Dot-source it from a script
 # that has $Configuration; its functions then run in that script's scope, and count failures in
-# its $script:failures.
+# its $script:failures. Start-Capture runs $script:captureExe in $script:work, which the script
+# sets from Get-CaptureExe and New-WorkFolder.
 
 $script:root = Split-Path -Parent $PSScriptRoot
 $script:failures = 0
@@ -26,8 +27,8 @@ function New-WorkFolder([string]$name) {
 }
 
 # One check's outcome, as a line: "  ok    what" or "  FAIL  what - detail", counted in $script:failures.
-function Write-Result([bool]$passed, [string]$what, [string]$detail = '') {
-    if ($passed) {
+function Assert-That([string]$what, [bool]$condition, [string]$detail = '') {
+    if ($condition) {
         Write-Host "  ok    $what"
     }
     else {
@@ -36,7 +37,57 @@ function Write-Result([bool]$passed, [string]$what, [string]$detail = '') {
     }
 }
 
-function Assert-That([string]$what, [bool]$condition, [string]$detail = '') { Write-Result $condition $what $detail }
+# Starts the capture client in the work folder, in a hidden window, and returns its process. With a
+# log, what it prints goes there and its errors to the log's name with .err added; with -Wait, it
+# returns once the capture client has exited.
+function Start-Capture([string[]]$arguments, [string]$log, [switch]$wait) {
+    $options = @{ FilePath = $script:captureExe; WorkingDirectory = $script:work; ArgumentList = $arguments; PassThru = $true; WindowStyle = 'Hidden'; Wait = $wait.IsPresent }
+    if ($log) {
+        $options.RedirectStandardOutput = $log
+        $options.RedirectStandardError = "$log.err"
+    }
+    Start-Process @options
+}
+
+# Waits for a process to listen on a port. Generous: on a busy machine the capture client can take
+# a good while to start. Gives up at once if the process has exited.
+function Wait-Port([int]$port, [System.Diagnostics.Process]$process, [int]$timeoutSeconds = 60, [string]$address = '127.0.0.1') {
+    $deadline = (Get-Date).AddSeconds($timeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if ($process -and $process.HasExited) { throw "$($process.ProcessName) exited with code $($process.ExitCode) before listening on port $port." }
+        $client = [System.Net.Sockets.TcpClient]::new()
+        try { $client.Connect($address, $port); return } catch { Start-Sleep -Milliseconds 200 } finally { $client.Dispose() }
+    }
+    throw "Nothing started listening on port $port within $timeoutSeconds s."
+}
+
+# Ends, by force, those of the processes the script started that are still running.
+function Stop-Started([System.Diagnostics.Process[]]$processes) {
+    foreach ($process in $processes) {
+        if ($process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+# A WebSocket connected to the address. With an origin, it says it comes from there, as a browser
+# page from there would; without one, it sends no Origin at all.
+function Connect-WebSocket([string]$url, [Threading.CancellationToken]$token, [string]$origin) {
+    $socket = [System.Net.WebSockets.ClientWebSocket]::new()
+    if ($origin) { $socket.Options.SetRequestHeader('Origin', $origin) }
+    try {
+        $socket.ConnectAsync([Uri]$url, $token).GetAwaiter().GetResult() | Out-Null
+        return $socket
+    }
+    catch {
+        $socket.Dispose()
+        throw
+    }
+}
+
+# Sends one whole WebSocket text message.
+function Send-Text([System.Net.WebSockets.WebSocket]$socket, [string]$text, [Threading.CancellationToken]$token) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($text)
+    $socket.SendAsync([ArraySegment[byte]]::new($bytes), 'Text', $true, $token).GetAwaiter().GetResult() | Out-Null
+}
 
 # One whole WebSocket message, however many frames it came in: text as a string, binary as bytes;
 # $null when the other side closed the connection.

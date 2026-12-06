@@ -7,6 +7,14 @@ using Capture.Video;
 
 namespace Capture;
 
+/// <summary>
+/// The command line: reads the options, then prints help or the version, sets up the logon task,
+/// sends a request to a running capture client, lists the devices, or runs a capture session
+/// until it is stopped.
+/// A capture exits with 0 when all went well; 1 when it failed, or a recording stopped by itself;
+/// 2 for options, devices, a log file or a certificate that cannot be used; and 3 when the server
+/// cannot listen on its port. A request to a running client, and the logon task, have their own.
+/// </summary>
 internal static class Program
 {
     /// <summary>The port is taken, or listening on it is not allowed.</summary>

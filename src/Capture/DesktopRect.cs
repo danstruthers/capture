@@ -3,10 +3,13 @@ namespace Capture;
 /// <summary>A rectangle on the desktop, in desktop pixels (the primary screen's top-left corner is 0, 0).</summary>
 internal readonly record struct DesktopRect(int Left, int Top, int Width, int Height)
 {
+    /// <summary>The first column to the right of the rectangle, in desktop pixels: not inside it.</summary>
     public int Right => Left + Width;
 
+    /// <summary>The first row below the rectangle, in desktop pixels: not inside it.</summary>
     public int Bottom => Top + Height;
 
+    /// <summary>Whether it covers no pixel at all.</summary>
     public bool IsEmpty => Width <= 0 || Height <= 0;
 
     /// <summary>The smallest rectangle around all of <paramref name="rects"/> (at least one): the desktop several screens make.</summary>

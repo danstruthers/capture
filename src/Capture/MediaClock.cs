@@ -13,6 +13,7 @@ internal sealed class MediaClock
 
     private readonly Func<long> _now;
 
+    /// <summary>A clock that starts at 0 now and follows the high-resolution timer (<see cref="Stopwatch"/>).</summary>
     public MediaClock()
     {
         long origin = Stopwatch.GetTimestamp();

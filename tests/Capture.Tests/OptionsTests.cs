@@ -222,6 +222,15 @@ public sealed class OptionsTests : IDisposable
     }
 
     [Fact]
+    public void The_shipped_configuration_file_mentions_every_setting_it_can_hold()
+    {
+        string shipped = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, Options.ConfigFileName));
+
+        // As an example, or in the words about one: either way, someone reading the file finds it.
+        Assert.All(Options.FileKeys, key => Assert.Contains($"\"{key}\"", shipped, StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Finished_recordings_can_be_moved_or_copied_to_another_folder()
     {
         Options none = Load();

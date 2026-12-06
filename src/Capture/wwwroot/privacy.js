@@ -3,7 +3,7 @@
 
 import { clearControlError, REMOTE_CONTROL_OFF, sendCommand } from './controls.js';
 import { el, log } from './dom.js';
-import { PAUSE_REASON_LABEL, redactionsDrawnOn, redactMessage,REDACTION_AUDIO, REDACTION_KIND, REDACTION_KIND_LABEL, REDACTION_VIDEO, SOURCE_KIND } from './protocol.js';
+import { PAUSE_REASON_LABEL, redactionsDrawnOn, redactMessage, REDACTION_AUDIO, REDACTION_COLOR, REDACTION_KIND, REDACTION_KIND_LABEL, REDACTION_VIDEO, SOURCE_KIND } from './protocol.js';
 import { MIN_REDACTION_SIZE, pointOnDesktop } from './redaction.js';
 import { invalidate } from './render-scheduler.js';
 import { role } from './role.js';
@@ -64,7 +64,7 @@ function chosenStyle() {
 
 /** "black", "white", "gray" or "blur": how a redaction (or a style) looks. */
 function lookOf(redaction) {
-  return redaction.video === REDACTION_VIDEO.blur ? REDACTION_VIDEO.blur : redaction.color ?? 'black';
+  return redaction.video === REDACTION_VIDEO.blur ? REDACTION_VIDEO.blur : redaction.color ?? REDACTION_COLOR.black;
 }
 
 /** "PCI · blur · garbled": what a redaction (or a style) is, for people. One a privacy rule keeps over a window says so. */

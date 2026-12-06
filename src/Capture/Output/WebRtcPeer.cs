@@ -94,6 +94,7 @@ internal sealed class WebRtcPeer
     /// <summary>Raised once, when the connection failed (true) or was closed (false), including by <see cref="Close"/>.</summary>
     public event Action<WebRtcPeer, bool>? Ended;
 
+    /// <summary>Whether the session has connected, so that media can flow; it stays true after the session ends.</summary>
     public bool IsConnected => _connected;
 
     /// <summary>
@@ -198,6 +199,7 @@ internal sealed class WebRtcPeer
         return _connection.setRemoteDescription(answer);
     }
 
+    /// <summary>Adds an ICE candidate from the viewer. Called on the viewer's socket receive loop.</summary>
     public void AddIceCandidate(RTCIceCandidateInit candidate) => _connection.addIceCandidate(candidate);
 
     /// <summary>Sends a frame of a stream; nothing goes out on a track until it has had a key frame.</summary>
@@ -287,6 +289,10 @@ internal sealed class WebRtcPeer
         }
     }
 
+    /// <summary>
+    /// Closes the session, which raises <see cref="Ended"/> (not failed) unless it has ended already.
+    /// Never throws: a failure to close is logged at debug level.
+    /// </summary>
     public void Close(string reason)
     {
         try
@@ -375,8 +381,10 @@ internal sealed class WebRtcPeer
     /// <summary>One stream's video track.</summary>
     private sealed class VideoTrack(EncodedStream source, MediaStreamTrack track, int payloadType)
     {
+        /// <summary>The stream the track carries: this one, not one put in its place since.</summary>
         public EncodedStream Source { get; } = source;
 
+        /// <summary>The track in the session.</summary>
         public MediaStreamTrack Track { get; } = track;
 
         /// <summary>Known once connected.</summary>
@@ -385,8 +393,10 @@ internal sealed class WebRtcPeer
         /// <summary>The one offered, then the one the browser agreed to.</summary>
         public int PayloadType { get; set; } = payloadType;
 
+        /// <summary>A random offset, in 90 kHz units, added to every RTP timestamp of the track, as RTP asks.</summary>
         public uint TimestampBase { get; } = (uint)Random.Shared.Next();
 
+        /// <summary>Whether nothing goes out on the track until the next key frame: at the start, and after a pause. Under <c>_sendLock</c>.</summary>
         public bool WaitingForKeyFrame { get; set; } = true;
     }
 }

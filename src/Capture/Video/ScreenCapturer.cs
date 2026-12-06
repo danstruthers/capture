@@ -8,11 +8,16 @@ using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Video;
 
+/// <summary>How the screens are read (--capture).</summary>
 internal enum CaptureMethod
 {
     /// <summary>Desktop duplication when it works, GDI otherwise.</summary>
     Auto,
+
+    /// <summary>Desktop duplication: the capturer is not made without it; if it is lost later, GDI covers until it is back.</summary>
     Dxgi,
+
+    /// <summary>A GDI screen copy only, never desktop duplication.</summary>
     Gdi,
 }
 
@@ -47,6 +52,13 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
     private DesktopRect _readPart;  // the part of the area the picture in Pixels was last read for (Limit)
     private bool _disposed;
 
+    /// <summary>
+    /// Opens the area's screens for capture: a GDI bitmap of the area's size, and desktop
+    /// duplication of each screen unless <paramref name="method"/> is <see cref="CaptureMethod.Gdi"/>.
+    /// Throws <see cref="InvalidOperationException"/> if the bitmap cannot be made, or if
+    /// <see cref="CaptureMethod.Dxgi"/> is asked for and a screen cannot be duplicated.
+    /// </summary>
+    /// <param name="drawCursor">Whether the mouse pointer is drawn into the picture.</param>
     public ScreenCapturer(CaptureArea area, bool drawCursor, CaptureMethod method)
     {
         _area = area;
@@ -110,6 +122,7 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
         }
     }
 
+    /// <inheritdoc/>
     public CaptureArea Area => _area;
 
     /// <summary>All of the area, one to one.</summary>
@@ -118,20 +131,28 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
     /// <inheritdoc/>
     public DesktopRect? Limit { get; set; }
 
+    /// <inheritdoc/>
     public string Id => _area.Id;
 
+    /// <inheritdoc/>
     public int Number => _area.Number;
 
+    /// <inheritdoc/>
     public SourceKind Kind => _area.Kind;
 
+    /// <inheritdoc/>
     public string Name => _area.Name;
 
+    /// <inheritdoc/>
     public int Width { get; }
 
+    /// <inheritdoc/>
     public int Height { get; }
 
+    /// <summary>The length of a row of <see cref="Pixels"/> in bytes: four per pixel, no padding.</summary>
     public int Stride => Width * 4;
 
+    /// <inheritdoc/>
     public int SizeInBytes => Stride * Height;
 
     /// <summary>The captured pixels: top-down BGRX, <see cref="Stride"/> bytes per row.</summary>
@@ -149,6 +170,7 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
     /// <inheritdoc/>
     public bool Changed { get; private set; } = true;
 
+    /// <inheritdoc/>
     public string Method
     {
         get

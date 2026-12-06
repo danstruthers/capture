@@ -1,5 +1,18 @@
 // Playback of the raw PCM audio the capture client sends in JPEG mode.
 
+/** 16-bit samples run from -32768 to 32767: dividing by this gives the -1 to 1 Web Audio plays. */
+const PCM_FULL_SCALE = 32768;
+
+// How far ahead of the present the blocks are scheduled, in seconds. Playback starts (and starts
+// again, once it has caught up with the data) this far ahead, so that a late block leaves no gap.
+const START_AHEAD = 0.1;
+/** Less than this in hand counts as caught up with the data: start again with START_AHEAD. */
+const CAUGHT_UP = 0.02;
+/** More than this queued is far too much (a burst after a stall, a throttled tab, a slower clock here). */
+const TOO_FAR_AHEAD = 0.6;
+/** Too much queued is dropped until no more than this is left: a margin a little above START_AHEAD. */
+const DRAINED = 0.15;
+
 /**
  * Plays blocks of 16-bit PCM as they arrive. Each block is scheduled to start exactly where the
  * previous one ends, a little behind the moment of arrival so that late blocks leave no gap.
@@ -39,23 +52,22 @@ export class PcmPlayer {
     const buffer = this.context.createBuffer(1, samples.length, this.sampleRate);
     const channel = buffer.getChannelData(0);
     for (let i = 0; i < samples.length; i++) {
-      channel[i] = samples[i] / 32768;
+      channel[i] = samples[i] / PCM_FULL_SCALE;
     }
 
     const now = this.context.currentTime;
     const ahead = this.nextTime - now;
-    if (ahead < 0.02) {
-      this.nextTime = now + 0.1; // starting, or caught up with the data: put 100 ms in hand
+    if (ahead < CAUGHT_UP) {
+      this.nextTime = now + START_AHEAD; // starting, or caught up with the data: put some in hand
       this.draining = false;
-    } else if (ahead > 0.6) {
-      // Far too much queued (a burst after a stall, a throttled tab, a slower clock here). Blocks
-      // arrive as fast as they play, so dropping only the ones above 0.6 s would keep the sound
-      // that far behind for good: drop until it is back to a normal margin.
+    } else if (ahead > TOO_FAR_AHEAD) {
+      // Far too much queued. Blocks arrive as fast as they play, so dropping only the ones above
+      // TOO_FAR_AHEAD would keep the sound that far behind for good: drop until it is back to DRAINED.
       this.draining = true;
     }
 
     if (this.draining) {
-      if (ahead > 0.15) { // a margin a little above the usual 0.1 s
+      if (ahead > DRAINED) {
         return;
       }
       this.draining = false;

@@ -19,6 +19,8 @@ namespace Capture.Output;
 /// </summary>
 /// <param name="directory">The folder recordings go to.</param>
 /// <param name="output">The recording's name (relative to <paramref name="directory"/> unless it is a full path), or null for timestamped names.</param>
+/// <param name="segmented">Whether a segment length is set (--segment): a stream's files are then numbered -001, -002, ...</param>
+/// <param name="overwrite">Whether names already taken are used again (--overwrite) rather than passed over.</param>
 internal sealed class RecordingNames(string directory, string? output, bool segmented, bool overwrite)
 {
     private readonly string _directory = Path.GetFullPath(directory);
@@ -28,10 +30,13 @@ internal sealed class RecordingNames(string directory, string? output, bool segm
     public string Folder => _output is null ? _directory : Path.GetDirectoryName(_output)!;
 
     /// <summary>The name of a stream's files within a recording: the recording's own, or with the stream's id added when there are <paramref name="several"/> streams (or may be: one joined later).</summary>
+    /// <param name="recording">The recording's name, a full path (<see cref="ForRecording"/>).</param>
+    /// <param name="streamId">The stream's id: screen1, desktop, camera and so on.</param>
     public static string ForStream(string recording, string streamId, bool several) =>
         several ? $"{Stem(recording)}-{streamId}{Path.GetExtension(recording)}" : recording;
 
     /// <summary>The <paramref name="number"/>-th file of a stream, counting from 1.</summary>
+    /// <param name="stream">The name of the stream's files (<see cref="ForStream"/>), a full path.</param>
     public string ForFile(string stream, int number) =>
         segmented ? $"{Stem(stream)}-{number:000}{Path.GetExtension(stream)}"
         : number == 1 ? stream
@@ -43,6 +48,9 @@ internal sealed class RecordingNames(string directory, string? output, bool segm
     /// streams' first files are free, but not the names of a stream that joins it later
     /// (take-camera.mp4), nor those of later parts, which an earlier run may have left.
     /// </summary>
+    /// <param name="stream">The name of the stream's files (<see cref="ForStream"/>), a full path.</param>
+    /// <param name="exists">Whether a file of that full path exists already.</param>
+    /// <returns>The file's full path, and its number for the next call.</returns>
     public (string Path, int Number) NextFile(string stream, int last, Func<string, bool> exists)
     {
         for (int number = last + 1; ; number++)
@@ -61,6 +69,10 @@ internal sealed class RecordingNames(string directory, string? output, bool segm
     /// a taken name is passed over, except that with --output (and without --overwrite) the first
     /// recording is refused instead, so that nobody's file is replaced by surprise.
     /// </summary>
+    /// <param name="streamIds">The ids of the streams being recorded.</param>
+    /// <param name="now">The local time the recording starts, for the timestamped name.</param>
+    /// <returns>The recording's name, a full path; its streams' files are named from it.</returns>
+    /// <exception cref="RefusedException">The first recording's --output name is taken, without --overwrite.</exception>
     public string ForRecording(int number, IReadOnlyList<string> streamIds, DateTime now, Func<string, bool> exists)
     {
         bool Taken(string recording) =>

@@ -82,8 +82,10 @@ internal sealed unsafe class H264EncoderSlot : IDisposable
     /// <summary>The settings of the encoder running now.</summary>
     public H264EncoderConfig Config => _config;
 
+    /// <summary>The name of the encoder running now (<see cref="H264Encoder.Name"/>); it changes when the encoder is replaced.</summary>
     public string EncoderName => _encoder.Name;
 
+    /// <summary>Whether the encoder running now is a hardware one.</summary>
     public bool IsHardware => _encoder.IsHardware;
 
     /// <summary>Frames the encoders were not ready for, the ones replaced included.</summary>
@@ -107,6 +109,7 @@ internal sealed unsafe class H264EncoderSlot : IDisposable
         }
     }
 
+    /// <summary>Asks the encoder running now for a key frame next. Any thread; an encoder that replaces it starts with a key frame anyway.</summary>
     public void RequestKeyFrame() => _encoder.RequestKeyFrame();
 
     /// <summary>Replaces the encoder if what is asked for needs another one (see the rules above). The encoding thread, before each frame.</summary>

@@ -40,6 +40,7 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
         _track = new PcmTrack(Math.Max(1, audioChannels));
     }
 
+    /// <inheritdoc/>
     public string Path { get; }
 
     /// <inheritdoc/>
@@ -94,6 +95,7 @@ internal sealed unsafe class Mp4FileWriter : IRecordingFile
         }
     }
 
+    /// <inheritdoc/>
     public void WriteVideo(ReadOnlySpan<byte> data, long time, long duration, bool isKeyFrame)
     {
         IMFSample* sample = Mf.CreateSample(data, time, duration);

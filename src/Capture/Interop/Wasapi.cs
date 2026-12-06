@@ -16,6 +16,9 @@ internal static unsafe class Wasapi
     /// <summary>The device states that count as there but unusable: unplugged, disabled or not present.</summary>
     public const uint DisconnectedStates = (uint)(DEVICE.DEVICE_STATE_UNPLUGGED | DEVICE.DEVICE_STATE_DISABLED | DEVICE.DEVICE_STATE_NOTPRESENT);
 
+    // The bytes a WAVEFORMATEXTENSIBLE adds after its WAVEFORMATEX, as its cbSize gives them.
+    private const int ExtensibleExtraBytes = 22;
+
     /// <summary>PKEY_Device_FriendlyName: "Speakers (Realtek(R) Audio)", as Windows' sound settings show it.</summary>
     private static readonly PROPERTYKEY s_friendlyName = new()
     {
@@ -26,6 +29,7 @@ internal static unsafe class Wasapi
     /// <summary>The fields of a WAVEFORMATEX / WAVEFORMATEXTENSIBLE that matter for describing PCM.</summary>
     public readonly record struct WaveFormat(int Channels, int SampleRate, int BitsPerSample, int BlockAlign, bool IsFloat, int ValidBitsPerSample, uint ChannelMask);
 
+    /// <summary>Creates the Core Audio device enumerator, for the caller to release; returns the result rather than throwing.</summary>
     public static HRESULT CreateDeviceEnumerator(out IMMDeviceEnumerator* enumerator)
     {
         IMMDeviceEnumerator* created = null;
@@ -121,13 +125,14 @@ internal static unsafe class Wasapi
         }
     }
 
+    /// <summary>Reads a device format, a WAVEFORMATEX or, when its tag says so, a WAVEFORMATEXTENSIBLE (whose valid bits, channel mask and sample type then count).</summary>
     public static WaveFormat ReadFormat(WAVEFORMATEX* format)
     {
         bool isFloat = format->wFormatTag == WAVE.WAVE_FORMAT_IEEE_FLOAT;
         int validBits = format->wBitsPerSample;
         uint channelMask = 0;
 
-        if (format->wFormatTag == WAVE.WAVE_FORMAT_EXTENSIBLE && format->cbSize >= 22)
+        if (format->wFormatTag == WAVE.WAVE_FORMAT_EXTENSIBLE && format->cbSize >= ExtensibleExtraBytes)
         {
             var extensible = (WAVEFORMATEXTENSIBLE*)format;
             validBits = extensible->Samples.wValidBitsPerSample;

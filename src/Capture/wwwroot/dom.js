@@ -56,6 +56,12 @@ export const el = {
   privacy: { note: byId('privacy-note'), reason: byId('privacy-reason'), sources: byId('privacy-sources'), list: byId('redactions-list'), count: byId('redactions-count'), clear: byId('redactions-clear') },
 };
 
+/** Fills a list with one option for each entry of <choices> ({ value: text }), in that order; the first is chosen. */
+export function fillChoices(select, choices) {
+  select.replaceChildren(...Object.entries(choices).map(([value, text]) => new Option(text, value)));
+}
+
+/** The most lines the event log keeps: older ones are dropped, so that a long run does not slow the page. */
 const MAX_LOG_LINES = 300;
 
 /** Adds a line to the event log, with the time; <kind> is 'info', 'good' or 'error'. */

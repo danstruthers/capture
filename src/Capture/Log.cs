@@ -26,11 +26,13 @@ internal static class Log
     private static long s_written;
     private static int s_dropped;
 
+    /// <summary>Whether <see cref="Log.Debug"/> lines are logged, and the full details of errors shown on the console as well (--verbose). Set once at startup.</summary>
     public static bool Verbose { get; set; }
 
     /// <summary>Where lines go: the console, unless a test looks at them instead. Called on the writer thread only.</summary>
     internal static Action<string, ConsoleColor?> Output { get; set; } = WriteToConsole;
 
+    /// <summary>Logs a line about what the program does, for people. Any thread; it does not wait for the line to be written.</summary>
     public static void Info(string message) => Write("info", message, null);
 
     /// <param name="exception">What went wrong, in full: written to the log file, and to the console with --verbose.</param>
@@ -39,6 +41,7 @@ internal static class Log
     /// <param name="exception">What went wrong, in full: written to the log file, and to the console with --verbose.</param>
     public static void Error(string message, Exception? exception = null) => Write("fail", message, ConsoleColor.Red, exception);
 
+    /// <summary>Logs a detail, only with <see cref="Verbose"/>; otherwise does nothing. Any thread; it does not wait for the line to be written.</summary>
     public static void Debug(string message)
     {
         if (Verbose)

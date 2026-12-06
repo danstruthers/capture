@@ -9,6 +9,7 @@ namespace Capture;
 /// </summary>
 internal static class ConsoleKeys
 {
+    /// <summary>The keys, for the line the log shows when the capture starts.</summary>
     public const string Help = "R records or stops, P pauses or resumes, N starts new files, Q quits";
 
     /// <summary>Listens for keys on a thread of its own. False when there is no keyboard to listen to (input is redirected).</summary>

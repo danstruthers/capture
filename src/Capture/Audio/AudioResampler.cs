@@ -5,6 +5,7 @@ using static TerraFX.Interop.Windows.MFT_MESSAGE_TYPE;
 
 namespace Capture.Audio;
 
+/// <summary>Takes converted audio, in the output format the resampler was given; the span is valid only during the call.</summary>
 internal delegate void PcmHandler(ReadOnlySpan<byte> pcm);
 
 /// <summary>
@@ -108,6 +109,7 @@ internal sealed unsafe class AudioResampler : IDisposable
         }
     }
 
+    /// <summary>Ends streaming and releases the resampler and its buffer; what it still holds is dropped.</summary>
     public void Dispose()
     {
         if (_disposed)

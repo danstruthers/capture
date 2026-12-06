@@ -20,12 +20,20 @@ internal enum EncoderPreference
 /// <summary>An H.264 profile; each value is its profile_idc, as MF_MT_MPEG2_PROFILE and the SPS carry it.</summary>
 internal enum H264Profile
 {
+    /// <summary>The simplest (no CABAC, no B-frames): what every H.264 decoder plays.</summary>
     Baseline = 66,
+
+    /// <summary>Adds CABAC entropy coding, among others: smaller for the same quality.</summary>
     Main = 77,
+
+    /// <summary>Adds 8x8 transforms to Main, among others: smaller again.</summary>
     High = 100,
 }
 
 /// <summary>How an H.264 encoder is set up; a change of any of it takes a new encoder.</summary>
+/// <param name="Width">The picture's width, in pixels.</param>
+/// <param name="Height">The picture's height, in pixels; it also decides <see cref="Bt709"/>.</param>
+/// <param name="Fps">Frames a second.</param>
 /// <param name="BitrateBps">The average bit rate, in bits per second.</param>
 /// <param name="GopFrames">Frames from one key frame to the next.</param>
 internal sealed record H264EncoderConfig(int Width, int Height, int Fps, int BitrateBps, int GopFrames, H264Profile Profile)
@@ -63,10 +71,13 @@ internal sealed class EncodedVideoFrame
     /// <summary>The access unit, Annex B. A key frame carries its SPS and PPS ahead of the picture once the encoder has given them (see <see cref="SequenceHeader"/>).</summary>
     public required byte[] Data { get; init; }
 
+    /// <summary>When its picture was captured, on the session clock (<see cref="MediaClock"/>), in 100 ns ticks.</summary>
     public required long Timestamp { get; init; }
 
+    /// <summary>How long it shows, in 100 ns ticks: as the encoder says, or one frame at the configured rate when it does not.</summary>
     public required long Duration { get; init; }
 
+    /// <summary>Whether it is an IDR picture, which a decoder can start from.</summary>
     public required bool IsKeyFrame { get; init; }
 
     /// <summary>On key frames: start code + SPS + start code + PPS. Null on other frames, and on a key frame that came before the encoder gave its parameter sets.</summary>

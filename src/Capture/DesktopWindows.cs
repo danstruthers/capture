@@ -32,6 +32,7 @@ internal interface IWindowSource
 /// </summary>
 internal sealed unsafe class DesktopWindows : IWindowSource
 {
+    /// <summary>The one instance: the desktop has only one set of windows, and only one may watch them (<see cref="Watch"/>).</summary>
     public static DesktopWindows Instance { get; } = new();
 
     // The event hook calls a static function; it passes the call on to whoever is watching.
@@ -41,6 +42,7 @@ internal sealed unsafe class DesktopWindows : IWindowSource
     {
     }
 
+    /// <inheritdoc/>
     public IReadOnlyList<WindowInfo> List()
     {
         var handles = new List<HWND>();
@@ -77,6 +79,7 @@ internal sealed unsafe class DesktopWindows : IWindowSource
         return windows;
     }
 
+    /// <inheritdoc/>
     public WindowInfo? Find(nint handle)
     {
         var window = (HWND)handle;
@@ -90,6 +93,8 @@ internal sealed unsafe class DesktopWindows : IWindowSource
         return new WindowInfo(handle, Title(window), ProcessName(processId), rect, window == GetForegroundWindow());
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Only one watcher at a time: a second throws <see cref="InvalidOperationException"/> until the first is disposed.</remarks>
     public IDisposable Watch(Action changed) => new Watcher(changed);
 
     [UnmanagedCallersOnly]
@@ -179,6 +184,7 @@ internal sealed unsafe class DesktopWindows : IWindowSource
         private readonly Thread _thread;
         private uint _threadId;
 
+        /// <summary>Starts the thread that hooks the window events, and returns once it is running. Throws <see cref="InvalidOperationException"/> if another watcher is still on.</summary>
         public Watcher(Action changed)
         {
             if (Interlocked.CompareExchange(ref s_changed, changed, null) is not null)
@@ -192,6 +198,7 @@ internal sealed unsafe class DesktopWindows : IWindowSource
             started.Wait();
         }
 
+        /// <summary>Unhooks the window events and ends the thread, waiting for up to 2 s; then another watcher may start.</summary>
         public void Dispose()
         {
             if (Volatile.Read(ref _threadId) is var id and not 0)

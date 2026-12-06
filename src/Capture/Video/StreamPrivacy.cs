@@ -154,6 +154,7 @@ internal sealed unsafe class StreamPrivacy : IDisposable
     /// <summary>The camera's stream: the screens' insets show nothing from now on (it has no picture, or nothing captures it).</summary>
     public void HideInset() => _insetShown?.Hide();
 
+    /// <summary>Frees the card and the painted copy; the camera's stream also takes its picture out of the screens' insets.</summary>
     public void Dispose()
     {
         HideInset();

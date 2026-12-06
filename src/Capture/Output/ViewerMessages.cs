@@ -20,6 +20,7 @@ internal sealed record StateMessage(
     CameraState Camera,
     PrivacyInfo Privacy)
 {
+    /// <summary>The message's type, written first.</summary>
     [JsonPropertyOrder(-1)]
     public string Type => "state";
 
@@ -104,6 +105,7 @@ internal sealed record SourceInfo(
 /// </param>
 internal sealed record AudioInfo(bool Enabled, string Source, IReadOnlyList<string> Selected, int SampleRate, AudioChannels Channels, IReadOnlyList<AudioDeviceEntry> Devices)
 {
+    /// <summary>The audio when there is none (--no-audio): nothing to choose from, and nothing recorded.</summary>
     public static AudioInfo Off { get; } = new(false, "none", [], StreamFormat.SampleRate, AudioChannels.Mono, []);
 }
 
@@ -132,9 +134,11 @@ internal sealed record PrivacyInfo(
     PauseReason? Speakers,
     RedactionAudio Audio)
 {
+    /// <summary>Nothing hidden and nothing paused on its own.</summary>
     public static PrivacyInfo None { get; } = new([], [], null, null, null, RedactionAudio.None);
 }
 
+/// <summary>How an audio device of the list is doing (<see cref="AudioDeviceEntry.Status"/>).</summary>
 internal enum AudioDeviceStatus
 {
     /// <summary>Not selected, and not recorded through the default-device entry either.</summary>
@@ -176,6 +180,7 @@ internal sealed record AudioDeviceEntry(
 /// <param name="Code">What kind of error it is (<see cref="ErrorCodes"/>), whether or not it answers a request: "invalid" for a message the capture client could not understand, also when it had an "id". Null for a request that was understood and then refused, or failed.</param>
 internal sealed record ErrorMessage(string Message, JsonElement? Request, string? Code)
 {
+    /// <summary>The message's type, written first.</summary>
     [JsonPropertyOrder(-1)]
     public string Type => "error";
 }
@@ -207,6 +212,7 @@ internal static class ErrorCodes
 /// <param name="Sources">Which stream each video section carries, by the section's media id (mid).</param>
 internal sealed record OfferMessage(int Session, string Sdp, IReadOnlyDictionary<string, string> Sources)
 {
+    /// <summary>The message's type, written first.</summary>
     [JsonPropertyOrder(-1)]
     public string Type => "offer";
 }
@@ -216,6 +222,7 @@ internal sealed record OfferMessage(int Session, string Sdp, IReadOnlyDictionary
 /// <param name="Failed">Whether it ended because it failed; the viewer may then ask for another ("restart").</param>
 internal sealed record CloseMessage(int Session, string Reason, bool Failed)
 {
+    /// <summary>The message's type, written first.</summary>
     [JsonPropertyOrder(-1)]
     public string Type => "close";
 }

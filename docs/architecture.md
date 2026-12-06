@@ -1,0 +1,134 @@
+# How it works
+
+What happens inside the capture client, for people changing it. What it does, and how to use it, is
+in the [README](../README.md); the messages between it and its viewers are in
+[protocol.md](protocol.md).
+
+## From the screens and devices to the files and the viewers
+
+```
+for each stream (each screen, or the whole desktop):
+  screen(s) ──► capture (DXGI desktop duplication per screen, GDI fallback) ──► BGRX frame
+                  │
+                  ├─► video processor MFT (BGRX → NV12, scaling) ─► H.264 encoder MFT ─┬─► MP4 sink writer
+                  │                                                                    └─► WebRTC track
+                  └─► JPEG encoder ────────────────────────────────────────────────────► WebSocket
+
+the camera, if one is chosen:
+  camera ──► MF source reader (decodes MJPG, converts NV12/YUY2 to RGB32) ──► newest picture ──► BGRX frame,
+             read at the camera's frame rate and from there handled like a screen's
+
+each recording device (MF source reader) ─► resampler MFT ─┐
+each playback device (WASAPI loopback) ───► resampler MFT ─┴─► mixer: 20 ms frames, 48 kHz PCM ┬─► AAC in every MP4
+                                                                                               ├─► Opus encoder (48 kHz) ──────────────► Opus over WebRTC
+                                                                                               └─► low-pass, every 6th sample: 8 kHz ┬─► G.711 over WebRTC (browsers without Opus)
+                                                                                                                                     └─► PCM over WebSocket
+```
+
+- **Nothing runs unless it is needed.** A stream is only captured while it is recorded or while a
+  viewer is watching it, and audio devices are only open while something uses them (a viewer with
+  its sound muted does not count). An idle capture client uses no CPU and does not hold the
+  microphone.
+- **One clock.** Video frames are stamped when captured; audio is placed by the devices' own
+  timestamps on the same clock, so sound and pictures line up across all streams, in the files and
+  in the stream.
+- **Audio devices** open in the background, side by side, and each joins the mix when it is ready:
+  some take seconds to start (a monitor's speakers over HDMI have to wake up), and that holds up
+  neither the other devices nor whatever turned audio on. While audio is in use the devices are
+  looked at every two seconds. A device that stopped or was unplugged is opened again when it is
+  back; one that will not open is tried again less and less often, up to once a minute. A **Default
+  device** entry moves to the new default when Windows' default changes, and if it and the device
+  it stands for are both ticked, that device is recorded once.
+- **The desktop stream** composes the screens into one picture as they are arranged; parts of the
+  desktop rectangle no screen covers (screens of different heights) are black. H.264 encoders take
+  at most 4096 × 2304, so a wider desktop is scaled down to fit (two side-by-side screens of 2560
+  and 1920 pixels become 4096 × 1316).
+- **A region** (`--region`) is captured the same way, from the screens it overlaps, reading back
+  only the part of each screen it covers (each screen is still duplicated whole on the GPU).
+- **A window** (`--window`) is found by listing the windows (EnumWindows) as the privacy rules
+  do, at most twice a second while there is none; the window found is then looked at for each
+  picture by its handle (where it is, whether it can still be seen and still matches), which is
+  far quicker. The screens under it are captured, reading back only the part under the window, and
+  that part is copied into the stream's picture, or, when the window's size differs from the
+  stream's, scaled on the CPU to fit (each pixel the average of those it covers, so text made
+  smaller stays as readable as it can), with black bars. The mouse pointer is drawn as for a
+  screen. Redactions and paused screens are placed on each picture where it shows them, so they
+  follow the window and its scale. True capture of a window on its own (Windows.Graphics.Capture,
+  which leaves out what is in front of it) is not used.
+- **The camera inset** (`--camera-inset`): each new camera picture (or the camera's PAUSED card)
+  is copied once for the screens' streams; each stream scales it once to its own corner, on the
+  CPU, and copies that into every picture it sends, after the redactions. A screen that has not
+  changed is sent again when the camera's picture has. With the inset the camera is captured
+  whenever a stream of the screens is (it is no longer recorded on its own), and only the
+  viewers that watch the camera's own stream make it be encoded.
+- **HDR screens.** In HDR mode Windows composes the desktop in 16-bit floating point (scRGB), with
+  SDR content scaled up to the *SDR content brightness* setting. The 8-bit picture desktop
+  duplication normally hands over makes no allowance for that and looks far too bright and pale.
+  For a screen in HDR mode the capture client takes the 16-bit picture instead and converts it back
+  on the GPU (a compute shader): divide by the SDR white level, encode as sRGB. SDR content comes
+  out with the values it was drawn with; HDR content brighter than SDR white (HDR video, games) is
+  clipped to white. The white level is read again every two seconds, so moving the slider takes
+  effect while running, and switching HDR on or off is picked up by itself.
+- **Encoder choice** (`--encoder auto|hardware|software`). Each stream has its own encoder. Each
+  hardware H.264 encoder MFT is tried in merit order and has to pass a short self-test (produce a
+  key frame from synthetic frames) before it is used. With the default `--encoder auto`, the
+  software encoder takes over if none passes, or if one fails later while running; consumer GPUs
+  limit how many hardware encoding sessions run at once, so streams beyond that limit get the
+  software encoder too. With `--encoder hardware` there is no fallback: starting fails without a
+  working hardware encoder, and one that fails while running stops its stream (a screen's ends
+  the capture).
+- **Frame rate changes** replace each encoder with one configured for the new rate; the streams
+  continue from their first key frame. A recording in progress continues in a new file if the new
+  encoder's parameters differ.
+- **Layout changes** set the streams up again from scratch: viewers get a new WebRTC session with
+  the new set of tracks, and a recording in progress carries on with the new streams (see
+  [Recording](../README.md#recording)). Setting the layout also looks the screens up again, so it picks up
+  screens that were added, removed or rearranged. The camera's stream is not touched. With a
+  region or a window there is no layout to change, but a change of the screens sets the stream up
+  again the same way: the region is cut again (one given on a screen follows it), and a window's
+  stream takes the size the window has then.
+- **The camera** runs at its own pace on a thread of its own, and its stream reads the newest
+  picture at the camera's frame rate. Of the modes the camera offers, among those at least as fast
+  as that rate (if none is, the fastest, whose pictures are repeated to make up the rate), it runs
+  in the one giving the largest video within `--camera-max-height` (1080 unless set; the screens'
+  `--max-width` and `--max-height` do not apply to it), and of those the
+  smallest picture (and uncompressed NV12 or YUY2 rather than MJPG when both are offered), so a
+  camera is not decoded at 4K only for its video to be scaled down to 720p. The camera is only
+  open while its stream is recorded or watched, so its light is off and other programs can use it
+  the rest of the time; each time it is opened, its stream starts with the camera's first picture,
+  not black or a picture from the last time. If it is unplugged or another program holds it, the
+  stream repeats the last picture, the viewer says why, and the camera is opened again every two
+  seconds until it delivers. A change of the camera's frame rate keeps its mode when that still
+  fits, and replaces only the encoder, as for the screens; otherwise the camera's stream is set up
+  again in the better mode. Switching the camera on, off or to another one is a change of streams
+  for the viewers watching the camera, who get a new WebRTC session; the others keep theirs, and
+  a recording carries on with the screens' files untouched (see [Recording](../README.md#recording)).
+  The new stream is set up before the old one is taken down, so a camera that cannot be used is
+  refused and the one before carries on. If the camera's stream fails (its encoder, say), the
+  capture carries on without it and the viewer says why; a screen's failure still ends the
+  capture. Its sound is not part of the stream: a camera's microphone is one more recording device
+  under Audio devices.
+
+## The recordings' files
+
+The fragmented MP4 files (`--container fmp4`, the default) are written by the program itself, box
+by box (`src/Capture/Output/FragmentedMp4Writer.cs`, laid out by `FragmentedMp4Layout.cs`): Media
+Foundation's fragmented writer put key frames part way through fragments and gave them no start
+time, and Windows' own players then played the frames after such a key frame late, out of step with
+the sound. The usual layout (`--container mp4`) is written by Media Foundation's sink writer
+(`Mp4FileWriter.cs`). What the files hold, and what is left of them after a crash, is under
+[Recording](../README.md#recording) in the README.
+
+## The viewer page
+
+The viewer is one static page in `src/Capture/wwwroot`: HTML, CSS and a few JavaScript modules,
+with no build step or dependencies, built into `capture.exe` so that the page always matches the
+program. `viewer.js` puts the page together and starts it; each
+other module holds one part (its header comment says which), and `protocol.js` has the messages.
+The modules that need no page (`protocol.js`, `format.js`, `page.js`, `connection-status.js`,
+`pending-requests.js`, `stats.js`, `render-scheduler.js`, and the overview's `overview-list.js` and
+`overview-status.js`) have tests of their own in `tests/web`. The same files hold the overview of
+several PCs (`overview.html`, `overview.js`; see [the README](../README.md#overview-of-several-pcs)).
+The page's lists of choices (pause reasons, redaction kinds and looks, layouts, video methods) are
+filled at startup from `protocol.js`, which has each list of values once, beside the names of the
+C# enums they come from.

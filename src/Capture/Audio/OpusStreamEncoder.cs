@@ -30,6 +30,7 @@ internal sealed class OpusStreamEncoder
     private readonly byte[] _packet = new byte[MaxPacketBytes];
     private long _nextTimestamp = long.MinValue;
 
+    /// <summary>Creates the encoder: managed Concentus, 48 kHz mono at <see cref="BitRate"/>, tuned for any audio rather than speech alone.</summary>
     public OpusStreamEncoder()
     {
         // Concentus marks its managed encoder's constructor obsolete to steer callers to

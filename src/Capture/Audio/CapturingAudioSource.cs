@@ -16,6 +16,10 @@ namespace Capture.Audio;
 /// </summary>
 internal abstract class CapturingAudioSource : IAudioSource
 {
+    // How long Dispose waits for a read to return by itself, and then, once it is unblocked, for the thread to end.
+    private static readonly TimeSpan ReadEndTimeout = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan UnblockedTimeout = TimeSpan.FromSeconds(2);
+
     private readonly Thread _thread;
     private readonly ManualResetEventSlim _started = new(false);
     private readonly object _closeLock = new(); // Unblock and Close are not run at once
@@ -39,8 +43,10 @@ internal abstract class CapturingAudioSource : IAudioSource
         _thread.SetApartmentState(ApartmentState.MTA);
     }
 
+    /// <inheritdoc/>
     public string Name { get; }
 
+    /// <inheritdoc/>
     public AudioDeviceKind Kind { get; }
 
     /// <inheritdoc/>
@@ -49,6 +55,7 @@ internal abstract class CapturingAudioSource : IAudioSource
     /// <inheritdoc/>
     public long Latency { get; }
 
+    /// <inheritdoc/>
     public AudioTimeline Timeline { get; } = new();
 
     /// <inheritdoc/>
@@ -71,7 +78,7 @@ internal abstract class CapturingAudioSource : IAudioSource
 
         _disposed = true;
         _stopping = true;
-        bool stopped = _thread.Join(TimeSpan.FromSeconds(1));
+        bool stopped = _thread.Join(ReadEndTimeout);
         if (!stopped)
         {
             lock (_closeLock)
@@ -82,7 +89,7 @@ internal abstract class CapturingAudioSource : IAudioSource
                 }
             }
 
-            stopped = Threads.Stop(_thread, TimeSpan.FromSeconds(2), $"leaving {Name} to Windows");
+            stopped = Threads.Stop(_thread, UnblockedTimeout, $"leaving {Name} to Windows");
         }
 
         if (stopped)

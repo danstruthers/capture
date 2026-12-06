@@ -29,7 +29,13 @@ internal sealed class StatusLine : IDisposable
     private volatile bool _disposed;
     private int _failed;
 
+    /// <summary>Starts the status line's own thread, which logs a line every <paramref name="interval"/> until disposed; the first after one interval.</summary>
+    /// <param name="interval">The time between lines (--stats).</param>
+    /// <param name="clock">The session clock, which the rates are worked out on.</param>
     /// <param name="pipelines">The current streams; they change with the layout.</param>
+    /// <param name="recorder">The recorder, whose state, length and size the line ends with.</param>
+    /// <param name="audio">The audio mixer, for the audio sample rate it reaches; null without audio.</param>
+    /// <param name="server">The stream server, for the viewers; null without one.</param>
     public StatusLine(TimeSpan interval, MediaClock clock, Func<IReadOnlyList<VideoPipeline>> pipelines, Mp4Recorder recorder, AudioMixer? audio, StreamServer? server)
     {
         _clock = clock;
@@ -52,6 +58,7 @@ internal sealed class StatusLine : IDisposable
         _thread.Start();
     }
 
+    /// <summary>Stops the thread, waiting up to 2 s for a line being written.</summary>
     public void Dispose()
     {
         _disposed = true;

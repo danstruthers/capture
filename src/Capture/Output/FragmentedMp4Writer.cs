@@ -57,6 +57,7 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
         _writes.Add(header.Bytes);
     }
 
+    /// <inheritdoc/>
     public string Path { get; }
 
     /// <inheritdoc/>
@@ -85,6 +86,7 @@ internal sealed class FragmentedMp4Writer : IRecordingFile
         }
     }
 
+    /// <inheritdoc/>
     public void WriteVideo(ReadOnlySpan<byte> data, long time, long duration, bool isKeyFrame)
     {
         ThrowIfWriteFailed();

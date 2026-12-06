@@ -50,11 +50,12 @@ public sealed class AudioTimingTests : IDisposable
         // A second's stall: every window in it is mixed, none skipped.
         _clock.Advance(TimeSpan.FromSeconds(1));
         AudioFrame[] caughtUp = MixAll(mixer);
-        Assert.Equal(50, caughtUp.Length);
+        Assert.Equal(PcmFormat.FramesPerSecond, caughtUp.Length);
         Assert.Equal(last + PcmFormat.FrameDuration, caughtUp[0].Timestamp);
         last = caughtUp[^1].Timestamp;
 
-        // Three seconds: too long to catch up with. The mixer skips to the present.
+        // Three seconds: too long to catch up with (more than MaxFramesBehind). The mixer skips to the present.
+        Assert.True(3 * PcmFormat.FramesPerSecond > AudioMixer.MaxFramesBehind);
         _clock.Advance(TimeSpan.FromSeconds(3));
         Assert.Empty(MixAll(mixer));
         _clock.Advance(TimeSpan.FromMilliseconds(20));
@@ -151,7 +152,7 @@ public sealed class AudioTimingTests : IDisposable
 
         // Should it answer after all, it is closed again rather than left open.
         _endpoints.OpenAll();
-        Assert.True(SpinWait.SpinUntil(() => _endpoints.OpenIds.SequenceEqual(["mic"]) && _endpoints.TimesOpened("asleep") == 1, TimeSpan.FromSeconds(5)), string.Join(", ", _endpoints.OpenIds));
+        Assert.True(SpinWait.SpinUntil(() => _endpoints.OpenIds.SequenceEqual(["mic"]) && _endpoints.TimesOpened("asleep") == 1, TestTimeouts.Brief), string.Join(", ", _endpoints.OpenIds));
     }
 
     [Fact]

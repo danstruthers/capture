@@ -11,8 +11,10 @@ internal readonly record struct AudioEntryResolution(AudioDeviceInfo? Device, st
     [MemberNotNullWhen(true, nameof(Device))]
     public bool CanRecord => Problem is null && Device is not null;
 
+    /// <summary>An entry that stands for <paramref name="device"/>, which can be recorded.</summary>
     public static AudioEntryResolution Recordable(AudioDeviceInfo device) => new(device, null);
 
+    /// <summary>An entry that cannot be recorded, because of <paramref name="problem"/>; <paramref name="device"/> is null when it stands for none.</summary>
     public static AudioEntryResolution NotRecordable(AudioDeviceInfo? device, string problem) => new(device, problem);
 }
 

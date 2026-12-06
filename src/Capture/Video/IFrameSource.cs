@@ -13,18 +13,22 @@ internal interface IFrameSource : IDisposable
     /// <summary>Identifies the stream in binary messages (0-255): the screen number, 0 for the desktop, 100 for the camera.</summary>
     int Number { get; }
 
+    /// <summary>What the stream shows: a screen, the desktop, a region, a window or the camera.</summary>
     SourceKind Kind { get; }
 
     /// <summary>For people: "Screen 1", or the camera's name.</summary>
     string Name { get; }
 
+    /// <summary>The picture's width in pixels; fixed for the source's lifetime.</summary>
     int Width { get; }
 
+    /// <summary>The picture's height in pixels; fixed for the source's lifetime.</summary>
     int Height { get; }
 
     /// <summary>The picture: top-down BGRX, <c>Width * 4</c> bytes per row. Valid until the next <see cref="Capture"/>.</summary>
     IntPtr Pixels { get; }
 
+    /// <summary>The size of the picture at <see cref="Pixels"/> in bytes: <c>Width * 4 * Height</c>.</summary>
     int SizeInBytes { get; }
 
     /// <summary>How the pictures are read, for people: "DXGI desktop duplication", "camera, NV12 1920x1080 at 30 fps".</summary>
@@ -93,6 +97,7 @@ internal interface IScreenSource : IFrameSource
 /// <summary>A camera: <see cref="CameraCapturer"/>, or a stand-in in tests.</summary>
 internal interface ICameraSource : IFrameSource
 {
+    /// <summary>The camera it reads.</summary>
     CameraDevice Device { get; }
 
     /// <summary>Every mode the camera offers.</summary>
@@ -108,8 +113,13 @@ internal interface ICameraSource : IFrameSource
 /// <summary>What a stream shows.</summary>
 internal enum SourceKind
 {
+    /// <summary>One screen.</summary>
     Screen,
+
+    /// <summary>Every screen, composed into one picture as they are arranged.</summary>
     Desktop,
+
+    /// <summary>The camera.</summary>
     Camera,
 
     /// <summary>A rectangle of the desktop (--region).</summary>

@@ -15,8 +15,8 @@ namespace Capture.Output;
 /// the capture session. <c>_peerLock</c> guards starting, replacing and closing the WebRTC session
 /// (<c>_peer</c>, <c>_closed</c>); <c>_peer</c> is read without it, so a reader takes the value once
 /// and works with that session, which may have been closed meanwhile. <c>_selectionLock</c> guards
-/// which streams the viewer wants. Only the sender thread writes to the socket; everything else
-/// queues.
+/// which streams the viewer wants. Only the sender thread writes to the socket (the server sends
+/// a refused client its reason before any connection exists); everything else queues.
 /// </para>
 /// </summary>
 internal sealed class ViewerConnection
@@ -89,6 +89,7 @@ internal sealed class ViewerConnection
         new Thread(SendLoop) { IsBackground = true, Name = "websocket-sender" }.Start();
     }
 
+    /// <summary>The viewer's address and port, for the log.</summary>
     public string Name => _socket.RemoteEndPoint;
 
     /// <summary>
@@ -102,14 +103,17 @@ internal sealed class ViewerConnection
 
     // Who receives what: these three decide both what the capture client has to produce (the
     // server's demand queries) and what is sent to this viewer (the Send and Queue methods below).
+    /// <summary>Whether the viewer is being sent the sound now: media is flowing to it, and it has not turned the sound off.</summary>
     public bool ReceivesAudio => MediaFlowing && _wantsAudio;
 
+    /// <summary>Whether the viewer is being sent anything now: the sound, or any stream on offer that it selected.</summary>
     public bool ReceivesAnything => MediaFlowing && ((_wantsAudio && _server.HasAudio) || _server.Sources.Any(source => IsSelected(source.Id)));
 
     /// <summary>Whether the viewer is being sent media at all: streaming, and in JPEG mode or with a WebRTC session up.</summary>
     private bool MediaFlowing =>
         !_closed && _server.State == StreamingState.Streaming && (Mode == VideoMode.Jpeg || _peer is { IsConnected: true });
 
+    /// <summary>Whether the viewer is being sent this stream now: media is flowing to it, and it selected the stream (or selected none, which means all).</summary>
     public bool Receives(string sourceId) => MediaFlowing && IsSelected(sourceId);
 
     /// <summary>Queues a text message; text messages go out in order.</summary>
@@ -154,6 +158,10 @@ internal sealed class ViewerConnection
         }
     }
 
+    /// <summary>
+    /// Queues a PCM audio message, in JPEG mode only, if the viewer hears the sound. At most a
+    /// second's worth waits: a slow viewer loses the oldest.
+    /// </summary>
     public void QueueAudio(byte[] message)
     {
         if (Mode != VideoMode.Jpeg || !ReceivesAudio)
@@ -170,6 +178,7 @@ internal sealed class ViewerConnection
         _sendPending.Set();
     }
 
+    /// <summary>Sends a frame over the WebRTC session, in H.264 mode only, if the viewer watches the stream. Called on the stream's encoder thread.</summary>
     public void SendVideo(string sourceId, EncodedVideoFrame frame)
     {
         if (Mode == VideoMode.H264 && Receives(sourceId))
@@ -264,6 +273,11 @@ internal sealed class ViewerConnection
         TryReconcile();
     }
 
+    /// <summary>
+    /// Acts on a text message from the viewer. Never throws: a request that is unreadable, or that
+    /// fails or is refused, gets an error message back instead (with its id, if it had one).
+    /// Called on the socket's receive loop.
+    /// </summary>
     public void HandleMessage(string json)
     {
         JsonElement? id = null;
@@ -307,6 +321,11 @@ internal sealed class ViewerConnection
         }
     }
 
+    /// <summary>
+    /// Closes the connection, once: removes it from the server (which raises
+    /// <see cref="StreamServer.Changed"/>), ends its WebRTC session and its sender thread, and closes
+    /// the socket, waiting up to 2 s for the close to go out. Logs <paramref name="reason"/>.
+    /// </summary>
     public void Close(string reason) => Close(reason, stuck: false);
 
     /// <param name="stuck">The sender thread is stuck in a send: the socket is closed without waiting for it.</param>
@@ -652,7 +671,7 @@ internal interface IViewerSocket
     /// <summary>Sends now, on the calling thread; false if it failed. Only the connection's sender thread calls this, and the server before a connection exists (to refuse one).</summary>
     bool SendText(string text);
 
-    /// <summary>Sends now, on the calling thread; false if it failed. Only the connection's sender thread calls this, and the server before a connection exists (to refuse one).</summary>
+    /// <summary>Sends now, on the calling thread; false if it failed. Only the connection's sender thread calls this.</summary>
     bool SendBytes(byte[] data);
 
     /// <summary>Closes the WebSocket; never throws. <paramref name="withoutWaiting"/>: for one stuck in a send, which the close would otherwise wait for.</summary>

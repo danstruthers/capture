@@ -31,6 +31,23 @@ internal sealed class AudioMixer : IDisposable
 
     private static readonly long LookaheadTime = PcmFormat.SampleToTime(PeakLimiter.Lookahead);
 
+    /// <summary>
+    /// How many frames (2 s) the mix may fall behind what is due before it gives up the gap and
+    /// begins again at the present. The mixer thus asks the pauses and the redactions about times
+    /// at most this much, plus the slowest device's latency and the look-ahead, behind real time:
+    /// <see cref="PauseTimeline"/> keeps its pauses (a minute) for well longer than that, and must.
+    /// </summary>
+    internal const int MaxFramesBehind = 100;
+
+    // How long the mixer thread sleeps between looks at the clock, in ms.
+    private const int PollIntervalMs = 5;
+
+    // The system timer resolution asked for while mixing, in ms: without it a 5 ms sleep takes ~15 ms.
+    private const uint TimerResolutionMs = 1;
+
+    // How long Dispose waits for the mixer thread to end before it closes the devices regardless.
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(2);
+
     private readonly MediaClock _clock;
     private readonly PauseTimeline? _pauses;
     private readonly Privacy? _privacy;
@@ -89,8 +106,13 @@ internal sealed class AudioMixer : IDisposable
     /// <summary>Whether the recordings are mono or split: what <see cref="AudioFrame.Recorded"/> holds.</summary>
     public AudioChannels Channels { get; }
 
+    /// <summary>How many frames have been mixed and handed to <see cref="FrameMixed"/> so far. Threads: any.</summary>
     public long FramesProduced => Interlocked.Read(ref _framesProduced);
 
+    /// <summary>
+    /// Starts the mixer thread; call it once. Nothing is mixed, and no device opened, until
+    /// <see cref="SetActive"/> turns it on.
+    /// </summary>
     public void Start()
     {
         _thread.Start();
@@ -120,6 +142,11 @@ internal sealed class AudioMixer : IDisposable
         }
     }
 
+    /// <summary>
+    /// Stops the mixer thread, waiting up to 2 s for it, and then closes the devices (<see cref="Devices"/>)
+    /// whether it stopped or not. Blocks; no <see cref="FrameMixed"/> is raised once it has returned,
+    /// unless the thread did not stop in time.
+    /// </summary>
     public void Dispose()
     {
         if (_disposed)
@@ -130,7 +157,7 @@ internal sealed class AudioMixer : IDisposable
         _disposed = true;
         _stopping = true;
         _wake.Set();
-        bool stopped = Threads.Stop(_thread, TimeSpan.FromSeconds(2), "closing the audio devices all the same");
+        bool stopped = Threads.Stop(_thread, StopTimeout, "closing the audio devices all the same");
         Devices.Dispose(); // the mixer reads a closed device as silence
         if (stopped)
         {
@@ -154,7 +181,7 @@ internal sealed class AudioMixer : IDisposable
                 // Sleeping in 5 ms steps needs the 1 ms system timer; only ask for it while mixing.
                 if (active != highResolutionTimer)
                 {
-                    _ = active ? TerraFX.Interop.Windows.Windows.timeBeginPeriod(1) : TerraFX.Interop.Windows.Windows.timeEndPeriod(1);
+                    _ = active ? TerraFX.Interop.Windows.Windows.timeBeginPeriod(TimerResolutionMs) : TerraFX.Interop.Windows.Windows.timeEndPeriod(TimerResolutionMs);
                     highResolutionTimer = active;
                 }
 
@@ -171,7 +198,7 @@ internal sealed class AudioMixer : IDisposable
                     _handlers.Invoke(FrameMixed, frame); // a handler that throws must not end the mixing
                 }
 
-                Thread.Sleep(5);
+                Thread.Sleep(PollIntervalMs);
             }
         }
         catch (Exception ex)
@@ -182,7 +209,7 @@ internal sealed class AudioMixer : IDisposable
         {
             if (highResolutionTimer)
             {
-                TerraFX.Interop.Windows.Windows.timeEndPeriod(1);
+                TerraFX.Interop.Windows.Windows.timeEndPeriod(TimerResolutionMs);
             }
         }
     }
@@ -207,7 +234,7 @@ internal sealed class AudioMixer : IDisposable
             // A window is complete once the slowest open device has delivered it, and the
             // millisecond after it that the limiters look ahead to.
             long due = (_clock.Now - open.Latency - LookaheadTime) / PcmFormat.FrameDuration;
-            if (_nextFrame < 0 || due - _nextFrame > 100)
+            if (_nextFrame < 0 || due - _nextFrame > MaxFramesBehind)
             {
                 // Just (re)started, or stalled for more than two seconds: begin at the present,
                 // with nothing before it to follow on from.

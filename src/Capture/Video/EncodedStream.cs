@@ -13,8 +13,10 @@ namespace Capture.Video;
 /// </param>
 internal sealed class EncodedStream(string id, int number, Func<H264EncoderConfig> config, Action requestKeyFrame)
 {
+    /// <summary>The stream's name in the protocol and the recordings: "screen1", "desktop", "camera".</summary>
     public string Id { get; } = id;
 
+    /// <summary>The stream's number in binary messages (0-255): the screen number, 0 for the desktop, 100 for the camera.</summary>
     public int Number { get; } = number;
 
     /// <summary>The configuration of the H.264 the stream is producing now.</summary>

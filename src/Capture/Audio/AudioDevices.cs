@@ -3,6 +3,7 @@ using TerraFX.Interop.Windows;
 
 namespace Capture.Audio;
 
+/// <summary>Which way an audio device faces, which decides how it is recorded.</summary>
 internal enum AudioDeviceKind
 {
     /// <summary>A recording device: a microphone, line in, ...</summary>
@@ -221,13 +222,17 @@ internal static unsafe class AudioDevices
 
     private sealed class SystemEndpoints : IAudioEndpoints
     {
+        /// <inheritdoc/>
         public string? GetDefaultId(AudioDeviceKind kind) => AudioDevices.GetDefaultId(kind);
 
+        /// <inheritdoc/>
         public AudioDeviceInfo? Get(string id) => AudioDevices.Get(id);
 
+        /// <inheritdoc/>
         public IAudioSource Open(AudioDeviceInfo device, MediaClock clock) =>
             device.Kind == AudioDeviceKind.Input ? new RecordingDeviceSource(device, clock) : new LoopbackSource(device, clock);
 
+        /// <inheritdoc/>
         public IReadOnlyList<AudioDeviceInfo> List() => AudioDevices.Enumerate();
     }
 }

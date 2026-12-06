@@ -118,6 +118,7 @@ internal sealed unsafe class WindowCapturer : IScreenSource
         }
     }
 
+    /// <inheritdoc/>
     public CaptureArea Area => _area;
 
     /// <summary>Where the window is in the picture and on the desktop; null while it says no window is found.</summary>
@@ -126,22 +127,31 @@ internal sealed unsafe class WindowCapturer : IScreenSource
     /// <summary>Not used: a window's stream always needs all of its picture.</summary>
     public DesktopRect? Limit { get; set; }
 
+    /// <inheritdoc/>
     public string Id => _area.Id;
 
+    /// <inheritdoc/>
     public int Number => _area.Number;
 
+    /// <inheritdoc/>
     public SourceKind Kind => SourceKind.Window;
 
+    /// <inheritdoc/>
     public string Name => _area.Name;
 
+    /// <inheritdoc/>
     public int Width => _area.Width;
 
+    /// <inheritdoc/>
     public int Height => _area.Height;
 
+    /// <inheritdoc/>
     public int SizeInBytes => Width * Height * 4;
 
+    /// <inheritdoc/>
     public IntPtr Pixels => (IntPtr)_pixels;
 
+    /// <summary>How the desktop under the window is read.</summary>
     public string Method => _desktop.Method;
 
     /// <summary>The window, or that it cannot be found, is always a picture to send.</summary>
@@ -153,6 +163,12 @@ internal sealed unsafe class WindowCapturer : IScreenSource
     /// <inheritdoc/>
     public bool Changed { get; private set; } = true;
 
+    /// <summary>
+    /// Finds the window, captures the screens under it, and scales it into <see cref="Pixels"/>,
+    /// with black bars where it does not fill the picture. With no window to be seen, the picture
+    /// says so instead, and this still returns true. Returns false only when the desktop capture
+    /// failed (<paramref name="problem"/> says why).
+    /// </summary>
     public bool Capture(out string? problem)
     {
         problem = null;
@@ -203,8 +219,10 @@ internal sealed unsafe class WindowCapturer : IScreenSource
         return captured;
     }
 
+    /// <inheritdoc/>
     public void SetActive(bool active) => _desktop.SetActive(active);
 
+    /// <summary>Disposes the desktop capture too, and frees <see cref="Pixels"/>.</summary>
     public void Dispose()
     {
         _desktop.Dispose();

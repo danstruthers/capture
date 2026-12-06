@@ -34,7 +34,7 @@ public sealed class RecorderTests
         recorder.Note(new RecordingEvent(0, default, "redact", "redaction 1 added"));
         recorder.Resume();
         recorder.Stop();
-        Assert.True(SpinWait.SpinUntil(() => recorder.GetFiles().All(file => file.Finished), TimeSpan.FromSeconds(10)), "the files were not finished");
+        Assert.True(SpinWait.SpinUntil(() => recorder.GetFiles().All(file => file.Finished), TestTimeouts.Slow), "the files were not finished");
 
         Assert.Equal(2, files.Journals.Count);
         foreach (string json in files.Journals.Values)
@@ -505,7 +505,7 @@ public sealed class RecorderTests
 
         files.FreeSpace = 400L * 1024 * 1024;
 
-        Assert.True(SpinWait.SpinUntil(() => recorder.State == RecordingState.Stopped, TimeSpan.FromSeconds(10)), "recording went on");
+        Assert.True(SpinWait.SpinUntil(() => recorder.State == RecordingState.Stopped, TestTimeouts.Slow), "recording went on");
         AssertFinishedSoon(files);
         Assert.Equal(1, Volatile.Read(ref changes));
         Assert.StartsWith("Only 400 MB is free", recorder.GetStatus().Problem);
@@ -619,7 +619,7 @@ public sealed class RecorderTests
 
         screens[1].Frames(from: 0, count: 3);
         recorder.Stop();
-        Assert.True(SpinWait.SpinUntil(() => recorder.GetFiles().All(file => file.Finished), TimeSpan.FromSeconds(10)), "the files were not marked finished");
+        Assert.True(SpinWait.SpinUntil(() => recorder.GetFiles().All(file => file.Finished), TestTimeouts.Slow), "the files were not marked finished");
 
         // The next recording's files are added after them, numbered on.
         recorder.Start();
@@ -652,7 +652,7 @@ public sealed class RecorderTests
 
     /// <summary>Waits for the recording's one file to be finished, which the recorder does in the background.</summary>
     private static void AssertFinishedSoon(FakeRecordingFiles files) =>
-        Assert.True(SpinWait.SpinUntil(() => files.Single().TimesFinished == 1, TimeSpan.FromSeconds(10)), "the file was not finished");
+        Assert.True(SpinWait.SpinUntil(() => files.Single().TimesFinished == 1, TestTimeouts.Slow), "the file was not finished");
 
     private static Stream[] Attach(Mp4Recorder recorder, params string[] ids)
     {

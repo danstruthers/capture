@@ -16,12 +16,18 @@ namespace Capture.Video;
 /// </para>
 /// <para>
 /// The 8-bit BGRA that desktop duplication would otherwise give for an HDR screen does no such
-/// scaling, which makes everything look too bright and washed out.
+/// scaling, which makes everything look too bright and pale.
 /// </para>
 /// </summary>
 internal sealed unsafe class HdrToSdrConverter : IDisposable
 {
     private const int ThreadGroupSize = 16;
+
+    /// <summary>
+    /// The size of the shader's settings buffer, in bytes: its one float (Scale), padded to the 16
+    /// bytes Direct3D makes every constant buffer a multiple of. <see cref="Convert"/> fills it with four floats.
+    /// </summary>
+    private const uint SettingsBytes = 16;
 
     // Writes BGRA into an RGBA texture: storing to a B8G8R8A8 view is optional for GPUs, R8G8B8A8
     // is not, and swapping the channels here gives the bytes the BGRA order the rest expects.
@@ -113,7 +119,7 @@ internal sealed unsafe class HdrToSdrConverter : IDisposable
 
             var settings = new D3D11_BUFFER_DESC
             {
-                ByteWidth = 16,
+                ByteWidth = SettingsBytes,
                 Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
                 BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_CONSTANT_BUFFER,
             };
@@ -163,6 +169,7 @@ internal sealed unsafe class HdrToSdrConverter : IDisposable
         _context->CSSetShaderResources(0, 1, &input);
     }
 
+    /// <summary>Releases the textures, views, shader and settings buffer; the device context is the caller's.</summary>
     public void Dispose()
     {
         Com.Release(ref _settings);

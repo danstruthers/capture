@@ -14,6 +14,7 @@ namespace Capture.Video;
 /// </summary>
 /// <param name="BitrateBps">The H.264 bit rate to begin with, in bits per second; null to work one out from the video's size and frame rate.</param>
 /// <param name="GopSeconds">How often a key frame comes, in seconds.</param>
+/// <param name="Profile">The H.264 profile to encode in.</param>
 /// <param name="Encoder">Which H.264 encoder to use: a hardware one, the software one, or the hardware one if it works.</param>
 /// <param name="MaxWidth">The largest video width; null for no limit beyond the encoders'.</param>
 /// <param name="MaxHeight">The largest video height; null for no limit beyond the encoders'.</param>
@@ -46,7 +47,26 @@ internal sealed record VideoSettings(
     public const int MaxJpegQuality = 100;
 }
 
-/// <summary>Running totals for the video path; subtract two snapshots to get rates.</summary>
+/// <summary>
+/// Running totals for the video path since the pipeline started; subtract two snapshots to get
+/// rates. The times are summed over every frame, in milliseconds.
+/// </summary>
+/// <param name="FramesCaptured">Pictures taken at the frame rate: from the source, or the PAUSED card while paused.</param>
+/// <param name="FramesEncoded">H.264 frames the encoders delivered.</param>
+/// <param name="FramesDropped">Pictures an H.264 encoder had no room for: the capture thread's queue, and the encoders' own.</param>
+/// <param name="KeyFrames">Key frames among <see cref="FramesEncoded"/>.</param>
+/// <param name="BytesEncoded">The size of the H.264 frames, in bytes.</param>
+/// <param name="JpegFrames">JPEG pictures made.</param>
+/// <param name="JpegBytes">Their size, in bytes.</param>
+/// <param name="CaptureMs">Taking pictures from the source.</param>
+/// <param name="ConvertMs">Converting pictures to NV12 for H.264.</param>
+/// <param name="EncodeMs">H.264 encoding, without handing frames on (<see cref="DeliverMs"/>).</param>
+/// <param name="JpegMs">JPEG encoding.</param>
+/// <param name="CopyMs">Copying captured pictures for the encoders, apart from capturing them.</param>
+/// <param name="DeliverMs">Handing encoded frames to the recorder and the viewers.</param>
+/// <param name="LatencyMs">From capture to encoded frame, on the session clock, summed over <see cref="FramesEncoded"/>.</param>
+/// <param name="JpegReplaced">JPEG pictures replaced by a newer one before the encoder took them.</param>
+/// <param name="FramesUnchanged">Captures that the source said were the same picture as the one before.</param>
 internal readonly record struct VideoStats(
     long FramesCaptured,
     long FramesEncoded,
@@ -93,6 +113,30 @@ internal readonly record struct VideoStats(
 internal sealed unsafe class VideoPipeline : IDisposable
 {
     private static readonly TimeSpan IdleCheckInterval = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>The timer resolution the capture thread asks Windows for while it runs, in milliseconds, so that its short sleeps end on time.</summary>
+    private const uint TimerResolutionMs = 1;
+
+    /// <summary>A wait for the next frame up to this long (100-ns ticks: 2 ms) is spent yielding, not sleeping, as a sleep could overshoot it.</summary>
+    private const long MinSleepTicks = 2 * TimeSpan.TicksPerMillisecond;
+
+    /// <summary>The longest the capture thread sleeps at a time, in milliseconds, so that a change of frame rate or demand is picked up promptly.</summary>
+    private const int MaxSleepMs = 50;
+
+    /// <summary>Without a bit rate asked for: about this many bits per pixel per frame, which keeps text sharp at screen-content motion levels.</summary>
+    private const double DefaultBitsPerPixel = 0.07;
+
+    /// <summary>The lowest bit rate worked out for a stream without one asked for, in bits per second.</summary>
+    private const int MinDefaultBitrateBps = 500_000;
+
+    /// <summary>The highest bit rate worked out for a stream without one asked for, in bits per second.</summary>
+    private const int MaxDefaultBitrateBps = 20_000_000;
+
+    /// <summary>After each JPEG failure in a row, the JPEG thread waits this much longer (ms), up to <see cref="MaxJpegFailurePauses"/> times as long, so that a lasting failure does not take a whole core.</summary>
+    private const int JpegFailurePauseMs = 100;
+
+    /// <summary>The most failures in a row the JPEG thread's wait grows with.</summary>
+    private const int MaxJpegFailurePauses = 10;
 
     /// <summary>
     /// How often a JPEG picture of an unchanged source is sent all the same (session clock), so
@@ -193,10 +237,13 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// <summary>Raised for every H.264 frame, in order.</summary>
     public event Action<EncodedVideoFrame>? FrameEncoded;
 
-    /// <summary>Raised for every JPEG picture, in order.</summary>
+    /// <summary>Raised for every JPEG picture, in order, on the JPEG thread.</summary>
     public event Action<JpegFrame>? JpegEncoded;
 
-    /// <summary>Raised once if the pipeline stops because of an unrecoverable error.</summary>
+    /// <summary>
+    /// Raised once if the pipeline stops because of an unrecoverable error, on the thread that
+    /// failed: the capture, H.264 or JPEG thread.
+    /// </summary>
     public event Action<Exception>? Faulted;
 
     /// <summary>The stream id: "screen1", "desktop", "camera".</summary>
@@ -217,9 +264,14 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// <summary>The capture frame rate, including a change that has been asked for but not yet reached the encoder.</summary>
     public int FrameRate => _h264.Requested.Fps;
 
+    /// <summary>The name of the H.264 encoder running now, for people.</summary>
     public string EncoderName => _h264.EncoderName;
 
+    /// <summary>Whether the H.264 encoder running now is a hardware one.</summary>
     public bool EncoderIsHardware => _h264.IsHardware;
+
+    /// <summary>The time between frames at the frame rate asked for, in 100-ns ticks.</summary>
+    private long FrameInterval => MediaClock.TicksPerSecond / FrameRate;
 
     /// <summary>
     /// Why the stream's pictures are not what they should be: the last capture failed (the lock
@@ -228,6 +280,10 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// </summary>
     public string? Problem => _captureProblem ?? _capturer.Problem;
 
+    /// <summary>
+    /// Starts the capture, H.264 and JPEG threads. Call it once: the threads cannot be started
+    /// again. Nothing is captured until <see cref="SetDemand"/> asks for it.
+    /// </summary>
     public void Start()
     {
         _started = true;
@@ -291,10 +347,17 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// <summary>Changes the JPEG pictures' quality, 1-100, from the next picture on.</summary>
     public void SetJpegQuality(int quality) => _jpegQuality = quality;
 
+    /// <summary>Asks the H.264 encoder to make the next frame a key frame. Any thread.</summary>
     public void RequestKeyFrame() => _h264.RequestKeyFrame();
 
+    /// <summary>The running totals so far. Any thread.</summary>
     public VideoStats GetStats() => _counts.Snapshot(_h264.DroppedInputs);
 
+    /// <summary>
+    /// Stops the threads and disposes the encoders and the source. Blocks while each thread stops,
+    /// for up to <see cref="StopTimeout"/> apiece; if one does not, what it may still be using is
+    /// left undisposed.
+    /// </summary>
     public void Dispose()
     {
         if (_disposed)
@@ -349,7 +412,8 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// <summary>
     /// The video size: the picture's own size, scaled down (never up, keeping the shape) to fit
     /// within the configured maximums and what H.264 encoders accept, with the rules of
-    /// <see cref="VideoSize"/>.
+    /// <see cref="VideoSize"/>, which round each side to even and make it at least
+    /// <see cref="VideoSize.MinSide"/>, so a side below that is made larger.
     /// </summary>
     internal static (int Width, int Height) ChooseOutputSize(int width, int height, string name, VideoSettings settings)
     {
@@ -374,7 +438,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
         // Without an explicit bit rate: about 0.07 bits per pixel per frame, which keeps text sharp at
         // screen-content motion levels and scales the bit rate down with the frame rate.
         int fps = request.Fps;
-        int bitrate = request.BitrateBps ?? (int)Math.Clamp((double)_width * _height * fps * 0.07, 500_000, 20_000_000);
+        int bitrate = request.BitrateBps ?? (int)Math.Clamp((double)_width * _height * fps * DefaultBitsPerPixel, MinDefaultBitrateBps, MaxDefaultBitrateBps);
         int gopFrames = Math.Max(1, (int)Math.Round(_settings.GopSeconds * fps));
         return new H264EncoderConfig(_width, _height, fps, bitrate, gopFrames, _settings.Profile);
     }
@@ -391,7 +455,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
     private void CaptureLoop()
     {
-        TerraFX.Interop.Windows.Windows.timeBeginPeriod(1);
+        TerraFX.Interop.Windows.Windows.timeBeginPeriod(TimerResolutionMs);
         try
         {
             long next = _clock.Now;
@@ -431,7 +495,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
                 long now = _clock.Now;
                 long wait = next - now;
-                long currentInterval = MediaClock.TicksPerSecond / FrameRate;
+                long currentInterval = FrameInterval;
                 if (wait > currentInterval)
                 {
                     // The frame rate just went up: the next frame is due sooner than the old schedule says.
@@ -441,10 +505,11 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
                 if (wait > 0)
                 {
-                    if (wait > 20_000)
+                    if (wait > MinSleepTicks)
                     {
-                        // Sleep in short steps so that a change of frame rate or demand is picked up promptly.
-                        Thread.Sleep((int)Math.Min(wait / 10_000 - 1, 50));
+                        // Sleep in short steps so that a change of frame rate or demand is picked up
+                        // promptly, and a millisecond short of the wait, so as not to oversleep it.
+                        Thread.Sleep((int)Math.Min(wait / TimeSpan.TicksPerMillisecond - 1, MaxSleepMs));
                     }
                     else
                     {
@@ -488,7 +553,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 }
 
                 long capturedAt = Stopwatch.GetTimestamp();
-                long interval = MediaClock.TicksPerSecond / FrameRate;
+                long interval = FrameInterval;
                 if (!hasPicture)
                 {
                     // A camera that is still starting: nothing to send yet, not even black, nor in the insets.
@@ -578,7 +643,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
         }
         finally
         {
-            TerraFX.Interop.Windows.Windows.timeEndPeriod(1);
+            TerraFX.Interop.Windows.Windows.timeEndPeriod(TimerResolutionMs);
         }
     }
 
@@ -712,7 +777,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
                     encoder?.Dispose();
                     encoder = null;
-                    Thread.Sleep(Math.Min(failures, 10) * 100); // so that a lasting failure does not take a whole core
+                    Thread.Sleep(Math.Min(failures, MaxJpegFailurePauses) * JpegFailurePauseMs);
                 }
                 finally
                 {
@@ -780,23 +845,56 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// </summary>
     private sealed class Counters
     {
+        /// <summary>See <see cref="VideoStats.FramesCaptured"/>.</summary>
         public long FramesCaptured;
+
+        /// <summary>See <see cref="VideoStats.FramesEncoded"/>.</summary>
         public long FramesEncoded;
-        public long FramesDropped;      // by the capture thread; an encoder's own count is added in the snapshot
+
+        /// <summary>Dropped by the capture thread; an encoder's own count is added in the snapshot.</summary>
+        public long FramesDropped;
+
+        /// <summary>See <see cref="VideoStats.KeyFrames"/>.</summary>
         public long KeyFrames;
+
+        /// <summary>See <see cref="VideoStats.BytesEncoded"/>.</summary>
         public long BytesEncoded;
+
+        /// <summary>See <see cref="VideoStats.JpegFrames"/>.</summary>
         public long JpegFrames;
+
+        /// <summary>See <see cref="VideoStats.JpegBytes"/>.</summary>
         public long JpegBytes;
+
+        /// <summary>Taking pictures from the source.</summary>
         public long CaptureTicks;
+
+        /// <summary>Converting pictures to NV12.</summary>
         public long ConvertTicks;
+
+        /// <summary>H.264 encoding, including <see cref="InlineDeliverTicks"/>.</summary>
         public long EncodeTicks;
+
+        /// <summary>JPEG encoding.</summary>
         public long JpegTicks;
-        public long CopyTicks;          // copying captured pictures for the encoders, apart from capturing them
-        public long DeliverTicks;       // handing encoded frames to the recorder and the viewers
-        public long InlineDeliverTicks; // the part of that on the H.264 thread, which EncodeTicks includes
-        public long LatencyTicks;       // from capture to encoded frame, summed over the frames
-        public long JpegReplaced;       // JPEG pictures replaced by a newer one before the encoder took them
-        public long FramesUnchanged;    // captures the source said were the same picture as the one before
+
+        /// <summary>Copying captured pictures for the encoders, apart from capturing them.</summary>
+        public long CopyTicks;
+
+        /// <summary>Handing encoded frames to the recorder and the viewers.</summary>
+        public long DeliverTicks;
+
+        /// <summary>The part of <see cref="DeliverTicks"/> on the H.264 thread, which <see cref="EncodeTicks"/> includes.</summary>
+        public long InlineDeliverTicks;
+
+        /// <summary>From capture to encoded frame, summed over the frames, in session clock ticks.</summary>
+        public long LatencyTicks;
+
+        /// <summary>See <see cref="VideoStats.JpegReplaced"/>.</summary>
+        public long JpegReplaced;
+
+        /// <summary>See <see cref="VideoStats.FramesUnchanged"/>.</summary>
+        public long FramesUnchanged;
 
         /// <param name="encoderDrops">Frames the H.264 encoders were not ready for (<see cref="H264EncoderSlot.DroppedInputs"/>).</param>
         public VideoStats Snapshot(long encoderDrops)
@@ -825,10 +923,13 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// <summary>A copied frame waiting for the JPEG encoder, which owns the sample until <see cref="Release"/>.</summary>
     private sealed class PendingFrame(IMFSample* sample, long timestamp)
     {
+        /// <summary>The copy of the picture, BGRX in a Media Foundation sample.</summary>
         public IMFSample* Sample { get; } = sample;
 
+        /// <summary>When the picture was captured, on the session clock (100-ns ticks).</summary>
         public long Timestamp { get; } = timestamp;
 
+        /// <summary>Releases <see cref="Sample"/>; call it once.</summary>
         public void Release() => Com.Release(Sample);
     }
 }

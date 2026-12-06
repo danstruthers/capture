@@ -54,7 +54,7 @@ public unsafe class H264EncoderTests
                 {
                     // Feed at the pace the encoder works at, as live capture does, so no frame is dropped.
                     int expected = i + 1;
-                    Assert.True(SpinWait.SpinUntil(() => CountOf(delivered) >= expected, TimeSpan.FromSeconds(5)), $"frame {i} was never delivered");
+                    Assert.True(SpinWait.SpinUntil(() => CountOf(delivered) >= expected, TestTimeouts.Brief), $"frame {i} was never delivered");
                 }
             }
         }
@@ -183,7 +183,7 @@ public unsafe class H264EncoderTests
             {
                 encoder.Encode(TestFrames.CreateNv12(converter, i));
                 int expected = i + 1;
-                Assert.True(SpinWait.SpinUntil(() => CountOf(delivered) >= expected, TimeSpan.FromSeconds(5)), $"frame {i} was never delivered");
+                Assert.True(SpinWait.SpinUntil(() => CountOf(delivered) >= expected, TestTimeouts.Brief), $"frame {i} was never delivered");
             }
 
             // The encoder asks for nothing more: two frames wait, and each newer one pushes out the oldest.

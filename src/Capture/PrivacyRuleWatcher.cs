@@ -48,6 +48,7 @@ internal sealed class PrivacyRuleWatcher : IDisposable
         Log.Info($"Privacy rules: {string.Join("; ", rules.Select(rule => $"\"{rule}\""))}.");
     }
 
+    /// <summary>Stops watching the windows, and ends the thread that applies the rules, waiting for up to 2 s. What the rules redacted or paused stays as it is.</summary>
     public void Dispose()
     {
         _stopping = true;

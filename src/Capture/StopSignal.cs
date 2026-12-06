@@ -57,6 +57,7 @@ internal static class StopSignal
 
     private sealed class Listening(EventWaitHandle signal, RegisteredWaitHandle wait) : IDisposable
     {
+        /// <summary>Stops listening for the signal, and closes it.</summary>
         public void Dispose()
         {
             wait.Unregister(null);

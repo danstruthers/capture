@@ -114,6 +114,9 @@ internal sealed class StreamServer : IDisposable
     private VideoMode _mode;
     private volatile EncodedStream[] _sources = [];
 
+    /// <summary>Sets the server up; it listens only once <see cref="Start"/> is called.</summary>
+    /// <param name="control">What viewers' requests are passed to, and where the state they are sent comes from.</param>
+    /// <param name="hasAudio">Whether there is sound to offer viewers.</param>
     public StreamServer(StreamSettings settings, IRemoteControl control, StreamingState initialState, VideoMode initialMode, bool hasAudio)
     {
         Settings = settings;
@@ -126,6 +129,7 @@ internal sealed class StreamServer : IDisposable
     /// <summary>Raised when the streaming state, the video mode, the streams on offer, the set of viewers or what they watch changes.</summary>
     public event Action? Changed;
 
+    /// <summary>Whether viewers are being sent media. Threads: any.</summary>
     public StreamingState State
     {
         get
@@ -137,6 +141,7 @@ internal sealed class StreamServer : IDisposable
         }
     }
 
+    /// <summary>The capture client's video mode, which a viewer gets unless it chose another. Threads: any.</summary>
     public VideoMode Mode
     {
         get
@@ -148,17 +153,22 @@ internal sealed class StreamServer : IDisposable
         }
     }
 
+    /// <summary>Clients connected, whether or not they are being sent anything.</summary>
     public int ClientCount => _connections.Count;
 
     /// <summary>Viewers being sent media right now.</summary>
     public int ViewerCount => _connections.Keys.Count(connection => connection.ReceivesAnything);
 
+    /// <summary>Whether any viewer is being sent the sound now, so that the audio has to be captured for it.</summary>
     public bool WantsAudio => HasAudio && _connections.Keys.Any(connection => connection.ReceivesAudio);
 
+    /// <summary>How the server was set up: its address, its tokens, its certificate and so on.</summary>
     internal StreamSettings Settings { get; }
 
+    /// <summary>What viewers' requests are passed to, and where the state they are sent comes from.</summary>
     internal IRemoteControl Control { get; }
 
+    /// <summary>Whether there is sound to offer viewers.</summary>
     internal bool HasAudio { get; }
 
     /// <summary>The video streams on offer.</summary>
@@ -170,8 +180,10 @@ internal sealed class StreamServer : IDisposable
     // Each viewer gets its video in its own mode (ViewerConnection.Mode): the capture client's
     // mode, unless the viewer chose another. So a stream may be wanted as H.264 and as JPEG at once.
 
+    /// <summary>Whether any viewer is being sent this stream as H.264, over WebRTC, now.</summary>
     public bool WantsH264(string sourceId) => _connections.Keys.Any(connection => connection.Mode == VideoMode.H264 && connection.Receives(sourceId));
 
+    /// <summary>Whether any viewer is being sent this stream as JPEG pictures, over the WebSocket, now.</summary>
     public bool WantsJpeg(string sourceId) => _connections.Keys.Any(connection => connection.Mode == VideoMode.Jpeg && connection.Receives(sourceId));
 
     /// <summary>
@@ -325,16 +337,23 @@ internal sealed class StreamServer : IDisposable
         Changed?.Invoke();
     }
 
+    /// <summary>Sends viewers media, from a pause or from stopped. If the state changed, asks every stream for a key frame and raises <see cref="Changed"/>.</summary>
     public void StartStreaming() => SetState(StreamingState.Streaming, from: null);
 
+    /// <summary>Stops sending viewers media; they stay connected. Raises <see cref="Changed"/> if the state changed.</summary>
     public void StopStreaming() => SetState(StreamingState.Stopped, from: null);
 
+    /// <summary>Stops sending viewers media for a while. Raises <see cref="Changed"/> if the state changed.</summary>
+    /// <exception cref="RefusedException">Streaming is stopped.</exception>
     public void PauseStreaming() =>
         SetState(StreamingState.Paused, from: null, refusalWhenStopped: "Streaming is stopped, so there is nothing to pause.");
 
+    /// <summary>Goes on sending viewers media after a pause; does nothing unless paused. If the state changed, asks every stream for a key frame and raises <see cref="Changed"/>.</summary>
+    /// <exception cref="RefusedException">Streaming is stopped.</exception>
     public void ResumeStreaming() =>
         SetState(StreamingState.Streaming, from: StreamingState.Paused, refusalWhenStopped: "Streaming is stopped. Start it instead of resuming.");
 
+    /// <summary>Sets the capture client's video mode, and brings each viewer's WebRTC session in line with it. Raises <see cref="Changed"/> if it changed.</summary>
     public void SetMode(VideoMode mode)
     {
         lock (_stateLock)
@@ -354,6 +373,7 @@ internal sealed class StreamServer : IDisposable
     // What goes out over which transport is decided here, by the video mode; which viewer gets it,
     // by each connection (ViewerConnection.Receives), with the same rules that decide the demand.
 
+    /// <summary>Sends an encoded frame of the stream to the viewers that watch it over WebRTC, while streaming. Called on the stream's encoder thread.</summary>
     public void SendVideo(string sourceId, EncodedVideoFrame frame)
     {
         if (State != StreamingState.Streaming)
@@ -367,6 +387,7 @@ internal sealed class StreamServer : IDisposable
         }
     }
 
+    /// <summary>Queues a JPEG picture of the stream for the viewers that watch it over the WebSocket, while streaming. Called on the stream's JPEG thread.</summary>
     public void SendPicture(string sourceId, JpegFrame frame)
     {
         if (State != StreamingState.Streaming || _connections.IsEmpty || Find(sourceId) is not { } source)
@@ -381,6 +402,7 @@ internal sealed class StreamServer : IDisposable
         }
     }
 
+    /// <summary>Sends a frame of the mix to every viewer that hears it, in the form each takes, while streaming. Called on the mixer's thread only.</summary>
     public void SendAudio(AudioFrame frame)
     {
         if (State != StreamingState.Streaming || _connections.IsEmpty)
@@ -565,6 +587,7 @@ internal sealed class StreamServer : IDisposable
         return connection;
     }
 
+    /// <summary>Forgets a connection that has closed, and raises <see cref="Changed"/> if it was still known.</summary>
     internal void Remove(ViewerConnection connection)
     {
         if (_connections.TryRemove(connection, out _))
@@ -690,6 +713,7 @@ internal sealed class StreamServer : IDisposable
         private string? _asItIs;
         private string? _watchOnly;
 
+        /// <summary>The state message to send this connection.</summary>
         public string For(ViewerConnection connection) =>
             connection.MayControl || !state.RemoteControl
                 ? _asItIs ??= ViewerProtocol.Serialize(state)

@@ -26,6 +26,15 @@ namespace Capture.Video;
 /// </summary>
 internal sealed unsafe class CameraCapturer : ICameraSource
 {
+    /// <summary>How long <see cref="Dispose"/> waits for the reader thread before aborting its read: a read returns within a frame.</summary>
+    private static readonly TimeSpan ReadEndTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>How long <see cref="Dispose"/> then waits for the aborted reader thread, before leaving the camera to Windows.</summary>
+    private static readonly TimeSpan AbortedReadTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>The longest the reader thread waits at a time before opening the camera again, so that being closed or disposed is noticed soon.</summary>
+    private static readonly TimeSpan RetryWaitStep = TimeSpan.FromMilliseconds(200);
+
     private readonly Func<CameraDevice, ICameraReader> _open;
     private readonly CameraTimings _timings;
     private readonly object _frameLock = new();
@@ -97,6 +106,7 @@ internal sealed unsafe class CameraCapturer : ICameraSource
         return reader.ListModes();
     }
 
+    /// <inheritdoc/>
     public CameraDevice Device { get; }
 
     /// <summary>Every mode the camera offers.</summary>
@@ -124,22 +134,31 @@ internal sealed unsafe class CameraCapturer : ICameraSource
         }
     }
 
+    /// <inheritdoc/>
     public string Id => CameraDevices.StreamId;
 
+    /// <inheritdoc/>
     public int Number => CameraDevices.StreamNumber;
 
+    /// <inheritdoc/>
     public SourceKind Kind => SourceKind.Camera;
 
+    /// <inheritdoc/>
     public string Name => Device.Name;
 
+    /// <summary>The picture's width in pixels: the mode's, made even for the encoder.</summary>
     public int Width { get; }
 
+    /// <summary>The picture's height in pixels: the mode's, made even for the encoder.</summary>
     public int Height { get; }
 
+    /// <inheritdoc/>
     public int SizeInBytes => Width * Height * 4;
 
+    /// <inheritdoc/>
     public IntPtr Pixels => _pixels;
 
+    /// <inheritdoc/>
     public string Method => $"camera, {Mode}";
 
     /// <summary>How many pictures the camera has delivered.</summary>
@@ -163,6 +182,12 @@ internal sealed unsafe class CameraCapturer : ICameraSource
     /// <inheritdoc/>
     public bool Changed { get; private set; } = true;
 
+    /// <summary>
+    /// Copies the newest picture the camera delivered into <see cref="Pixels"/>, if there is a new
+    /// one. Returns false while the camera cannot be read, with <paramref name="problem"/> saying
+    /// why. A camera that has been silent for <see cref="CameraTimings.Stall"/> is reopened from
+    /// here: the read the reader thread is stuck in is aborted. Called on the pipeline's capture thread.
+    /// </summary>
     public bool Capture(out string? problem)
     {
         long lastSign = Volatile.Read(ref _lastSign);
@@ -199,6 +224,11 @@ internal sealed unsafe class CameraCapturer : ICameraSource
     /// <summary>The mode this camera would run in for <paramref name="fps"/>, within <see cref="MaxVideoSize"/>.</summary>
     public CameraMode? ModeFor(int fps) => CameraDevices.ChooseMode(Modes, fps, MaxVideoSize.Width, MaxVideoSize.Height);
 
+    /// <summary>
+    /// Opens the camera (on the reader thread, soon after) when pictures are wanted, and closes it
+    /// when not. From the moment they are not, nothing the camera delivers is used, and
+    /// <see cref="HasPicture"/> is false until it delivers again.
+    /// </summary>
     public void SetActive(bool active)
     {
         if (_active == active || _disposed)
@@ -224,6 +254,10 @@ internal sealed unsafe class CameraCapturer : ICameraSource
         }
     }
 
+    /// <summary>
+    /// Stops the reader thread and closes the camera. Blocks for up to three seconds when a read
+    /// does not return; if the thread does not stop even then, its buffers are not freed.
+    /// </summary>
     public void Dispose()
     {
         if (_disposed)
@@ -237,11 +271,11 @@ internal sealed unsafe class CameraCapturer : ICameraSource
 
         // A read returns within a frame. One that does not is aborted; a camera that hangs even so
         // keeps its buffers rather than have them freed under it.
-        bool stopped = _thread.Join(TimeSpan.FromSeconds(1));
+        bool stopped = _thread.Join(ReadEndTimeout);
         if (!stopped)
         {
             Abort();
-            stopped = Threads.Stop(_thread, TimeSpan.FromSeconds(2), $"leaving {Name} to Windows");
+            stopped = Threads.Stop(_thread, AbortedReadTimeout, $"leaving {Name} to Windows");
         }
 
         if (stopped)
@@ -292,7 +326,7 @@ internal sealed unsafe class CameraCapturer : ICameraSource
                     if (retry.IsWaiting(now))
                     {
                         // In short steps, so that being closed or disposed is noticed soon.
-                        _wake.Wait(TimeSpan.FromTicks(Math.Min((retry.DueAt - now).Ticks, TimeSpan.FromMilliseconds(200).Ticks)));
+                        _wake.Wait(TimeSpan.FromTicks(Math.Min((retry.DueAt - now).Ticks, RetryWaitStep.Ticks)));
                         _wake.Reset();
                         continue;
                     }

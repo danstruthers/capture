@@ -11,6 +11,7 @@ namespace Capture.Video;
 /// </summary>
 internal static unsafe class H264Encoders
 {
+    /// <summary>The name the software encoder goes by in the log and the state, as Windows names it.</summary>
     public const string SoftwareEncoderName = "Microsoft H264 Encoder MFT";
 
     private static int s_reportedSoftwareFallback;
@@ -80,6 +81,7 @@ internal static unsafe class H264Encoders
         return createSoftware(config);
     }
 
+    /// <summary>The Microsoft software encoder for <paramref name="config"/>, without a self-test; throws (an <see cref="MfException"/>, as a rule) if it cannot be made or refuses the settings.</summary>
     public static H264Encoder CreateSoftware(H264EncoderConfig config) =>
         new(Mf.CreateTransform(CLSID.CLSID_MSH264EncoderMFT, "software H.264 encoder"), null, SoftwareEncoderName, isHardware: false, config);
 
@@ -130,8 +132,10 @@ internal static unsafe class H264Encoders
     /// <summary>A registered hardware encoder MFT, by its activation object, which this holds a reference to until it is released.</summary>
     private sealed class MftCandidate(ComPtr<IMFActivate> activate, string name) : IHardwareEncoderCandidate
     {
+        /// <inheritdoc/>
         public string Name { get; } = name;
 
+        /// <inheritdoc/>
         public H264Encoder Create(H264EncoderConfig config)
         {
             IMFActivate* activation = activate.Get();
@@ -154,6 +158,7 @@ internal static unsafe class H264Encoders
             }
         }
 
+        /// <inheritdoc/>
         public void Release() => Com.Release(activate.Get());
 
         private static IMFTransform* Activate(IMFActivate* activate)

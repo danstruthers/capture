@@ -109,6 +109,7 @@ internal static class ControlPipe
 
     private sealed class Listening(CancellationTokenSource stop, Task loop) : IDisposable
     {
+        /// <summary>Stops listening, waiting up to 2 s for the listening loop to end (with any request it is carrying out).</summary>
         public void Dispose()
         {
             stop.Cancel();

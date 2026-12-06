@@ -82,6 +82,7 @@ internal sealed class RecordingRetention : IDisposable
         }
     }
 
+    /// <summary>Stops the sweeps; one already running finishes on its own.</summary>
     public void Dispose() => _timer?.Dispose();
 
     private static bool TryDelete(FileInfo file, string why)

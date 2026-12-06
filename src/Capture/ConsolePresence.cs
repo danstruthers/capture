@@ -25,6 +25,7 @@ internal sealed class ConsolePresence(Action<bool>? keepAwake, Action<string>? s
     public static void KeepSystemAwake(bool awake) =>
         TerraFX.Interop.Windows.Windows.SetThreadExecutionState(awake ? ES.ES_CONTINUOUS | ES.ES_SYSTEM_REQUIRED : ES.ES_CONTINUOUS);
 
+    /// <summary>Sets the console window's title. It may throw when the process has no console window.</summary>
     public static void SetConsoleTitle(string title) => Console.Title = title;
 
     /// <summary>The title for what the capture client is doing now.</summary>

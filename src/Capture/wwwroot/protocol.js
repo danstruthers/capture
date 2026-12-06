@@ -1,6 +1,6 @@
 // The capture client's WebSocket protocol, as the viewer uses it. The capture client's side is
-// src/Capture/Output/ViewerProtocol.cs, ViewerMessages.cs and ViewerRequests.cs; README.md
-// ("WebSocket protocol") describes both.
+// src/Capture/Output/ViewerProtocol.cs, ViewerMessages.cs and ViewerRequests.cs; docs/protocol.md
+// describes both.
 //
 // Text messages are JSON:
 //   capture -> viewer   {"type":"state", version, remoteControl, layout, recording, streaming, video, sources, audio, camera, privacy}
@@ -90,8 +90,11 @@ export function layoutApplies(state) {
 export const DEVICE_KIND = Object.freeze({ input: 'input', output: 'output' });
 export const DEVICE_STATUS = Object.freeze({ off: 'off', idle: 'idle', starting: 'starting', capturing: 'capturing', unavailable: 'unavailable' });
 
-/** recording.pauseReason, and the reason a pause command gives (PauseReason), with what the PAUSED card calls each. */
-export const PAUSE_REASON_LABEL = Object.freeze({ manual: 'Manual', pci: 'PCI', privacy: 'Privacy', break: 'Break' });
+/** recording.pauseReason, and the reason a pause command gives (PauseReason). */
+export const PAUSE_REASON = Object.freeze({ manual: 'manual', pci: 'pci', privacy: 'privacy', break: 'break' });
+
+/** What the PAUSED card calls each pause reason. */
+export const PAUSE_REASON_LABEL =Object.freeze({ manual: 'Manual', pci: 'PCI', privacy: 'Privacy', break: 'Break' });
 
 /** privacy.redactions[].kind (RedactionKind): what a redaction hides. pci and sensitive mute or garble the sound. */
 export const REDACTION_KIND = Object.freeze({ pci: 'pci', sensitive: 'sensitive', display: 'display' });
@@ -102,8 +105,41 @@ export const REDACTION_KIND_LABEL = Object.freeze({ pci: 'PCI', sensitive: 'Sens
 /** privacy.redactions[].video (RedactionVideo): how a redaction hides its area. */
 export const REDACTION_VIDEO = Object.freeze({ blank: 'blank', blur: 'blur' });
 
+/** privacy.redactions[].color (RedactionColor): the colour of a blank redaction. */
+export const REDACTION_COLOR = Object.freeze({ black: 'black', white: 'white', gray: 'gray' });
+
 /** privacy.redactions[].audio and privacy.audio (RedactionAudio): what redactions do to the sound. */
 export const REDACTION_AUDIO = Object.freeze({ none: 'none', mute: 'mute', garble: 'garble' });
+
+// The page's lists of choices, value and text, in the order they are offered. The page fills its
+// lists from these at startup, so that each list of values is written once, here, beside its enum.
+
+/** The pause reasons a recording, a screen or the camera can be paused for (the two "Pause for" lists). */
+export const PAUSE_REASON_CHOICES = Object.freeze({ ...PAUSE_REASON_LABEL, [PAUSE_REASON.pci]: 'PCI (card details)' });
+
+/** What a new redaction hides (above the screens). */
+export const REDACTION_KIND_CHOICES = Object.freeze({
+  [REDACTION_KIND.pci]: 'PCI (card details)',
+  [REDACTION_KIND.sensitive]: 'Sensitive data',
+  [REDACTION_KIND.display]: REDACTION_KIND_LABEL.display,
+});
+
+/** How a new redaction looks: blank in one of the colours, or blurred. */
+export const REDACTION_LOOK_CHOICES = Object.freeze({
+  [REDACTION_COLOR.black]: 'Black',
+  [REDACTION_COLOR.white]: 'White',
+  [REDACTION_COLOR.gray]: 'Gray',
+  [REDACTION_VIDEO.blur]: 'Blur',
+});
+
+/** What a new pci or sensitive redaction does to the sound. */
+export const REDACTION_SOUND_CHOICES = Object.freeze({ [REDACTION_AUDIO.mute]: 'Mute sound', [REDACTION_AUDIO.garble]: 'Garble sound' });
+
+/** The screens' layout. */
+export const LAYOUT_CHOICES = Object.freeze({ [LAYOUT.separate]: 'Each screen separately', [LAYOUT.desktop]: 'Whole desktop' });
+
+/** The video method. */
+export const VIDEO_MODE_CHOICES = Object.freeze({ [VIDEO_MODE.h264]: 'H.264 over WebRTC', [VIDEO_MODE.jpeg]: 'JPEG pictures' });
 
 /** error.code (ErrorCodes): what kind of error it is. */
 export const ERROR_CODE = Object.freeze({ invalid: 'invalid', webrtc: 'webrtc', refused: 'refused' });

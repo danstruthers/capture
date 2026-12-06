@@ -11,6 +11,7 @@ namespace Capture.Video;
 /// </summary>
 internal sealed unsafe class PauseCard : IDisposable
 {
+    /// <summary>What the card says across it, above the reason; a screen paused on its own has it on its box too.</summary>
     public const string Title = "PAUSED";
 
     // What is left of the picture's brightness, out of 256: dark enough for white text to stand out.

@@ -2,6 +2,11 @@
 
 const MAX_ZOOM = 8;
 
+// The wheel moves in pixels, lines or pages. A line counts as about 16 px, a page as the view's
+// height; every 350 px or so of it doubles or halves the size (e^(350 × 0.002) ≈ 2).
+const WHEEL_LINE_PX = 16;
+const ZOOM_PER_WHEEL_PX = 0.002;
+
 export class Zoom {
   /**
    * @param {HTMLElement} view the element the picture fills; it takes the wheel and pointer events
@@ -30,9 +35,8 @@ export class Zoom {
 
   onWheel(event) {
     event.preventDefault(); // the wheel zooms the picture here instead of scrolling the page
-    // The wheel moves in pixels, lines (about 16 px) or pages; every 350 px or so of it doubles or halves the size.
-    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.view.clientHeight : 1;
-    const factor = Math.exp(-event.deltaY * unit * 0.002);
+    const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? WHEEL_LINE_PX : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? this.view.clientHeight : 1;
+    const factor = Math.exp(-event.deltaY * unit * ZOOM_PER_WHEEL_PX);
     const rect = this.view.getBoundingClientRect();
     this.zoomAt(this.scale * factor, event.clientX - rect.left, event.clientY - rect.top);
   }

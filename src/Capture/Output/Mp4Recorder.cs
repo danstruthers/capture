@@ -6,13 +6,24 @@ using Capture.Video;
 
 namespace Capture.Output;
 
+/// <summary>Whether the recorder is recording.</summary>
 internal enum RecordingState
 {
+    /// <summary>Not recording: no file takes video, though one may still be taking its last audio or being finalized.</summary>
     Stopped,
+
+    /// <summary>Writing the streams to files.</summary>
     Recording,
+
+    /// <summary>Still writing, but the streams show the PAUSED card and the audio is silence: the pause keeps its length in the files.</summary>
     Paused,
 }
 
+/// <summary>How the recording is doing, for the console's status line and the viewers' state messages.</summary>
+/// <param name="State">Whether it is recording.</param>
+/// <param name="Files">The files being written now, one per stream, as full paths; empty when stopped.</param>
+/// <param name="Duration">How long the recording is, pauses included, in ticks (100 ns); 0 when stopped.</param>
+/// <param name="Bytes">The video written by the recording in progress, or by the last one, in bytes; the audio is not counted.</param>
 /// <param name="Problem">Why the last recording stopped by itself (a write error, too little space); null until then, and again once a new one starts.</param>
 /// <param name="PauseReason">Why it is paused; null unless it is.</param>
 internal readonly record struct RecordingStatus(RecordingState State, IReadOnlyList<string> Files, long Duration, long Bytes, string? Problem, PauseReason? PauseReason = null);
@@ -86,8 +97,12 @@ internal sealed class Mp4Recorder : IDisposable
     private string? _problem;
     private bool _disposed;
 
+    /// <summary>Sets up a recorder that is not recording yet, and starts its timer, which checks the free space and closes files whose audio has caught up.</summary>
     /// <param name="directory">The folder recordings go to; it is created when a recording starts.</param>
     /// <param name="outputPath">File to record to (relative to <paramref name="directory"/> unless it is a full path), or null for capture-&lt;date&gt;-&lt;time&gt;.mp4.</param>
+    /// <param name="segmentLength">Starts a new file, on a key frame, after this much video (--segment); null for one file per stream.</param>
+    /// <param name="overwrite">Whether a file of the same name is replaced (--overwrite); otherwise the new name gets a number.</param>
+    /// <param name="hasAudio">Whether the files get an audio track.</param>
     /// <param name="createFile">Creates each file: <see cref="FragmentedMp4Writer.Create"/> or <see cref="Mp4FileWriter.Create"/> as <paramref name="format"/> says, unless a test puts a stand-in here.</param>
     /// <param name="exists">Whether a file of that name exists already: <see cref="File.Exists"/>, unless a test says otherwise.</param>
     /// <param name="freeSpace">The free space where the files go, or null if unknown: <see cref="Win32.FreeSpace"/>, unless a test says otherwise.</param>
@@ -177,6 +192,7 @@ internal sealed class Mp4Recorder : IDisposable
     /// </summary>
     public event Action<string>? FileFinished;
 
+    /// <summary>Whether it is recording now. Threads: any.</summary>
     public RecordingState State
     {
         get
@@ -206,6 +222,7 @@ internal sealed class Mp4Recorder : IDisposable
         }
     }
 
+    /// <summary>How the recording is doing now. Threads: any.</summary>
     public RecordingStatus GetStatus()
     {
         lock (_lock)
@@ -391,6 +408,13 @@ internal sealed class Mp4Recorder : IDisposable
         StateChanged?.Invoke();
     }
 
+    /// <summary>
+    /// Adds a frame of the stream <paramref name="sourceId"/> to its file, by its capture time; ignored
+    /// unless recording, and until the stream's first key frame. A key frame may start the stream's
+    /// next file (a new segment, or a stream that changed). Called on the stream's encoder thread.
+    /// A write that fails stops the recording (<see cref="RecordingStatus.Problem"/>) and raises
+    /// <see cref="StateChanged"/>, rather than throwing.
+    /// </summary>
     public void WriteVideo(string sourceId, EncodedVideoFrame frame)
     {
         bool failed = false;
@@ -916,8 +940,10 @@ internal sealed class Mp4Recorder : IDisposable
         /// <summary>The stream now: another one with the same id may take its place.</summary>
         public EncodedStream Source { get; set; } = source;
 
+        /// <summary>The name of the stream's files, before numbering.</summary>
         public string StreamPath { get; } = streamPath;
 
+        /// <summary>The file being written now; null until the stream's first key frame, and between its files.</summary>
         public Segment? Segment { get; set; }
 
         /// <summary>The number of its last file (see <see cref="RecordingNames.ForFile"/>); 0 before the first.</summary>
@@ -929,6 +955,7 @@ internal sealed class Mp4Recorder : IDisposable
         /// </summary>
         public long FinishedDuration { get; set; }
 
+        /// <summary>Whether a key frame has been asked of the stream for its next segment; cleared when that file starts.</summary>
         public bool SegmentKeyFrameRequested { get; set; }
     }
 
@@ -936,8 +963,10 @@ internal sealed class Mp4Recorder : IDisposable
     /// <param name="id">The file's id in <see cref="GetFiles"/>.</param>
     private sealed class Segment(int id, IRecordingFile file, RecordingJournal journal, long origin, byte[] sequenceHeader)
     {
+        /// <summary>The file's id in <see cref="GetFiles"/>.</summary>
         public int Id { get; } = id;
 
+        /// <summary>The file being written.</summary>
         public IRecordingFile File { get; } = file;
 
         /// <summary>The file's event log.</summary>

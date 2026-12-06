@@ -267,7 +267,7 @@ public sealed class WebServerTests : IDisposable
         return request.CreateSelfSigned(DateTimeOffset.Now.AddDays(-1), DateTimeOffset.Now.AddDays(30));
     }
 
-    private static CancellationToken Timeout() => new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token;
+    private static CancellationToken Timeout() => new CancellationTokenSource(TestTimeouts.Slow).Token;
 
     private HttpResponseMessage Get(string url) => _http.GetAsync(url).GetAwaiter().GetResult();
 

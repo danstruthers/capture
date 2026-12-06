@@ -39,6 +39,26 @@ internal sealed class SpeechGarbler
     // between vowels do not chop it up.
     private const int VoicedHold = (int)(Rate * 0.15);
 
+    // A window of the decimated sound with less energy than this (its sum of squares) is silence, and has no pitch.
+    private const double SilentEnergy = 1e3;
+
+    // Speech is what the envelope has above this many times the noise floor; its loudness is measured
+    // against the loudest it has been lately, but never against less than QuietestPeak (about -38 dBFS).
+    private const double SpeechAboveFloor = 1.5;
+    private const double QuietestPeak = 400;
+
+    // The wah's low-pass opens from LowestCutoff to LowestCutoff + CutoffRange (Hz) as the loudness
+    // (0 to 1) rises, along loudness to the power CutoffCurve. It never goes above a sixth of the
+    // sample rate, where this filter becomes unstable; Damping sets how much it resonates (less rings more).
+    private const double LowestCutoff = 250;
+    private const double CutoffRange = 1800;
+    private const double CutoffCurve = 0.7;
+    private const double HighestCutoff = Rate / 6;
+    private const double Damping = 0.45;
+
+    // Brings the filtered tone to about as loud as the speech.
+    private const double OutputGain = 1.2;
+
     // A first-order high-pass at about 40 Hz: a microphone's DC offset and the lowest hum are not sound.
     private static readonly double HighPass = Math.Exp(-2 * Math.PI * 40 / Rate);
 
@@ -90,9 +110,9 @@ internal sealed class SpeechGarbler
 
             // Only what is above the noise is speech; its loudness is against what this voice has
             // reached lately, so that quiet speech wahs too.
-            double speech = Math.Max(0, _envelope - _floor * 1.5);
+            double speech = Math.Max(0, _envelope - _floor * SpeechAboveFloor);
             _peak = Math.Max(speech, _peak * (1 - PeakDecay));
-            double loudness = speech / Math.Max(_peak, 400);
+            double loudness = speech / Math.Max(_peak, QuietestPeak);
 
             // The wah sounds only while a voice is heard: voiced, and well above the noise.
             bool open = _voicedFor > 0 && _envelope > _floor * AboveFloor + MinimumLevel;
@@ -104,13 +124,13 @@ internal sealed class SpeechGarbler
             double tone = 2 * _phase - 1;
 
             // A state-variable low-pass, resonant: it opens from about 250 Hz to 2 kHz with the loudness.
-            double cutoff = 250 + 1800 * Math.Pow(loudness, 0.7);
-            double f = 2 * Math.Sin(Math.PI * Math.Min(cutoff, Rate / 6) / Rate);
-            double high = tone - _low - 0.45 * _band;
+            double cutoff = LowestCutoff + CutoffRange * Math.Pow(loudness, CutoffCurve);
+            double f = 2 * Math.Sin(Math.PI * Math.Min(cutoff, HighestCutoff) / Rate);
+            double high = tone - _low - Damping * _band;
             _band += f * high;
             _low += f * _band;
 
-            double output = _low * speech * _gate * 1.2; // about as loud as the speech
+            double output = _low * speech * _gate * OutputGain;
             samples[i] = (short)Math.Clamp(Math.Round(output), short.MinValue, short.MaxValue);
         }
     }
@@ -163,7 +183,7 @@ internal sealed class SpeechGarbler
                 second += b * b;
             }
 
-            if (first < 1e3 || second < 1e3)
+            if (first < SilentEnergy || second < SilentEnergy)
             {
                 return false; // silence: keep the pitch there was
             }

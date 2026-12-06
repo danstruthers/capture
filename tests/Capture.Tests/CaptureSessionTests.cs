@@ -84,7 +84,7 @@ public sealed class CaptureSessionTests : IDisposable
 
         camera.FailWith = new InvalidOperationException("the camera was unplugged");
 
-        Assert.True(SpinWait.SpinUntil(() => session.GetState().Camera.Selected is null, 5000), "the camera is still in the state");
+        Assert.True(SpinWait.SpinUntil(() => session.GetState().Camera.Selected is null, Brief), "the camera is still in the state");
         CameraState state = session.GetState().Camera;
         Assert.Contains("the camera was unplugged", state.Problem);
         Assert.Equal(["screen1"], SourceIds(session));
@@ -92,7 +92,7 @@ public sealed class CaptureSessionTests : IDisposable
         Assert.Equal(RecordingState.Recording, session.RecordingState);
 
         int before = machine.Screens.Single().Captures;
-        Assert.True(SpinWait.SpinUntil(() => machine.Screens.Single().Captures > before + 5, 5000), "the screen stopped being captured");
+        Assert.True(SpinWait.SpinUntil(() => machine.Screens.Single().Captures > before + 5, Brief), "the screen stopped being captured");
         Assert.Equal(0, faults);
     }
 
@@ -117,7 +117,7 @@ public sealed class CaptureSessionTests : IDisposable
             screen.FailWith = new InvalidOperationException($"{screen.Id} broke");
         }
 
-        Assert.True(SpinWait.SpinUntil(() => session.Failure is not null, 5000));
+        Assert.True(SpinWait.SpinUntil(() => session.Failure is not null, Brief));
         Thread.Sleep(500); // the other screen fails too, by now
         lock (faults)
         {
@@ -174,11 +174,11 @@ public sealed class CaptureSessionTests : IDisposable
         session.Configure(Configure("""{"bitrateKbps":800,"jpegQuality":35}"""));
 
         Assert.Equal((800, 35), (session.GetState().Video.BitrateKbps, session.GetState().Video.JpegQuality));
-        Assert.True(SpinWait.SpinUntil(() => session.GetState().Sources.All(source => source.BitrateKbps == 800), 10_000), "not every stream took the new bit rate");
+        Assert.True(SpinWait.SpinUntil(() => session.GetState().Sources.All(source => source.BitrateKbps == 800), Slow), "not every stream took the new bit rate");
 
         // A stream set up afterwards (a layout change) has them from the start.
         session.Configure(Configure("""{"layout":"desktop"}"""));
-        Assert.True(SpinWait.SpinUntil(() => session.GetState().Sources.Single().BitrateKbps == 800, 10_000), "the new stream did not get the bit rate");
+        Assert.True(SpinWait.SpinUntil(() => session.GetState().Sources.Single().BitrateKbps == 800, Slow), "the new stream did not get the bit rate");
 
         session.Configure(Configure("""{"bitrateKbps":0}"""));
         Assert.Null(session.GetState().Video.BitrateKbps);
@@ -607,7 +607,7 @@ public sealed class CaptureSessionTests : IDisposable
         foreach (FakeFrameSource source in sources)
         {
             int before = source.Captures;
-            Assert.True(SpinWait.SpinUntil(() => source.Captures >= before + 10, 10_000), $"{source.Id} is not being captured");
+            Assert.True(SpinWait.SpinUntil(() => source.Captures >= before + 10, Slow), $"{source.Id} is not being captured");
         }
     }
 }

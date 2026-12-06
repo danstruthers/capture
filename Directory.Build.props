@@ -13,11 +13,14 @@
 
     <!--
       The compiler reads the doc comments: a <see cref> to nothing, or a <param> that names no
-      parameter, fails the build. A member without a doc comment (CS1591), or a parameter without
-      one beside others that have one (CS1573: only those that need saying are described), is not.
+      parameter, fails the build. A parameter without a doc comment beside others that have one
+      (CS1573) does not: only those that need saying are described. A member without one (CS1591)
+      would, but CS1591 reports only members visible outside the assembly, and every type in
+      src/Capture is internal, so it reports nothing there now. It stays on so that anything made
+      public later has to be documented. (The test project turns it off: xUnit's test classes are public.)
     -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <NoWarn>$(NoWarn);CS1591;CS1573</NoWarn>
+    <NoWarn>$(NoWarn);CS1573</NoWarn>
     <PublishDocumentationFile>false</PublishDocumentationFile>
 
     <!--

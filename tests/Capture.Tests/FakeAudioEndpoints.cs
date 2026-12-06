@@ -160,7 +160,7 @@ internal sealed class FakeAudioEndpoints : IAudioEndpoints
         }
 
         // Bounded, so that a regression that waits for a held-back device fails instead of hanging.
-        if (fake.HeldBack && !_release.Wait(TimeSpan.FromSeconds(10)))
+        if (fake.HeldBack && !_release.Wait(TestTimeouts.Slow))
         {
             throw new TimeoutException($"{device.Id} was held back and never let open.");
         }

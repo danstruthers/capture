@@ -3,10 +3,19 @@ namespace Capture.Video;
 /// <summary>H.264 Annex B byte-stream helpers: NAL units separated by 00 00 01 start codes.</summary>
 internal static class AnnexB
 {
+    /// <summary>nal_unit_type of a slice of a non-IDR picture.</summary>
     public const int NalSlice = 1;
+
+    /// <summary>nal_unit_type of a slice of an IDR picture: a key frame.</summary>
     public const int NalIdrSlice = 5;
+
+    /// <summary>nal_unit_type of a sequence parameter set.</summary>
     public const int NalSps = 7;
+
+    /// <summary>nal_unit_type of a picture parameter set.</summary>
     public const int NalPps = 8;
+
+    /// <summary>nal_unit_type of an access unit delimiter, which comes first in an access unit when there is one.</summary>
     public const int NalAccessUnitDelimiter = 9;
 
     private static readonly byte[] StartCode = [0, 0, 0, 1];
@@ -21,6 +30,11 @@ internal static class AnnexB
     /// </summary>
     public readonly record struct AccessUnitInfo(bool HasIdr, bool HasSlice, byte[]? Sps, byte[]? Pps, int ParameterSetOffset);
 
+    /// <summary>
+    /// The NAL units of an Annex B byte stream, in order, with their types (the low 5 bits of the
+    /// header byte). Offsets and lengths are in bytes of <paramref name="data"/> and leave out the start
+    /// codes and the zero bytes before them; empty NAL units are skipped.
+    /// </summary>
     public static List<Nal> FindNals(ReadOnlySpan<byte> data)
     {
         var nals = new List<Nal>(8);
@@ -49,6 +63,7 @@ internal static class AnnexB
         return nals;
     }
 
+    /// <summary>Looks through one access unit in Annex B form: whether it has an IDR slice or any slice, and copies of the first SPS and PPS in it.</summary>
     public static AccessUnitInfo Inspect(ReadOnlySpan<byte> data)
     {
         bool hasIdr = false;

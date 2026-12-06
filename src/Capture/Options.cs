@@ -17,6 +17,7 @@ namespace Capture;
 /// </summary>
 internal sealed class Options
 {
+    /// <summary>The configuration file looked for in the current folder, then beside capture.exe, when no --config names one.</summary>
     public const string ConfigFileName = "capture.json";
 
     // The defaults, each written once: the settings start at them, and the help shows them.
@@ -195,6 +196,16 @@ internal sealed class Options
     public static string Usage { get; } = BuildUsage();
 
     /// <summary>
+    /// The keys the configuration file takes, one for each option that is not command-line only: the
+    /// long name in camelCase ("videoMode" for --video-mode). The shipped capture.json mentions each.
+    /// </summary>
+    internal static IEnumerable<string> FileKeys =>
+        Groups.SelectMany(group => group.Options)
+            .Where(option => !option.CommandLineOnly)
+            .Select(option => option.Names.First(name => name.StartsWith("--", StringComparison.Ordinal))[2..])
+            .Select(name => string.Concat(name.Split('-').Select((part, i) => i == 0 ? part : char.ToUpperInvariant(part[0]) + part[1..])));
+
+    /// <summary>
     /// Capture in the user's Videos folder; the TEMP folder for an account that has no Videos folder
     /// (a service). Not TEMP for everyone: Windows can empty it on its own.
     /// </summary>
@@ -202,6 +213,7 @@ internal sealed class Options
         ? Path.Combine(videos, "Capture")
         : Path.TrimEndingDirectorySeparator(Path.GetTempPath());
 
+    /// <summary>--layout: a stream for each screen, or one stream of the whole desktop. Viewers can switch it.</summary>
     public ScreenLayout Layout { get; private set; } = ScreenLayout.Separate;
 
     /// <summary>Screen numbers to capture; empty means all.</summary>
@@ -219,43 +231,58 @@ internal sealed class Options
     /// <summary>The privacy rules (--privacy-rule), in the order given: the first pause rule that matches decides the reason.</summary>
     public List<PrivacyRule> PrivacyRules { get; } = [];
 
+    /// <summary>--fps: the screens' frames per second, at the start; viewers can change it.</summary>
     public int Fps { get; private set; } = DefaultFps;
 
+    /// <summary>--video-mode: how viewers get video at the start, H.264 over WebRTC or JPEG pictures over the WebSocket. The recording is H.264 either way.</summary>
     public VideoMode VideoMode { get; private set; } = VideoMode.H264;
 
+    /// <summary>--bitrate: the H.264 bit rate of each stream, in kbit/s; null to work it out from each stream's size and frame rate.</summary>
     public int? BitrateKbps { get; private set; }
 
+    /// <summary>--jpeg-quality: the quality of the JPEG pictures viewers get in JPEG mode, from 1 to 100.</summary>
     public int JpegQuality { get; private set; } = DefaultJpegQuality;
 
+    /// <summary>--max-width: the widest, in pixels, a screen's stream is scaled down to, its shape kept; null for no limit. The camera has its own (<see cref="CameraMaxHeight"/>).</summary>
     public int? MaxWidth { get; private set; }
 
+    /// <summary>--max-height: the tallest, in pixels, a screen's stream is scaled down to, its shape kept; null for no limit.</summary>
     public int? MaxHeight { get; private set; }
 
+    /// <summary>--gop: the time between H.264 key frames, in seconds.</summary>
     public double GopSeconds { get; private set; } = DefaultGopSeconds;
 
+    /// <summary>--profile: the H.264 profile the streams are encoded in, and offered to viewers in.</summary>
     public H264Profile Profile { get; private set; } = H264Profile.Baseline;
 
+    /// <summary>--encoder: whether the H.264 encoder is to be hardware, software, or whichever works (hardware first).</summary>
     public EncoderPreference Encoder { get; private set; } = EncoderPreference.Auto;
 
+    /// <summary>--capture: how the screens are read: DXGI desktop duplication, GDI, or DXGI with GDI to cover when it fails.</summary>
     public CaptureMethod Capture { get; private set; } = CaptureMethod.Auto;
 
+    /// <summary>Whether the mouse pointer is drawn into the screens' video; off with --no-cursor.</summary>
     public bool DrawCursor { get; private set; } = true;
 
     /// <summary>The camera to capture (--camera), as given: a number or part of a name; null for none. Looked up when capture starts.</summary>
     public string? CameraSelector { get; private set; }
 
+    /// <summary>--camera-fps: the camera's frames per second, separate from the screens' <see cref="Fps"/>.</summary>
     public int CameraFps { get; private set; } = DefaultFps;
 
     /// <summary>--camera-inset: where the camera goes in the streams of the screens, which then record it in place of a file of its own; null for no inset.</summary>
     public InsetPlacement? CameraInset { get; private set; }
 
+    /// <summary>--camera-max-height: the tallest, in pixels, the camera's video is, its shape kept.</summary>
     public int CameraMaxHeight { get; private set; } = DefaultCameraMaxHeight;
 
+    /// <summary>--audio-source: which of Windows' default devices are recorded: the microphone, what the PC plays, both, or none. An <see cref="AudioDeviceSelectors"/> device takes the place of the default of its kind.</summary>
     public AudioSourceKind AudioSource { get; private set; } = AudioSourceKind.Microphone;
 
     /// <summary>Devices to record (--audio-device), as given: numbers or parts of names. Looked up when capture starts.</summary>
     public List<string> AudioDeviceSelectors { get; } = [];
 
+    /// <summary>Whether there is audio at all; with --no-audio there is no audio track and nothing for viewers to switch on.</summary>
     public bool Audio { get; private set; } = true;
 
     /// <summary>Whether the recordings' audio is one channel or split in two (--audio-channels).</summary>
@@ -267,10 +294,13 @@ internal sealed class Options
     /// <summary>The recording's file name or path; a relative one is relative to <see cref="OutputDirectory"/>.</summary>
     public string? Output { get; private set; }
 
+    /// <summary>--container: whether the recordings are fragmented MP4, which still plays after a crash, or the usual MP4 layout.</summary>
     public ContainerFormat Container { get; private set; } = ContainerFormat.Fmp4;
 
+    /// <summary>--segment: how long each recording file is, in seconds, before the next is started; null for one file.</summary>
     public double? SegmentSeconds { get; private set; }
 
+    /// <summary>--overwrite: whether a recording may replace a file of the same name. Without it, a taken name is passed over for a free one, or, for an --output name, refused.</summary>
     public bool Overwrite { get; private set; }
 
     /// <summary>--keep-days: recordings older than this many days are deleted; null to keep them.</summary>
@@ -288,10 +318,13 @@ internal sealed class Options
     /// <summary>The folder the recording files are written to: <see cref="OutputDirectory"/>, or that of a full --output path.</summary>
     public string RecordingFolder => Output is null ? OutputDirectory : Path.GetDirectoryName(Path.GetFullPath(Output, OutputDirectory))!;
 
+    /// <summary>Whether recording starts at launch; with --no-record, a viewer can start it.</summary>
     public bool Record { get; private set; } = true;
 
+    /// <summary>--port: the TCP port of the viewer page and its WebSocket, and the port --stop, --pause, --resume and --mark send to.</summary>
     public int Port { get; private set; } = DefaultPort;
 
+    /// <summary>--bind: the address the server listens on; the loopback address, so that only this PC can connect, unless set.</summary>
     public IPAddress Bind { get; private set; } = IPAddress.Loopback;
 
     /// <summary>Whether the server listens beyond this PC's loopback address, so that other PCs may reach it.</summary>
@@ -321,23 +354,31 @@ internal sealed class Options
     /// <summary>Whether the server is to serve HTTPS and WSS: a certificate was named.</summary>
     public bool UsesTls => CertificateFile is not null || CertificateThumbprint is not null;
 
+    /// <summary>--allow-origin: other web origins whose pages may connect, without a trailing slash; "*" allows any. The page this program serves is always allowed.</summary>
     public List<string> AllowedOrigins { get; } = [];
 
+    /// <summary>--stun: the STUN server offered to WebRTC, e.g. stun:stun.l.google.com:19302; null for none.</summary>
     public string? Stun { get; private set; }
 
+    /// <summary>Whether streaming to viewers starts at launch; with --no-stream, a viewer can start it.</summary>
     public bool Stream { get; private set; } = true;
 
+    /// <summary>Whether viewers may control the capture; with --no-remote-control they may only watch.</summary>
     public bool RemoteControl { get; private set; } = true;
 
+    /// <summary>Whether the server listens at all; with --no-server the program only records.</summary>
     public bool Server { get; private set; } = true;
 
+    /// <summary>--duration: how long to run, in seconds, before stopping as Ctrl+C would; null to run until stopped.</summary>
     public double? DurationSeconds { get; private set; }
 
     /// <summary>About 23 days: waiting for longer than about 24.8 days (int.MaxValue milliseconds) is not possible.</summary>
     internal const double MaxDurationSeconds = 2_000_000;
 
+    /// <summary>--stats: the time between status lines, in seconds; 0 for none.</summary>
     public double StatsSeconds { get; private set; } = DefaultStatsSeconds;
 
+    /// <summary>--list-devices: list the screens, cameras, audio devices and H.264 encoders instead of starting.</summary>
     public bool ListDevices { get; private set; }
 
     /// <summary>The file the log also goes to, as a full path; null for the console only.</summary>
@@ -367,8 +408,10 @@ internal sealed class Options
     /// <summary>--uninstall-logon-task: remove that task instead of starting.</summary>
     public bool UninstallLogonTask { get; private set; }
 
+    /// <summary>-v, --verbose: log the details too (<see cref="Log.Verbose"/>).</summary>
     public bool Verbose { get; private set; }
 
+    /// <summary>-h, --help: print <see cref="Usage"/> instead of starting.</summary>
     public bool Help { get; private set; }
 
     /// <summary>--version: print the version instead of starting.</summary>
@@ -770,7 +813,10 @@ internal sealed class Options
             : throw new ArgumentException($"{name} must be an IP address such as 127.0.0.1 or 0.0.0.0 (got '{text}').");
     }
 
+    /// <summary>The fewest characters a --token or --view-token may have.</summary>
     internal const int MinTokenLength = 8;
+
+    /// <summary>The most characters a --token or --view-token may have.</summary>
     internal const int MaxTokenLength = 128;
 
     /// <summary>A token goes into the address as it is, so it may only use characters that need no escaping in a URL.</summary>

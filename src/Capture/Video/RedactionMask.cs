@@ -1,6 +1,10 @@
 namespace Capture.Video;
 
 /// <summary>One box a stream paints: where on its picture, what it says, and how it hides what is under it.</summary>
+/// <param name="Rect">Where the box goes, in the picture's pixels.</param>
+/// <param name="Title">The large text across it: <see cref="RedactionMask.Title"/> or <see cref="PauseCard.Title"/>.</param>
+/// <param name="Detail">The smaller text under the title (the kind of redaction, or the pause's reason); null for none.</param>
+/// <param name="Look">Whether it is blank or blurred, and its colour.</param>
 internal readonly record struct MaskBox(DesktopRect Rect, string Title, string? Detail, RedactionLook Look);
 
 /// <summary>
@@ -27,6 +31,7 @@ internal readonly record struct MaskBox(DesktopRect Rect, string Title, string? 
 /// </summary>
 internal sealed unsafe class RedactionMask
 {
+    /// <summary>What a redaction's box says across it, above the kind of redaction.</summary>
     public const string Title = "REDACTED";
 
     private readonly int _width;
@@ -208,6 +213,7 @@ internal sealed unsafe class RedactionMask
         private readonly int _bandTop;      // over a blur: the rows the text takes
         private readonly int _bandHeight;
 
+        /// <summary>Draws the box for <paramref name="spec"/>: a blank one in full, a blurred one's text only.</summary>
         public Box(MaskBox spec)
         {
             Spec = spec;
@@ -246,6 +252,7 @@ internal sealed unsafe class RedactionMask
             _bandHeight = drawn._bandHeight;
         }
 
+        /// <summary>Where the box is and what it shows.</summary>
         public MaskBox Spec { get; }
 
         /// <summary>Whether <paramref name="spec"/> is this box somewhere else: the same size, text and look, so that nothing has to be drawn again.</summary>

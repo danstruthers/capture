@@ -26,21 +26,9 @@
         <span id="paused-badge" class="pill" data-state="paused" hidden>Streaming paused</span>
         <span id="privacy-badge" class="pill" data-state="paused" hidden></span>
         <span class="spacer"></span>
-        <select id="redact-kind" aria-label="What the redaction hides" title="What the redaction hides. PCI and Sensitive also mute or garble the sound while it is there; Display only leaves the sound alone." disabled>
-          <option value="pci">PCI (card details)</option>
-          <option value="sensitive">Sensitive data</option>
-          <option value="display">Display only</option>
-        </select>
-        <select id="redact-look" aria-label="How the redaction looks" title="Blank keeps nothing of what is under it, and is the one for card details. Blur keeps only one rounded colour for each large block." disabled>
-          <option value="black">Black</option>
-          <option value="white">White</option>
-          <option value="gray">Gray</option>
-          <option value="blur">Blur</option>
-        </select>
-        <select id="redact-sound" aria-label="What the redaction does to the sound" title="Mute: silence. Garble: a wah-wah that follows the voice but cannot be understood. (Display only redactions leave the sound alone.)" disabled>
-          <option value="mute">Mute sound</option>
-          <option value="garble">Garble sound</option>
-        </select>
+        <select id="redact-kind" aria-label="What the redaction hides" title="What the redaction hides. PCI and Sensitive also mute or garble the sound while it is there; Display only leaves the sound alone." disabled></select>
+        <select id="redact-look" aria-label="How the redaction looks" title="Blank keeps nothing of what is under it, and is the one for card details. Blur keeps only one rounded colour for each large block." disabled></select>
+        <select id="redact-sound" aria-label="What the redaction does to the sound" title="Mute: silence. Garble: a wah-wah that follows the voice but cannot be understood. (Display only redactions leave the sound alone.)" disabled></select>
         <button id="redact-draw" type="button" aria-pressed="false" title="Drag over a screen to mark an area, then press Redact. Esc stops." disabled>Redact an area</button>
         <button id="unmute" type="button" hidden>Turn sound on</button>
         <button id="mute" type="button" disabled>Mute</button>
@@ -73,12 +61,7 @@
           </div>
           <p class="pause-reason">
             <label for="recording-pause-reason">Pause for</label>
-            <select id="recording-pause-reason" title="Shown on the PAUSED card, in the recording and to viewers" disabled>
-              <option value="manual">Manual</option>
-              <option value="pci">PCI (card details)</option>
-              <option value="privacy">Privacy</option>
-              <option value="break">Break</option>
-            </select>
+            <select id="recording-pause-reason" title="Shown on the PAUSED card, in the recording and to viewers" disabled></select>
           </p>
           <p class="pause-reason">
             <label for="recording-mark-label">Marker</label>
@@ -106,16 +89,10 @@
 
         <div class="settings">
           <label for="layout">Layout</label>
-          <select id="layout" disabled>
-            <option value="separate">Each screen separately</option>
-            <option value="desktop">Whole desktop</option>
-          </select>
+          <select id="layout" disabled></select>
 
           <label for="video-mode">Video method</label>
-          <select id="video-mode" disabled>
-            <option value="h264">H.264 over WebRTC</option>
-            <option value="jpeg">JPEG pictures</option>
-          </select>
+          <select id="video-mode" disabled></select>
 
           <label for="frame-rate">Screen frame rate</label>
           <span class="with-unit">
@@ -153,12 +130,7 @@
         <p id="privacy-note" class="note" role="status">Connect to keep things out of the capture.</p>
         <div class="settings">
           <label for="privacy-reason">Pause for</label>
-          <select id="privacy-reason" title="Shown on the PAUSED card of a screen or the camera paused here" disabled>
-            <option value="manual">Manual</option>
-            <option value="pci">PCI (card details)</option>
-            <option value="privacy">Privacy</option>
-            <option value="break">Break</option>
-          </select>
+          <select id="privacy-reason" title="Shown on the PAUSED card of a screen or the camera paused here" disabled></select>
         </div>
         <ul id="privacy-sources" class="privacy-list" aria-label="Pause on their own"></ul>
         <p class="device-group" id="redactions-label">Redactions <span id="redactions-count"></span></p>

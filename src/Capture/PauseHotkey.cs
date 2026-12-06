@@ -94,6 +94,7 @@ internal sealed class PauseHotkey : IDisposable
         return null;
     }
 
+    /// <summary>Unregisters the key and ends its thread, waiting for up to 2 s.</summary>
     public void Dispose()
     {
         if (Volatile.Read(ref _threadId) is var id and not 0)

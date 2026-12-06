@@ -32,11 +32,13 @@
 import { connect, renderConnection, wireConnection } from './connection.js';
 import { renderControls, wireControls } from './controls.js';
 import { renderAudioDevices, renderCamera, wireDevices } from './devices.js';
-import { el, log } from './dom.js';
+import { el, fillChoices, log } from './dom.js';
 import { readPage } from './page.js';
 import { renderPlayback, wirePlayback } from './playback.js';
 import { renderPrivacy, renderRedactions, settleRedacting, wirePrivacy } from './privacy.js';
-import { PAUSED, VIDEO_MODE } from './protocol.js';
+import {
+  LAYOUT_CHOICES, PAUSE_REASON_CHOICES, PAUSED, REDACTION_KIND_CHOICES, REDACTION_LOOK_CHOICES, REDACTION_SOUND_CHOICES, VIDEO_MODE, VIDEO_MODE_CHOICES,
+} from './protocol.js';
 import { invalidate, setRenderer } from './render-scheduler.js';
 import { chooseRole, role } from './role.js';
 import { session } from './session.js';
@@ -99,6 +101,17 @@ window.captureViewer = {
   },
 };
 
+/** Fills the page's lists of choices from protocol.js, which has each list of values once. */
+function fillChoiceLists() {
+  fillChoices(el.redactKind, REDACTION_KIND_CHOICES);
+  fillChoices(el.redactLook, REDACTION_LOOK_CHOICES);
+  fillChoices(el.redactSound, REDACTION_SOUND_CHOICES);
+  fillChoices(el.control.recording.reason, PAUSE_REASON_CHOICES);
+  fillChoices(el.privacy.reason, PAUSE_REASON_CHOICES);
+  fillChoices(el.layout, LAYOUT_CHOICES);
+  fillChoices(el.videoMode, VIDEO_MODE_CHOICES);
+}
+
 function start() {
   const page = readPage(location);
   chooseRole(page.popout);
@@ -109,6 +122,7 @@ function start() {
   document.body.classList.toggle('popout', !role.hasControls);
   document.title = role.titleFor(null) ?? document.title;
 
+  fillChoiceLists(); // before anything reads or sets a list's value
   buildStatPanels();
   wireConnection();
   wirePlayback();

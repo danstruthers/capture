@@ -23,6 +23,7 @@ internal static class RequestContext
     /// <summary>Puts back who was asking before.</summary>
     public readonly struct Scope(string? previous) : IDisposable
     {
+        /// <summary>Puts back who was asking before <see cref="Asking"/>, on this thread (and what it awaits).</summary>
         public void Dispose() => s_from.Value = previous;
     }
 }

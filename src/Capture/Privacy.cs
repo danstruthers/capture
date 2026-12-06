@@ -57,6 +57,7 @@ internal enum RedactionAudio
     Garble,
 }
 
+/// <summary>What each <see cref="RedactionKind"/> means for the sound, the box and the log.</summary>
 internal static class RedactionKinds
 {
     /// <summary>Whether a redaction of this kind mutes or garbles the sound: only for data being collected, which may be said aloud.</summary>
@@ -119,11 +120,18 @@ internal readonly record struct RedactionLook(RedactionVideo Video = RedactionVi
 
 /// <summary>An area of the screens hidden, blank or blurred with "REDACTED" across it, in everything captured while it is there.</summary>
 /// <param name="Id">Names it in later requests: counts up from 1, and is never used again while the capture client runs.</param>
+/// <param name="Kind">What it hides, which decides its label and whether it may touch the sound.</param>
+/// <param name="Left">The left edge, in desktop pixels.</param>
+/// <param name="Top">The top edge, in desktop pixels.</param>
+/// <param name="Width">How wide it is, in desktop pixels.</param>
+/// <param name="Height">How tall it is, in desktop pixels.</param>
 /// <param name="Fixed">
 /// Set in the options (--redact), there all the time, or by a privacy rule (<see cref="Rule"/>),
 /// there while the window it covers is: either way, nobody can move or remove it.
 /// </param>
+/// <param name="Video">Whether it is blank or blurred.</param>
 /// <param name="Color">For a blank one, its colour (a blurred one keeps it, unused, for when it is made blank).</param>
+/// <param name="Audio">What it does to the sound while it is there; <see cref="RedactionAudio.None"/> for a display redaction.</param>
 internal sealed record Redaction(
     int Id,
     RedactionKind Kind,
@@ -147,9 +155,11 @@ internal sealed record Redaction(
     [JsonIgnore]
     public bool FromOptions => Fixed && Rule is null;
 
+    /// <summary>Where it is, in desktop pixels.</summary>
     [JsonIgnore]
     public DesktopRect Area => new(Left, Top, Width, Height);
 
+    /// <summary>How it looks: blank in <see cref="Color"/>, or blurred.</summary>
     [JsonIgnore]
     public RedactionLook Look => new(Video, Color);
 
@@ -166,6 +176,7 @@ internal sealed record PausedScreen(int Screen, PauseReason Reason);
 /// <param name="PausedScreens">By screen number.</param>
 internal sealed record ScreenPrivacy(int Version, IReadOnlyList<Redaction> Redactions, IReadOnlyList<PausedScreen> PausedScreens)
 {
+    /// <summary>Nothing redacted and no screen paused, at version 0: before anything has changed.</summary>
     public static ScreenPrivacy None { get; } = new(0, [], []);
 
     /// <summary>Why this screen is paused; null if it is not.</summary>
@@ -200,6 +211,8 @@ internal sealed class Privacy
     private volatile Box<PauseReason>? _camera;
     private int _nextId = 1;
 
+    /// <summary>Nothing hidden and nothing paused, to begin with.</summary>
+    /// <param name="clock">The session clock, which the times the sound was muted, garbled or paused are kept on.</param>
     public Privacy(MediaClock clock)
     {
         _muted = new PauseTimeline(clock);

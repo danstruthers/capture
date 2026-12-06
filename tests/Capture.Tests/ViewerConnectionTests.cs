@@ -172,7 +172,7 @@ public sealed class ViewerConnectionTests : IDisposable
 
         socket.Release();
 
-        Assert.True(SpinWait.SpinUntil(() => socket.Disconnected, 5000));
+        Assert.True(SpinWait.SpinUntil(() => socket.Disconnected, TestTimeouts.Brief));
         Assert.Equal(0, server.ClientCount);
     }
 
@@ -207,7 +207,7 @@ public sealed class ViewerConnectionTests : IDisposable
         socket.FailSends = true;
         server.BroadcastState();
 
-        Assert.True(SpinWait.SpinUntil(() => server.ClientCount == 0, 5000));
+        Assert.True(SpinWait.SpinUntil(() => server.ClientCount == 0, TestTimeouts.Brief));
         Assert.True(socket.Disconnected);
     }
 

@@ -8,6 +8,8 @@ namespace Capture.Interop;
 /// <summary>A Media Foundation call that failed: "Set MF_MT_SUBTYPE failed: ..."; its <see cref="Exception.HResult"/> is the call's.</summary>
 internal sealed class MfException : Exception
 {
+    /// <param name="operation">What was being done, as the message starts: "Set MF_MT_SUBTYPE".</param>
+    /// <param name="code">The failed call's result.</param>
     public MfException(string operation, HRESULT code)
         : base($"{operation} failed: {HResults.Describe(code)}.")
     {
@@ -28,12 +30,16 @@ internal unsafe delegate T SampleReader<T>(byte* data, int length);
 /// </summary>
 internal static unsafe class Mf
 {
+    // MFCreateAlignedMemoryBuffer's alignment: one less than the 64 bytes wanted.
     private const uint Align64 = 0x3f;
 
+    /// <summary>Starts Media Foundation for the process; throws <see cref="MfException"/> if it cannot. Called once, before Media Foundation is used.</summary>
     public static void Startup() => Check(MFStartup(MF_VERSION, MFSTARTUP_FULL), "MFStartup");
 
+    /// <summary>Shuts Media Foundation down again, once nothing of it is in use: the balance of <see cref="Startup"/>.</summary>
     public static void Shutdown() => MFShutdown();
 
+    /// <summary>Throws an <see cref="MfException"/> for <paramref name="operation"/> if <paramref name="hr"/> failed.</summary>
     public static void Check(HRESULT hr, string operation)
     {
         if (hr.FAILED)
@@ -72,6 +78,7 @@ internal static unsafe class Mf
 
     // ---- Attributes ----------------------------------------------------------------------------
 
+    /// <summary>An empty attribute store, with room for <paramref name="initialSize"/> (it grows as needed), for the caller to release.</summary>
     public static IMFAttributes* CreateAttributes(int initialSize = 4)
     {
         IMFAttributes* attributes = null;
@@ -95,10 +102,15 @@ internal static unsafe class Mf
     public static void Set<T>(T* attributes, Guid key, ReadOnlySpan<byte> value, [CallerArgumentExpression(nameof(key))] string name = "")
         where T : unmanaged, IMFAttributes.Interface => Check(SetBlob(attributes, key, value), $"Set {name}");
 
+    // The attribute calls below return Media Foundation's result rather than throw, for callers
+    // to whom a missing attribute is an answer (Check them otherwise).
+
+    /// <summary>Sets a UINT32 attribute.</summary>
     public static HRESULT SetUInt32<T>(T* attributes, Guid key, uint value)
         where T : unmanaged, IMFAttributes.Interface =>
         ((IMFAttributes*)attributes)->SetUINT32(&key, value);
 
+    /// <summary>Reads a UINT32 attribute; <paramref name="value"/> is 0 if it fails (MF_E_ATTRIBUTENOTFOUND when it is not set).</summary>
     public static HRESULT GetUInt32<T>(T* attributes, Guid key, out uint value)
         where T : unmanaged, IMFAttributes.Interface
     {
@@ -108,10 +120,12 @@ internal static unsafe class Mf
         return hr;
     }
 
+    /// <summary>Sets a GUID attribute.</summary>
     public static HRESULT SetGuid<T>(T* attributes, Guid key, Guid value)
         where T : unmanaged, IMFAttributes.Interface =>
         ((IMFAttributes*)attributes)->SetGUID(&key, &value);
 
+    /// <summary>Reads a GUID attribute; <paramref name="value"/> is empty if it fails.</summary>
     public static HRESULT GetGuid<T>(T* attributes, Guid key, out Guid value)
         where T : unmanaged, IMFAttributes.Interface
     {
@@ -121,6 +135,7 @@ internal static unsafe class Mf
         return hr;
     }
 
+    /// <summary>Sets a string attribute; the store keeps its own copy.</summary>
     public static HRESULT SetString<T>(T* attributes, Guid key, string value)
         where T : unmanaged, IMFAttributes.Interface
     {
@@ -130,6 +145,7 @@ internal static unsafe class Mf
         }
     }
 
+    /// <summary>Reads a string attribute; null if it is not set or cannot be read.</summary>
     public static string? GetString<T>(T* attributes, Guid key)
         where T : unmanaged, IMFAttributes.Interface
     {
@@ -150,6 +166,7 @@ internal static unsafe class Mf
         }
     }
 
+    /// <summary>Sets a blob (byte array) attribute; the store keeps its own copy.</summary>
     public static HRESULT SetBlob<T>(T* attributes, Guid key, ReadOnlySpan<byte> value)
         where T : unmanaged, IMFAttributes.Interface
     {
@@ -159,6 +176,7 @@ internal static unsafe class Mf
         }
     }
 
+    /// <summary>Reads a blob attribute as a copy; null if it is not set, is empty or cannot be read.</summary>
     public static byte[]? GetBlob<T>(T* attributes, Guid key)
         where T : unmanaged, IMFAttributes.Interface
     {
@@ -175,14 +193,17 @@ internal static unsafe class Mf
         }
     }
 
+    /// <summary>Removes an attribute; succeeds if it was not set.</summary>
     public static HRESULT DeleteItem<T>(T* attributes, Guid key)
         where T : unmanaged, IMFAttributes.Interface =>
         ((IMFAttributes*)attributes)->DeleteItem(&key);
 
+    /// <summary>Sets a size attribute such as MF_MT_FRAME_SIZE, in pixels (two UINT32s packed in one UINT64).</summary>
     public static HRESULT SetSize<T>(T* attributes, Guid key, int width, int height)
         where T : unmanaged, IMFAttributes.Interface =>
         MFSetAttributeSize((IMFAttributes*)attributes, &key, (uint)width, (uint)height);
 
+    /// <summary>Reads a size attribute such as MF_MT_FRAME_SIZE, in pixels; both are 0 if it fails.</summary>
     public static HRESULT GetSize<T>(T* attributes, Guid key, out int width, out int height)
         where T : unmanaged, IMFAttributes.Interface
     {
@@ -193,10 +214,12 @@ internal static unsafe class Mf
         return hr;
     }
 
+    /// <summary>Sets a ratio attribute such as MF_MT_FRAME_RATE (frames per second as numerator / denominator).</summary>
     public static HRESULT SetRatio<T>(T* attributes, Guid key, int numerator, int denominator)
         where T : unmanaged, IMFAttributes.Interface =>
         MFSetAttributeRatio((IMFAttributes*)attributes, &key, (uint)numerator, (uint)denominator);
 
+    /// <summary>Reads a ratio attribute such as MF_MT_FRAME_RATE; both are 0 if it fails.</summary>
     public static HRESULT GetRatio<T>(T* attributes, Guid key, out int numerator, out int denominator)
         where T : unmanaged, IMFAttributes.Interface
     {
@@ -209,6 +232,7 @@ internal static unsafe class Mf
 
     // ---- Media types ---------------------------------------------------------------------------
 
+    /// <summary>An empty media type, for the caller to fill in and release; throws <see cref="MfException"/> if it cannot be made.</summary>
     public static IMFMediaType* CreateMediaType()
     {
         IMFMediaType* type = null;
@@ -216,6 +240,11 @@ internal static unsafe class Mf
         return type;
     }
 
+    /// <summary>
+    /// A progressive video type of <paramref name="subtype"/> (NV12, H.264, ...), <paramref name="width"/>
+    /// by <paramref name="height"/> pixels with square pixels, at <paramref name="fps"/> frames a
+    /// second; for the caller to release. It has no colour information (<see cref="SetYuvColorInfo"/>).
+    /// </summary>
     public static IMFMediaType* CreateVideoType(Guid subtype, int width, int height, int fps)
     {
         IMFMediaType* type = CreateMediaType();
@@ -283,6 +312,7 @@ internal static unsafe class Mf
 
     // ---- Buffers and samples -------------------------------------------------------------------
 
+    /// <summary>An empty memory buffer of <paramref name="size"/> bytes, aligned to 64 bytes, for the caller to release.</summary>
     public static IMFMediaBuffer* CreateBuffer(int size)
     {
         IMFMediaBuffer* buffer = null;

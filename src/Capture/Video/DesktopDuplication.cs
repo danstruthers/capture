@@ -11,6 +11,7 @@ using static TerraFX.Interop.Windows.Windows;
 
 namespace Capture.Video;
 
+/// <summary>What <see cref="IScreenDuplication.Update"/> found.</summary>
 internal enum DuplicationStatus
 {
     /// <summary>An image is ready to read.</summary>
@@ -30,13 +31,16 @@ internal enum DuplicationStatus
 /// <para>
 /// A screen in HDR mode is duplicated in its own 16-bit floating-point format and converted back
 /// to SDR on the GPU (<see cref="HdrToSdrConverter"/>); the 8-bit image DXGI would otherwise
-/// make of it is far too bright.
+/// make of it looks too bright and pale.
 /// </para>
 /// </summary>
 internal sealed unsafe class DesktopDuplication : IScreenDuplication
 {
     /// <summary>How often the SDR content brightness of an HDR screen is read again, so that changes to the setting take effect.</summary>
     private static readonly long WhiteLevelInterval = 2 * Stopwatch.Frequency;
+
+    /// <summary>How long <see cref="Update"/> waits for the first image after duplication starts, in milliseconds; later ones are not waited for.</summary>
+    private const uint FirstImageTimeoutMs = 250;
 
     /// <summary>
     /// Screens this process is duplicating. A process can duplicate a screen only once at a time:
@@ -130,7 +134,7 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
         bool whiteLevelChanged = RefreshWhiteLevel();
 
         // The first image can take a moment to arrive; afterwards just pick up whatever is new.
-        uint timeout = _hasImage ? 0u : 250u;
+        uint timeout = _hasImage ? 0u : FirstImageTimeoutMs;
         DXGI_OUTDUPL_FRAME_INFO info = default;
         IDXGIResource* resource = null;
         HRESULT hr = _duplication->AcquireNextFrame(timeout, &info, &resource);
@@ -216,6 +220,7 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
     /// </summary>
     public bool Read(IntPtr destination, int destinationStride, DesktopRect part) => _hasImage && ReadStaging((byte*)destination, destinationStride, part);
 
+    /// <summary>Releases the duplication and its Direct3D objects, and with them the screen, which this process can then duplicate again.</summary>
     public void Dispose()
     {
         _converter?.Dispose();

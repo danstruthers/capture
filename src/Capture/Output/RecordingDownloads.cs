@@ -164,11 +164,15 @@ internal static class RecordingDownloads
         }
     }
 
+    /// <summary>What <see cref="Decide"/> answers with: one of the records below.</summary>
     internal abstract record Answer;
 
+    /// <summary>No: the HTTP status (403, 404, 409 or 410) and a plain-text message that says why, and what to do instead.</summary>
     internal sealed record Refusal(int Status, string Message) : Answer;
 
+    /// <summary>The list of recordings, newest first, to send as JSON.</summary>
     internal sealed record Listing(RecordingsList List) : Answer;
 
+    /// <summary>A finished file to send: its full path, and the name to save it under.</summary>
     internal sealed record Download(string Path, string Name) : Answer;
 }

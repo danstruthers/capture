@@ -10,6 +10,7 @@ namespace Capture.Output;
 /// </summary>
 internal sealed class ServerLogging : ILoggerProvider
 {
+    /// <summary>A logger that tags each message with the last part of <paramref name="categoryName"/>.</summary>
     public ILogger CreateLogger(string categoryName) => new Adapter(categoryName);
 
     public void Dispose()
@@ -23,6 +24,7 @@ internal sealed class ServerLogging : ILoggerProvider
         // The host: its errors are about starting and stopping, which StreamServer reports itself.
         private readonly bool _host;
 
+        /// <param name="category">The logger's category, a full type name; only its last part goes into the messages.</param>
         public Adapter(string category)
         {
             int lastDot = category.LastIndexOf('.');
@@ -30,12 +32,18 @@ internal sealed class ServerLogging : ILoggerProvider
             _host = category.StartsWith("Microsoft.Extensions.Hosting", StringComparison.Ordinal);
         }
 
+        /// <summary>No scope: scopes are not logged.</summary>
         public IDisposable? BeginScope<TState>(TState state)
             where TState : notnull => null;
 
+        /// <summary>Errors, and with --verbose warnings too; never anything below.</summary>
         public bool IsEnabled(LogLevel logLevel) =>
             logLevel != LogLevel.None && logLevel >= (global::Capture.Log.Verbose ? LogLevel.Warning : LogLevel.Error);
 
+        /// <summary>
+        /// Logs an error as a warning, and a warning, or an error of the host itself, at debug level
+        /// (with --verbose), tagged [server/category]. Threads: any.
+        /// </summary>
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
             if (!IsEnabled(logLevel))
@@ -63,7 +71,9 @@ internal sealed class ServerLogging : ILoggerProvider
 /// </summary>
 internal sealed class NoHostLifetime : IHostLifetime
 {
+    /// <summary>Returns at once: the host starts without waiting for anything.</summary>
     public Task WaitForStartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
+    /// <summary>Returns at once: there is nothing of its own to stop.</summary>
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }

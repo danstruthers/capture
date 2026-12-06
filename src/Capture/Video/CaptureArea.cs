@@ -18,6 +18,7 @@ internal enum ScreenLayout
 /// </summary>
 internal sealed class CaptureArea
 {
+    /// <summary>The stream id of the whole desktop.</summary>
     public const string DesktopId = "desktop";
 
     /// <summary>The stream id of a region.</summary>
@@ -57,8 +58,10 @@ internal sealed class CaptureArea
     /// <summary>The screen number, 0 for the desktop, <see cref="RegionNumber"/> or <see cref="WindowNumber"/>. Identifies the stream in binary messages.</summary>
     public int Number { get; }
 
+    /// <summary>For people: "Screen 1", "Desktop", "Region", or "Window" and its patterns.</summary>
     public string Name { get; }
 
+    /// <summary>What the area is: a screen, the desktop, a region or a window.</summary>
     public SourceKind Kind { get; }
 
     /// <summary>The screens the area is cut from: those it overlaps; every screen for a window, which can go anywhere.</summary>
@@ -70,24 +73,29 @@ internal sealed class CaptureArea
     /// <summary>Position of the area on the virtual desktop; for a window, where it was when its stream began.</summary>
     public int Left { get; }
 
+    /// <summary>Likewise its top edge, in desktop pixels.</summary>
     public int Top { get; }
 
     /// <summary>The width of the area, which is the width of its stream's pictures.</summary>
     public int Width { get; }
 
+    /// <summary>The height of the area, which is the height of its stream's pictures.</summary>
     public int Height { get; }
 
     /// <summary>The area on the desktop.</summary>
     public DesktopRect Rect => new(Left, Top, Width, Height);
 
+    /// <summary>Whether the area is the primary screen: that screen's stream, or the desktop of a PC with only that screen.</summary>
     public bool IsPrimary => Kind is SourceKind.Screen or SourceKind.Desktop && Displays.Count == 1 && Displays[0].IsPrimary;
 
     /// <summary>The name of the monitor showing a single screen, when Windows has one; null for anything else.</summary>
     public string? Monitor => Kind == SourceKind.Screen ? Displays[0].Monitor : null;
 
+    /// <summary>One screen, as its own stream ("screen1").</summary>
     public static CaptureArea ForScreen(DisplayInfo display) =>
         new($"screen{display.Number}", display.Number, $"Screen {display.Number}", SourceKind.Screen, [display], display.Rect);
 
+    /// <summary>Every screen composed into one stream ("desktop"): the smallest rectangle around them all.</summary>
     public static CaptureArea ForDesktop(IReadOnlyList<DisplayInfo> displays) =>
         new(DesktopId, 0, "Desktop", SourceKind.Desktop, displays, Bounds(displays));
 

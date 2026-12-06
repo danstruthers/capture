@@ -103,7 +103,7 @@ internal sealed class FakeViewerSocket(string query = "") : IViewerSocket
     {
         _stuck.Reset();
         server.BroadcastState();
-        if (!_stuck.Wait(5000))
+        if (!_stuck.Wait(TestTimeouts.Brief))
         {
             throw new TimeoutException("The connection sent nothing.");
         }

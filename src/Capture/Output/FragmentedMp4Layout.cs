@@ -469,6 +469,7 @@ internal static class FragmentedMp4Layout
     {
         private byte[] _bytes = new byte[4096];
 
+        /// <summary>How many bytes have been written so far, in bytes; also where the next one goes.</summary>
         public int Length { get; private set; }
 
         /// <summary>Starts a box; returns where it starts, for <see cref="End"/>.</summary>
@@ -488,22 +489,31 @@ internal static class FragmentedMp4Layout
             return at;
         }
 
+        /// <summary>Ends the box that starts at <paramref name="at"/>: writes its size, everything written since, into its first four bytes.</summary>
         public void End(int at) => BinaryPrimitives.WriteUInt32BigEndian(_bytes.AsSpan(at), (uint)(Length - at));
 
+        /// <summary>Appends one byte.</summary>
         public void U8(byte value) => Room(1)[0] = value;
 
+        /// <summary>Appends a 16-bit number, big-endian.</summary>
         public void U16(ushort value) => BinaryPrimitives.WriteUInt16BigEndian(Room(2), value);
 
+        /// <summary>Appends a 32-bit number, big-endian.</summary>
         public void U32(uint value) => BinaryPrimitives.WriteUInt32BigEndian(Room(4), value);
 
+        /// <summary>Appends a 64-bit number, big-endian.</summary>
         public void U64(ulong value) => BinaryPrimitives.WriteUInt64BigEndian(Room(8), value);
 
+        /// <summary>Appends the text as ASCII, one byte a character, with no length and no terminator.</summary>
         public void Ascii(string text) => Encoding.ASCII.GetBytes(text, Room(text.Length));
 
+        /// <summary>Appends the bytes as they are.</summary>
         public void Bytes(ReadOnlySpan<byte> bytes) => bytes.CopyTo(Room(bytes.Length));
 
+        /// <summary>Appends this many zero bytes.</summary>
         public void Zeros(int count) => Room(count).Clear();
 
+        /// <summary>Copies everything written so far, <see cref="Length"/> bytes, to the start of <paramref name="destination"/>.</summary>
         public void CopyTo(byte[] destination) => _bytes.AsSpan(0, Length).CopyTo(destination);
 
         private Span<byte> Room(int count)

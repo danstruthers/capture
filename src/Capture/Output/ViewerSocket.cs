@@ -39,8 +39,10 @@ internal sealed class ViewerSocket : IViewerSocket
         RemoteEndPoint = remoteEndPoint;
     }
 
+    /// <inheritdoc/>
     public string RemoteEndPoint { get; }
 
+    /// <inheritdoc/>
     public string? QueryValue(string name) => HttpRequests.Query(_query, name);
 
     /// <summary>Sends now, on the calling thread; only the connection's sender thread calls this (and the server, to refuse a client).</summary>
@@ -49,6 +51,7 @@ internal sealed class ViewerSocket : IViewerSocket
     /// <summary>Sends now, on the calling thread; only the connection's sender thread calls this.</summary>
     public bool SendBytes(byte[] data) => Send(data, WebSocketMessageType.Binary);
 
+    /// <inheritdoc/>
     public void Disconnect(bool withoutWaiting = false)
     {
         try

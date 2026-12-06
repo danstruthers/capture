@@ -55,8 +55,8 @@ public sealed class RecordingOffloadTests : IDisposable
             recorder.Stop();
 
             string moved = Path.Combine(_destination, "take.mp4");
-            Assert.True(SpinWait.SpinUntil(() => !File.Exists(local) && File.Exists(moved), TimeSpan.FromSeconds(10)), "the file was not moved");
-            Assert.True(SpinWait.SpinUntil(() => !File.Exists(RecordingJournal.PathFor(local)), TimeSpan.FromSeconds(10)), "its event log was not moved");
+            Assert.True(SpinWait.SpinUntil(() => !File.Exists(local) && File.Exists(moved), TestTimeouts.Slow), "the file was not moved");
+            Assert.True(SpinWait.SpinUntil(() => !File.Exists(RecordingJournal.PathFor(local)), TestTimeouts.Slow), "its event log was not moved");
 
             using JsonDocument log = JsonDocument.Parse(File.ReadAllText(RecordingJournal.PathFor(moved)));
             Assert.Equal(Sha256(moved), log.RootElement.GetProperty("sha256").GetString());

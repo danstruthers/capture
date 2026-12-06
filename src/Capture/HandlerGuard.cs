@@ -14,6 +14,11 @@ internal sealed class HandlerGuard(string what)
     /// <summary>How many calls have thrown.</summary>
     public long Failures => Interlocked.Read(ref _failures);
 
+    /// <summary>
+    /// Calls <paramref name="handler"/> (every handler of the event, if there are several) with
+    /// <paramref name="value"/>, on the calling thread, and logs instead of throwing if it throws.
+    /// Does nothing if there is no handler. Any thread may call it.
+    /// </summary>
     public void Invoke<T>(Action<T>? handler, T value)
     {
         try

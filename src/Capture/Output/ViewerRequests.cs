@@ -114,12 +114,17 @@ internal sealed record SelectRequest(IReadOnlySet<string>? Sources, bool Audio, 
 /// <param name="Session">The session that failed. A request about an earlier session than the current one is ignored: the new one is already on its way.</param>
 internal sealed record RestartRequest(int? Session) : ViewerRequest
 {
+    /// <summary>Reads the request; a missing or unreadable "session" leaves <see cref="Session"/> null.</summary>
     public static RestartRequest Parse(JsonElement message) => new(ViewerProtocol.SessionOf(message));
 }
 
+/// <summary>What a command acts on ("target").</summary>
 internal enum CommandTarget
 {
+    /// <summary>The recording: every stream's files.</summary>
     Recording,
+
+    /// <summary>Sending media to the viewers.</summary>
     Streaming,
 
     /// <summary>One screen ("screen": its number), paused on its own.</summary>
@@ -135,11 +140,19 @@ internal enum CommandTarget
     Speakers,
 }
 
+/// <summary>What a command does ("action").</summary>
 internal enum CommandAction
 {
+    /// <summary>Starts the recording or streaming, or goes on after a pause.</summary>
     Start,
+
+    /// <summary>Stops the recording or streaming.</summary>
     Stop,
+
+    /// <summary>Pauses the target, optionally with a reason.</summary>
     Pause,
+
+    /// <summary>Ends the target's pause.</summary>
     Resume,
 
     /// <summary>The recording only: puts a marker in its files' event logs now, with a label for people.</summary>
@@ -214,11 +227,19 @@ internal sealed record CommandRequest(CommandTarget Target, CommandAction Action
         $"{Action.ToString().ToLowerInvariant()} {(Target == CommandTarget.Screen ? $"screen {Screen}" : Target.ToString().ToLowerInvariant())}{(Reason is { } reason ? $" ({reason.Label()})" : string.Empty)}{(Label is { } label ? $": {label}" : string.Empty)}";
 }
 
+/// <summary>What a redact request does ("action").</summary>
 internal enum RedactAction
 {
+    /// <summary>Hides a new area.</summary>
     Add,
+
+    /// <summary>Moves or resizes a redaction, or changes what it does.</summary>
     Update,
+
+    /// <summary>Ends one redaction.</summary>
     Remove,
+
+    /// <summary>Ends every redaction but those set in the capture client's options.</summary>
     Clear,
 }
 
@@ -346,10 +367,13 @@ internal sealed record ConfigureRequest : ControlRequest
     /// <summary>The id of the camera to capture (from the state's camera.devices), or <see cref="NoCamera"/>.</summary>
     public string? Camera { get; init; }
 
+    /// <summary>The camera's frame rate, separate from the screens'.</summary>
     public int? CameraFrameRate { get; init; }
 
+    /// <summary>The capture client's video mode, which every viewer gets unless it chose its own.</summary>
     public VideoMode? VideoMode { get; init; }
 
+    /// <summary>Whether the screens are captured each on its own or as one desktop.</summary>
     public ScreenLayout? Layout { get; init; }
 
     /// <summary>Exactly the audio entries to record.</summary>

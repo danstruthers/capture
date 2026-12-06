@@ -16,6 +16,7 @@ internal enum PauseReason
     Break,
 }
 
+/// <summary>What to call a <see cref="PauseReason"/>.</summary>
 internal static class PauseReasons
 {
     /// <summary>For people, and for the PAUSED card: "PCI".</summary>
@@ -42,6 +43,12 @@ internal static class PauseReasons
 /// </summary>
 internal sealed class PauseTimeline(MediaClock clock)
 {
+    /// <summary>
+    /// How long an ended pause is kept, in 100 ns ticks: a minute. It must be longer than the
+    /// furthest behind real time anyone asks about a pause, or a pause would be forgotten before its
+    /// audio is mixed. That is the audio mixer, which lags by its devices' latency and, at most,
+    /// <see cref="Audio.AudioMixer.MaxFramesBehind"/> frames (a little over 2 s in all).
+    /// </summary>
     private static readonly long Kept = 60 * MediaClock.TicksPerSecond;
 
     private readonly object _lock = new();

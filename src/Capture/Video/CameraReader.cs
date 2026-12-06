@@ -14,6 +14,7 @@ internal unsafe delegate void CameraPicture(byte* destination);
 /// <param name="Stall">How long an open camera may go without a picture (counting from when it was opened) before it is opened again.</param>
 internal sealed record CameraTimings(TimeSpan Retry, TimeSpan Stall)
 {
+    /// <summary>Opened again two seconds after a failure; reopened after five seconds without a picture.</summary>
     public static CameraTimings Default { get; } = new(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
 }
 
@@ -97,6 +98,7 @@ internal sealed unsafe class CameraReader : ICameraReader
         }
     }
 
+    /// <summary>The modes the camera offers natively, each once, leaving out those smaller than <see cref="VideoSize.MinSide"/> or without a frame rate.</summary>
     public IReadOnlyList<CameraMode> ListModes()
     {
         var modes = new List<CameraMode>();
@@ -190,6 +192,7 @@ internal sealed unsafe class CameraReader : ICameraReader
         }
     }
 
+    /// <inheritdoc/>
     public bool Read(Action<CameraPicture> store)
     {
         uint flags = 0;
@@ -236,8 +239,10 @@ internal sealed unsafe class CameraReader : ICameraReader
         }
     }
 
+    /// <inheritdoc/>
     public void Abort() => _source->Shutdown();
 
+    /// <summary>Releases the reader and shuts the camera's source down, which lets go of the camera (its light goes off).</summary>
     public void Dispose()
     {
         Com.Release(_reader);

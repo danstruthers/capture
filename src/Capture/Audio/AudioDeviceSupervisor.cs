@@ -671,14 +671,17 @@ internal sealed class AudioDeviceSupervisor : IDisposable
         /// <summary>Whether it has been opening in the background for longer than a new one may take to open.</summary>
         public bool NotAnswering(DateTime now, TimeSpan openTimeout) => Opening && now - OpeningSince >= openTimeout;
 
+        /// <summary>An open of it has begun in the background, at <paramref name="now"/>.</summary>
         public void StartOpening(DateTime now)
         {
             Opening = true;
             OpeningSince = now;
         }
 
+        /// <summary>The background open has ended, whether it opened the device or not.</summary>
         public void OpeningDone() => Opening = false;
 
+        /// <summary>It opened at <paramref name="now"/> as <paramref name="source"/>, which it now holds; the last failure no longer counts.</summary>
         public void Opened(IAudioSource source, DateTime now)
         {
             Source = source;
