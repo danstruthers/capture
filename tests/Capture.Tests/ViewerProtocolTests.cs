@@ -229,11 +229,15 @@ public sealed class ViewerProtocolTests
                 Microphone: PauseReason.Break,
                 Speakers: null,
                 Audio: RedactionAudio.Mute),
-            You: new YouInfo("Alice Smith", PersonRole.Control));
+            You: new YouInfo("Alice Smith", PersonRole.Control),
+            WebRtc: [new WebRtcStreamInfo("screen1", 850, true, 1280, 720, 30, 800)]);
 
         JsonElement json = Json(ViewerProtocol.Serialize(state));
 
-        Assert.Equal(["type", "version", "remoteControl", "layout", "recording", "streaming", "video", "sources", "audio", "camera", "privacy", "you"], json.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["type", "version", "remoteControl", "layout", "recording", "streaming", "video", "sources", "audio", "camera", "privacy", "you", "webRtc"], json.EnumerateObject().Select(p => p.Name));
+        JsonElement webRtc = json.GetProperty("webRtc")[0];
+        Assert.Equal(["bitrateKbps", "estimateKbps", "frameRate", "height", "reduced", "source", "width"], webRtc.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(("screen1", true, 850), (webRtc.GetProperty("source").GetString(), webRtc.GetProperty("reduced").GetBoolean(), webRtc.GetProperty("estimateKbps").GetInt32()));
         Assert.Equal(("Alice Smith", "control"), (json.GetProperty("you").GetProperty("name").GetString(), json.GetProperty("you").GetProperty("role").GetString()));
         Assert.Equal(["name", "role"], json.GetProperty("you").EnumerateObject().Select(p => p.Name));
         Assert.Equal("state", json.GetProperty("type").GetString());

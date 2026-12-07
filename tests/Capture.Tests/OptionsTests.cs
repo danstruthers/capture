@@ -466,6 +466,31 @@ public sealed class OptionsTests : IDisposable
     }
 
     [Fact]
+    public void Congestion_control_is_on_unless_switched_off_with_a_live_encoder_for_each_stream_unless_capped()
+    {
+        Options defaults = Load();
+        Assert.Equal(new CongestionSettings(Enabled: true, ForcedLoss: 0), defaults.ToCongestionSettings());
+        Assert.Null(defaults.MaxLiveEncoders);
+
+        Assert.False(Load("--no-congestion-control").ToCongestionSettings().Enabled);
+        Options file = Options.Load(["--config", Config("""{ "congestionControl": false, "maxLiveEncoders": 0 }""")]);
+        Assert.False(file.CongestionControl);
+        Assert.Equal(0, file.MaxLiveEncoders);
+        Assert.Equal(2, Load("--max-live-encoders", "2").MaxLiveEncoders);
+        Assert.Throws<ArgumentException>(() => Load("--max-live-encoders", "-1"));
+    }
+
+    [Fact]
+    public void The_test_only_loss_option_works_on_the_command_line_only_and_is_not_in_the_help()
+    {
+        Assert.Equal(0.3, Load("--test-rtcp-loss", "30").ToCongestionSettings().ForcedLoss, precision: 6);
+        Assert.DoesNotContain("--test-rtcp-loss", Options.Usage, StringComparison.Ordinal);
+        Assert.DoesNotContain("testRtcpLoss", Options.FileKeys);
+        Assert.Throws<ArgumentException>(() => Options.Load(["--config", Config("""{ "testRtcpLoss": 30 }""")]));
+        Assert.Throws<ArgumentException>(() => Load("--test-rtcp-loss", "101"));
+    }
+
+    [Fact]
     public void The_logon_task_is_installed_with_the_options_beside_it_which_are_checked_as_for_a_start()
     {
         Options install = Load("--install-logon-task", "--port", "9000", "--no-tray");

@@ -3,7 +3,7 @@
 // describes both.
 //
 // Text messages are JSON:
-//   capture -> viewer   {"type":"state", version, remoteControl, layout, recording, streaming, video, sources, audio, camera, privacy, you}
+//   capture -> viewer   {"type":"state", version, remoteControl, layout, recording, streaming, video, sources, audio, camera, privacy, you, webRtc}
 //                       {"type":"error","message":...,"request":<id of the request it answers, if it had one>,
 //                        "code":<what kind of error: "invalid", "webrtc" or "refused"; null for a refused request>}
 //                       {"type":"offer","session":n,"sdp":...,"sources":{"<mid>":"<stream id>",...}}
@@ -48,6 +48,13 @@
 // The state's you says who this window is, by the token in its address: the name of the person
 // in the capture client's people file (null for a shared token, and when none is needed), and their
 // role, "view" (watch only) or "control". remoteControl says whether it may control now.
+//
+// The state's webRtc says, for a window with a WebRTC session, how each stream it receives reaches
+// it: source (the stream's id), estimateKbps (its share of what this window's network is reckoned
+// to take), reduced (whether the capture client sends it from a second encoder at a lower bit rate,
+// and size or frame rate, because the network cannot take it as it is recorded), and the width,
+// height, frameRate and bitrateKbps of what it sends. null otherwise, and when the capture client
+// runs without congestion control.
 //
 // Media arrives in one of two ways, chosen by the capture client's video mode, unless a window
 // chose its own ("video" in its select message, or ?video= in the address):

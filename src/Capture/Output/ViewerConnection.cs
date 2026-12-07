@@ -115,6 +115,9 @@ internal sealed class ViewerConnection
     /// </summary>
     public bool MayControl => Identity.Rights == ViewerRights.Control;
 
+    /// <summary>The viewer's WebRTC session now, if it has one: for tests.</summary>
+    internal WebRtcPeer? Peer => _peer;
+
     /// <summary>How this viewer gets its video: the mode it chose for itself, or else the capture client's.</summary>
     public VideoMode Mode => _ownMode < 0 ? _server.Mode : (VideoMode)_ownMode;
 
@@ -195,14 +198,26 @@ internal sealed class ViewerConnection
         _sendPending.Set();
     }
 
-    /// <summary>Sends a frame over the WebRTC session, in H.264 mode only, if the viewer watches the stream. Called on the stream's encoder thread.</summary>
-    public void SendVideo(string sourceId, EncodedVideoFrame frame)
+    /// <summary>
+    /// Sends a frame over the WebRTC session, in H.264 mode only, if the viewer watches the stream:
+    /// of the stream's own encoder, or (<paramref name="reduced"/>) of its live encoder for slow
+    /// networks. Called on the stream's encoder thread.
+    /// </summary>
+    public void SendVideo(string sourceId, EncodedVideoFrame frame, bool reduced = false)
     {
         if (Mode == VideoMode.H264 && Receives(sourceId))
         {
-            _peer?.SendVideo(sourceId, frame);
+            _peer?.SendVideo(sourceId, frame, reduced);
         }
     }
+
+    /// <summary>The streams this viewer should get reduced for its slow network, each with the bit rate it takes of it (<see cref="WebRtcPeer.LiveTargets"/>).</summary>
+    public IReadOnlyList<(EncodedStream Source, int BitrateBps)> LiveTargets() =>
+        Mode == VideoMode.H264 && MediaFlowing && _peer is { } peer ? peer.LiveTargets() : [];
+
+    /// <summary>How each stream reaches this viewer over WebRTC, for its state; null without a session, or without congestion control.</summary>
+    public IReadOnlyList<WebRtcStreamInfo>? DescribeWebRtc() =>
+        Mode == VideoMode.H264 && _peer is { IsConnected: true } peer ? peer.DescribeVideo() : null;
 
     /// <summary>
     /// The audio codec this viewer's WebRTC session agreed on, if it is to be sent audio over
@@ -402,6 +417,7 @@ internal sealed class ViewerConnection
         WebRtcPeer peer = _server.CreatePeer(++_sessions, Name, SendText);
         peer.Connected += OnPeerConnected;
         peer.Ended += OnPeerEnded;
+        peer.CongestionChanged += _server.NotifyChanged; // the live encoders have to follow
         _peer = peer;
         try
         {

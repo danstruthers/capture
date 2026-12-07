@@ -16,6 +16,7 @@ internal sealed class TestStreamServers : IDisposable
     /// <param name="certificate">The certificate to serve HTTPS and WSS with, if any.</param>
     /// <param name="allowedOrigins">The origins given with --allow-origin; none unless given.</param>
     /// <param name="people">The people file, if there is one.</param>
+    /// <param name="congestion">How WebRTC sessions cope with slow networks; as they do unless given.</param>
     public StreamServer Create(
         string? token = null,
         bool remoteControl = true,
@@ -27,9 +28,10 @@ internal sealed class TestStreamServers : IDisposable
         string? viewToken = null,
         X509Certificate2? certificate = null,
         IReadOnlyList<string>? allowedOrigins = null,
-        PeopleFile? people = null)
+        PeopleFile? people = null,
+        CongestionSettings? congestion = null)
     {
-        var settings = new StreamSettings(IPAddress.Loopback, port, allowedOrigins ?? [], null, H264Profile.Baseline, remoteControl, token, viewToken, certificate, people);
+        var settings = new StreamSettings(IPAddress.Loopback, port, allowedOrigins ?? [], null, H264Profile.Baseline, remoteControl, token, viewToken, certificate, people, congestion);
         var server = new StreamServer(settings, control ?? new FakeRemoteControl(), StreamingState.Streaming, mode, hasAudio)
         {
             StuckSendLimit = stuckSendLimit ?? TimeSpan.FromSeconds(10),

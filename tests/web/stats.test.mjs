@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  averageSinceLastPoll, describeCandidate, measureControlOnly, measurePeer, measureSocketMedia, rateOf, roundTo, summarizeVideo, wholeMilliseconds,
+  averageSinceLastPoll, describeCandidate, describeDelivery, measureControlOnly, measurePeer, measureSocketMedia, rateOf, roundTo, summarizeDelivery, summarizeVideo, wholeMilliseconds,
 } from '../../src/Capture/wwwroot/stats.js';
 
 test('a rate needs two polls, and a clock that moved on', () => {
@@ -122,4 +122,22 @@ test('WebRTC statistics of a connection replaced meanwhile are not used', async 
   const s = { rateMemory: {}, rtc: {} };
   s.rtc.peer = { getStats: async () => { s.rtc.peer = null; return new Map(); } };
   assert.equal(await measurePeer(s, true), null);
+});
+
+test('the Network line sums what the network takes of the streams shown, and says which are reduced', () => {
+  const webRtc = [
+    { source: 'screen1', estimateKbps: 600, reduced: true, width: 960, height: 540, frameRate: 30, bitrateKbps: 550 },
+    { source: 'screen2', estimateKbps: 900, reduced: false, width: 1920, height: 1080, frameRate: 30, bitrateKbps: 4000 },
+  ];
+  const rate = (bits) => `${bits / 1000} kbit/s`;
+
+  const both = summarizeDelivery(webRtc, ['screen1', 'screen2', 'camera']);
+  assert.deepEqual(both, { estimateBitsPerSecond: 1_500_000, reduced: ['screen1'], streams: 2 });
+  assert.equal(describeDelivery(both, rate), '1500 kbit/s, 1 of 2 reduced');
+
+  assert.equal(describeDelivery(summarizeDelivery(webRtc, ['screen1']), rate), '600 kbit/s, reduced');
+  assert.equal(describeDelivery(summarizeDelivery(webRtc, ['screen2']), rate), '900 kbit/s, full');
+  assert.equal(summarizeDelivery(webRtc, ['camera']), null, 'none of them shown here');
+  assert.equal(summarizeDelivery(null, ['screen1']), null, 'no session, or no congestion control');
+  assert.equal(describeDelivery(null, rate), undefined);
 });

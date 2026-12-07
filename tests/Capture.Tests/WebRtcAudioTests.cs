@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-using System.Net;
 using System.Text.Json;
 using Capture.Audio;
 using Capture.Output;
@@ -13,6 +11,7 @@ namespace Capture.Tests;
 /// The sound viewers get over WebRTC: Opus at 48 kHz (<see cref="OpusStreamEncoder"/>), offered
 /// ahead of G.711, and each session sent the codec it agreed on.
 /// </summary>
+[Collection(StandInBrowserCollection.Name)]
 public sealed class WebRtcAudioTests : IDisposable
 {
     private const double Amplitude = 6_000; // of each of the two tones
@@ -181,100 +180,5 @@ public sealed class WebRtcAudioTests : IDisposable
         }
 
         return product / Math.Sqrt(outputEnergy * inputEnergy);
-    }
-
-    /// <summary>
-    /// A SIPSorcery peer on 127.0.0.1 in the browser's place: it answers the viewer's offer with an
-    /// audio track that takes Opus and G.711, or G.711 only, trades ICE candidates over the
-    /// viewer's socket, and keeps the audio packets it receives.
-    /// </summary>
-    private sealed class StandInBrowser : IDisposable
-    {
-        private readonly RTCPeerConnection _peer = new(new RTCConfiguration { X_BindAddress = IPAddress.Loopback });
-        private readonly BlockingCollection<RTPPacket> _audio = [];
-        private readonly CancellationTokenSource _stop = new();
-        private Task? _pump;
-
-        public StandInBrowser(bool takesOpus)
-        {
-            List<AudioFormat> formats = takesOpus
-                ? [new AudioFormat(AudioCodecsEnum.OPUS, WebRtcAudio.OpusPayloadType, 48000, 2, WebRtcAudio.OpusParameters), new AudioFormat(SDPWellKnownMediaFormatsEnum.PCMU)]
-                : [new AudioFormat(SDPWellKnownMediaFormatsEnum.PCMU)];
-            _peer.addTrack(new MediaStreamTrack(formats, MediaStreamStatusEnum.RecvOnly));
-            _peer.OnRtpPacketReceived += (_, media, packet) =>
-            {
-                if (media == SDPMediaTypesEnum.audio)
-                {
-                    _audio.Add(packet);
-                }
-            };
-        }
-
-        /// <summary>Answers the offer, and returns once the viewer's session knows which codec was agreed.</summary>
-        public void Connect(ViewerConnection connection, FakeViewerSocket socket)
-        {
-            JsonElement offer = socket.NextOfType("offer");
-            int session = offer.GetProperty("session").GetInt32();
-            Assert.Equal(SetDescriptionResultEnum.OK, _peer.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = offer.GetProperty("sdp").GetString() }));
-
-            _peer.onicecandidate += candidate =>
-            {
-                if (candidate is not null)
-                {
-                    connection.HandleMessage(ViewerProtocol.Candidate(candidate.toJSON(), session));
-                }
-            };
-
-            RTCSessionDescriptionInit answer = _peer.createAnswer();
-            _peer.setLocalDescription(answer).GetAwaiter().GetResult();
-            connection.HandleMessage(JsonSerializer.Serialize(new { type = "answer", sdp = answer.sdp, session }));
-
-            // The capture client's candidates, as they come.
-            _pump = Task.Run(() =>
-            {
-                while (!_stop.IsCancellationRequested)
-                {
-                    try
-                    {
-                        JsonElement message = socket.NextText(200);
-                        if (message.TryGetProperty("candidate", out _) && RTCIceCandidateInit.TryParse(message.GetRawText(), out RTCIceCandidateInit? init))
-                        {
-                            _peer.addIceCandidate(init);
-                        }
-                    }
-                    catch (TimeoutException)
-                    {
-                    }
-                }
-            });
-
-            DateTime deadline = DateTime.UtcNow + TestTimeouts.Patience;
-            while (connection.WebRtcAudioCodec == WebRtcAudioCodec.None || _peer.connectionState != RTCPeerConnectionState.connected)
-            {
-                Assert.True(DateTime.UtcNow < deadline, $"The WebRTC session did not connect (capture client: {connection.WebRtcAudioCodec}, browser: {_peer.connectionState}).");
-                Thread.Sleep(20);
-            }
-        }
-
-        /// <summary>The first <paramref name="count"/> audio packets received.</summary>
-        public RTPPacket[] WaitForAudio(int count)
-        {
-            var packets = new List<RTPPacket>();
-            while (packets.Count < count)
-            {
-                Assert.True(_audio.TryTake(out RTPPacket? packet, TimeSpan.FromSeconds(5)), $"Only {packets.Count} audio packets arrived.");
-                packets.Add(packet);
-            }
-
-            return [.. packets];
-        }
-
-        public void Dispose()
-        {
-            _stop.Cancel();
-            _pump?.Wait(TimeSpan.FromSeconds(2));
-            _peer.Close("test over");
-            _peer.Dispose();
-        }
     }
 }

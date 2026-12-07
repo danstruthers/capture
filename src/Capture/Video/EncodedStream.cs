@@ -11,7 +11,9 @@ namespace Capture.Video;
 /// Identifies the stream in binary messages (0-255): the screen number, 0 for the desktop, 100 for
 /// the camera. Viewers treat it as a handle, looked up in the state's sources.
 /// </param>
-internal sealed class EncodedStream(string id, int number, Func<H264EncoderConfig> config, Action requestKeyFrame)
+/// <param name="liveConfig">The settings of the stream's live encoder for viewers on slow networks while one runs (<see cref="VideoPipeline.SetLiveTarget"/>); none if not given.</param>
+/// <param name="requestLiveKeyFrame">Asks that live encoder for a key frame; nothing if not given.</param>
+internal sealed class EncodedStream(string id, int number, Func<H264EncoderConfig> config, Action requestKeyFrame, Func<H264EncoderConfig?>? liveConfig = null, Action? requestLiveKeyFrame = null)
 {
     /// <summary>The stream's name in the protocol and the recordings: "screen1", "desktop", "camera".</summary>
     public string Id { get; } = id;
@@ -22,8 +24,14 @@ internal sealed class EncodedStream(string id, int number, Func<H264EncoderConfi
     /// <summary>The configuration of the H.264 the stream is producing now.</summary>
     public H264EncoderConfig Config => config();
 
+    /// <summary>The configuration of the H.264 its live encoder is producing for viewers on slow networks; null while none runs.</summary>
+    public H264EncoderConfig? LiveConfig => liveConfig?.Invoke();
+
     /// <summary>Asks for a key frame soon, rather than at the next scheduled one.</summary>
     public void RequestKeyFrame() => requestKeyFrame();
+
+    /// <summary>Asks its live encoder, if one runs, for a key frame soon.</summary>
+    public void RequestLiveKeyFrame() => requestLiveKeyFrame?.Invoke();
 
     public override string ToString() => Id;
 }

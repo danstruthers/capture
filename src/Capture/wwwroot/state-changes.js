@@ -54,6 +54,14 @@ function logChanges(previous, state) {
   if (sourcesChanged(previous, state)) {
     log(`Streams: ${state.sources.map((source) => `${source.name} (${source.videoWidth} × ${source.videoHeight})`).join(', ') || 'none'}`);
   }
+  for (const stream of state.webRtc ?? []) {
+    const before = previous?.webRtc?.find((other) => other.source === stream.source);
+    if (before && before.reduced !== stream.reduced) {
+      log(stream.reduced
+        ? `${stream.source} is sent reduced for this network: ${stream.width} × ${stream.height}, ${stream.frameRate} fps, ${stream.bitrateKbps} kbit/s`
+        : `${stream.source} is sent in full again`);
+    }
+  }
   if (previous && previous.layout !== state.layout) {
     log(`Layout: ${state.layout === LAYOUT.desktop ? 'the whole desktop as one stream' : 'each screen separately'}`);
   }

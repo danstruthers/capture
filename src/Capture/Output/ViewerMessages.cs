@@ -11,6 +11,12 @@ namespace Capture.Output;
 /// <summary>What the capture client is doing and what it offers.</summary>
 /// <param name="RemoteControl">Whether this client may control the capture: false with --no-remote-control, and for a token that may only watch.</param>
 /// <param name="You">Who this client is, by its token (<see cref="YouInfo"/>); filled in for each client as it is sent.</param>
+/// <param name="WebRtc">
+/// How each stream this client receives over WebRTC reaches it (<see cref="WebRtcStreamInfo"/>):
+/// its share of what the client's network takes, and whether it gets the stream as it is recorded
+/// or reduced for a slow network, at what size and bit rate. Filled in for each client as it is
+/// sent; null for a client without a WebRTC session, and without congestion control.
+/// </param>
 internal sealed record StateMessage(
     bool RemoteControl,
     ScreenLayout Layout,
@@ -21,7 +27,8 @@ internal sealed record StateMessage(
     AudioInfo Audio,
     CameraState Camera,
     PrivacyInfo Privacy,
-    YouInfo? You = null)
+    YouInfo? You = null,
+    IReadOnlyList<WebRtcStreamInfo>? WebRtc = null)
 {
     /// <summary>The message's type, written first.</summary>
     [JsonPropertyOrder(-1)]

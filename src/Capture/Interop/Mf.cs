@@ -378,6 +378,28 @@ internal static unsafe class Mf
     }
 
     /// <summary>
+    /// A new sample around the (first) buffer of <paramref name="earlier"/>, with a time of its own:
+    /// for samples that only read the buffer, so that it is not copied. The caller keeps its
+    /// reference to <paramref name="earlier"/> and owns the new sample.
+    /// </summary>
+    public static IMFSample* ShareBuffer(IMFSample* earlier, long time, long duration)
+    {
+        IMFMediaBuffer* buffer = null;
+        Check(earlier->GetBufferByIndex(0, &buffer), "IMFSample.GetBufferByIndex");
+        try
+        {
+            IMFSample* sample = CreateSample(buffer);
+            sample->SetSampleTime(time);
+            sample->SetSampleDuration(duration);
+            return sample;
+        }
+        finally
+        {
+            Com.Release(buffer);
+        }
+    }
+
+    /// <summary>
     /// Creates a sample holding a copy of <paramref name="data"/>; <paramref name="retouch"/>, if
     /// given, is then handed the copy (its first byte) to change it in place.
     /// </summary>

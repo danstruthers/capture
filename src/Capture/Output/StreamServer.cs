@@ -59,6 +59,7 @@ internal sealed class ListenFailedException(string message, Exception inner) : E
 /// <param name="ViewToken">A second secret, with which a client may watch but not control the capture or download recordings (<see cref="ViewerRights.Watch"/>); null for none.</param>
 /// <param name="Certificate">The certificate, with its private key, to serve HTTPS and WSS with (--cert); null for HTTP and WS.</param>
 /// <param name="People">The people file (--people): people with tokens of their own, each with a role; null for none. With one, a client needs a token even if <paramref name="Token"/> is null.</param>
+/// <param name="Congestion">How WebRTC viewers' sessions cope with slow networks (--no-congestion-control); as they do unless given.</param>
 internal sealed record StreamSettings(
     IPAddress BindAddress,
     int Port,
@@ -69,10 +70,14 @@ internal sealed record StreamSettings(
     string? Token = null,
     string? ViewToken = null,
     X509Certificate2? Certificate = null,
-    PeopleFile? People = null)
+    PeopleFile? People = null,
+    CongestionSettings? Congestion = null)
 {
     /// <summary>Whether the server serves HTTPS and WSS (only), rather than HTTP and WS.</summary>
     public bool Secure => Certificate is not null;
+
+    /// <summary>Whether WebRTC viewers' video is paced to their networks, and reduced for slow ones.</summary>
+    public bool CongestionControl => Congestion?.Enabled ?? true;
 }
 
 /// <summary>
@@ -383,8 +388,13 @@ internal sealed class StreamServer : IDisposable
     // What goes out over which transport is decided here, by the video mode; which viewer gets it,
     // by each connection (ViewerConnection.Receives), with the same rules that decide the demand.
 
-    /// <summary>Sends an encoded frame of the stream to the viewers that watch it over WebRTC, while streaming. Called on the stream's encoder thread.</summary>
-    public void SendVideo(string sourceId, EncodedVideoFrame frame)
+    /// <summary>
+    /// Sends an encoded frame of the stream to the viewers that watch it over WebRTC, while
+    /// streaming: of the stream's own encoder, or (<paramref name="reduced"/>) of its live encoder for
+    /// viewers on slow networks; each viewer's session takes the one it carries. Called on the
+    /// stream's encoder thread.
+    /// </summary>
+    public void SendVideo(string sourceId, EncodedVideoFrame frame, bool reduced = false)
     {
         if (State != StreamingState.Streaming)
         {
@@ -393,8 +403,35 @@ internal sealed class StreamServer : IDisposable
 
         foreach (ViewerConnection connection in _connections.Keys)
         {
-            connection.SendVideo(sourceId, frame);
+            connection.SendVideo(sourceId, frame, reduced);
         }
+    }
+
+    /// <summary>
+    /// What each stream's live encoder should make for the WebRTC viewers whose networks cannot take
+    /// the stream as it is: by stream id, the lowest bit rate any of them takes of it. A stream no
+    /// such viewer receives is not listed. Empty without congestion control.
+    /// </summary>
+    public IReadOnlyDictionary<string, int> LiveTargets()
+    {
+        var targets = new Dictionary<string, int>();
+        if (!Settings.CongestionControl || State != StreamingState.Streaming)
+        {
+            return targets;
+        }
+
+        foreach (ViewerConnection connection in _connections.Keys)
+        {
+            foreach ((EncodedStream source, int bitrate) in connection.LiveTargets())
+            {
+                if (Array.IndexOf(_sources, source) >= 0)
+                {
+                    targets[source.Id] = targets.TryGetValue(source.Id, out int lowest) ? Math.Min(lowest, bitrate) : bitrate;
+                }
+            }
+        }
+
+        return targets;
     }
 
     /// <summary>Queues a JPEG picture of the stream for the viewers that watch it over the WebSocket, while streaming. Called on the stream's JPEG thread.</summary>
@@ -696,7 +733,18 @@ internal sealed class StreamServer : IDisposable
             $"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id={profile}",
             viewer,
             signal,
-            id => Find(id)?.RequestKeyFrame());
+            (id, reduced) =>
+            {
+                if (reduced)
+                {
+                    Find(id)?.RequestLiveKeyFrame();
+                }
+                else
+                {
+                    Find(id)?.RequestKeyFrame();
+                }
+            },
+            Settings.Congestion);
     }
 
     private EncodedStream? Find(string sourceId) => Array.Find(_sources, source => source.Id == sourceId);
@@ -759,9 +807,10 @@ internal sealed class StreamServer : IDisposable
     }
 
     /// <summary>
-    /// The state as each viewer is sent it, each form serialized once, when first wanted: saying who
-    /// the viewer is (its name and role), and, for one that may only watch, that it may not control
-    /// the capture.
+    /// The state as each viewer is sent it: saying who the viewer is (its name and role), and, for
+    /// one that may only watch, that it may not control the capture; each such form serialized
+    /// once, when first wanted. A viewer with a WebRTC session under congestion control is also
+    /// told how each of its streams reaches it, and gets a form of its own.
     /// </summary>
     private sealed class StateMessages(StateMessage state)
     {
@@ -771,13 +820,20 @@ internal sealed class StreamServer : IDisposable
         public string For(ViewerConnection connection)
         {
             ClientIdentity who = connection.Identity;
+            StateMessage Form() => state with
+            {
+                RemoteControl = state.RemoteControl && who.Rights == ViewerRights.Control,
+                You = new YouInfo(who.Name, who.Role),
+            };
+
+            if (connection.DescribeWebRtc() is { } webRtc)
+            {
+                return ViewerProtocol.Serialize(Form() with { WebRtc = webRtc });
+            }
+
             if (!_forms.TryGetValue((who.Name, who.Role), out string? json))
             {
-                json = ViewerProtocol.Serialize(state with
-                {
-                    RemoteControl = state.RemoteControl && who.Rights == ViewerRights.Control,
-                    You = new YouInfo(who.Name, who.Role),
-                });
+                json = ViewerProtocol.Serialize(Form());
                 _forms[(who.Name, who.Role)] = json;
             }
 

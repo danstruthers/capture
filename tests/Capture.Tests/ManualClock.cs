@@ -32,4 +32,9 @@ internal sealed class ManualClock : TimeProvider
     public void Advance(TimeSpan by) => Interlocked.Add(ref _ticks, by.Ticks);
 
     public override DateTimeOffset GetUtcNow() => Start + TimeSpan.FromTicks(Ticks);
+
+    /// <summary>The high-resolution timestamp follows the same time, in 100 ns units.</summary>
+    public override long GetTimestamp() => Ticks;
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 }

@@ -67,6 +67,7 @@ internal sealed record VideoSettings(
 /// <param name="LatencyMs">From capture to encoded frame, on the session clock, summed over <see cref="FramesEncoded"/>.</param>
 /// <param name="JpegReplaced">JPEG pictures replaced by a newer one before the encoder took them.</param>
 /// <param name="FramesUnchanged">Captures that the source said were the same picture as the one before.</param>
+/// <param name="LiveEncoding">Whether a live encoder for viewers on slow networks runs for the stream now (<see cref="VideoPipeline.SetLiveTarget"/>); its frames are not counted above.</param>
 internal readonly record struct VideoStats(
     long FramesCaptured,
     long FramesEncoded,
@@ -83,7 +84,8 @@ internal readonly record struct VideoStats(
     double DeliverMs,
     double LatencyMs,
     long JpegReplaced,
-    long FramesUnchanged);
+    long FramesUnchanged,
+    bool LiveEncoding = false);
 
 /// <summary>
 /// One video stream: a frame source (a screen, the whole desktop or a camera) → BGRX frame → H.264 and/or JPEG.
@@ -102,6 +104,9 @@ internal readonly record struct VideoStats(
 /// <item>The H.264 thread converts and encodes. It alone replaces the encoder (on a frame rate
 /// or bit rate change, or a hardware failure), following the rules of <see cref="H264EncoderSlot"/>.</item>
 /// <item>The JPEG thread encodes pictures.</item>
+/// <item>While a live encoder runs for viewers on slow networks (<see cref="SetLiveTarget"/>), it
+/// encodes on a thread of its own the pictures the H.264 thread hands it, never making that thread
+/// wait.</item>
 /// <item>Callers (the capture session) set the demand, the frame rate and the bit rate from any
 /// thread. The capture thread follows a new frame rate at once; the H.264 thread replaces the
 /// encoder before the next frame.</item>
@@ -166,6 +171,13 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private readonly int _width;
     private readonly int _height;
 
+    // The live encoder for viewers on slow networks, while one runs (SetLiveTarget); read by the H.264 thread.
+    private readonly object _liveLock = new();
+    private readonly Func<H264EncoderConfig, EncoderPreference, H264Encoder>? _createEncoder;
+    private readonly TimeProvider _time;
+    private volatile LiveEncoder? _live;
+    private bool _liveFailed; // under _liveLock: once one has failed, the stream gets no other
+
     private PendingFrame? _jpegPending;
     private volatile string? _captureProblem;
     private volatile int _jpegQuality;
@@ -197,6 +209,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// With --camera-inset: for a stream of the screens, the camera picture it paints in a corner;
     /// for the camera, where it puts what it shows for them, while they want it (<see cref="SetDemand"/>).
     /// </param>
+    /// <param name="time">When a live encoder changes its bit rate and stops (<see cref="SetLiveTarget"/>): the system's clock unless a test says otherwise.</param>
     public VideoPipeline(
         IFrameSource source,
         int fps,
@@ -205,12 +218,15 @@ internal sealed unsafe class VideoPipeline : IDisposable
         Func<H264EncoderConfig, EncoderPreference, H264Encoder>? createEncoder = null,
         PauseTimeline? pauses = null,
         Privacy? privacy = null,
-        CameraInset? inset = null)
+        CameraInset? inset = null,
+        TimeProvider? time = null)
     {
         _settings = settings;
         _clock = clock;
         _capturer = source;
         _jpegQuality = settings.JpegQuality;
+        _createEncoder = createEncoder;
+        _time = time ?? TimeProvider.System;
 
         try
         {
@@ -228,7 +244,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
             throw;
         }
 
-        Stream = new EncodedStream(source.Id, source.Number, () => _h264.Config, RequestKeyFrame);
+        Stream = new EncodedStream(source.Id, source.Number, () => _h264.Config, RequestKeyFrame, () => LiveConfig, () => _live?.RequestKeyFrame());
         _captureThread = NewThread(CaptureLoop, $"{source.Id}-capture");
         _h264Thread = NewThread(H264Loop, $"{source.Id}-h264");
         _jpegThread = NewThread(JpegLoop, $"{source.Id}-jpeg");
@@ -236,6 +252,12 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
     /// <summary>Raised for every H.264 frame, in order.</summary>
     public event Action<EncodedVideoFrame>? FrameEncoded;
+
+    /// <summary>
+    /// Raised for every H.264 frame of the live encoder (<see cref="SetLiveTarget"/>), in order, for
+    /// viewers on slow networks only: on its thread, or a hardware encoder's event thread.
+    /// </summary>
+    public event Action<EncodedVideoFrame>? LiveFrameEncoded;
 
     /// <summary>Raised for every JPEG picture, in order, on the JPEG thread.</summary>
     public event Action<JpegFrame>? JpegEncoded;
@@ -269,6 +291,15 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
     /// <summary>Whether the H.264 encoder running now is a hardware one.</summary>
     public bool EncoderIsHardware => _h264.IsHardware;
+
+    /// <summary>The settings of the live encoder for viewers on slow networks, while one runs and has had a picture; null otherwise.</summary>
+    public H264EncoderConfig? LiveConfig => _live?.Config;
+
+    /// <summary>Whether a live encoder runs for this stream (one no longer wanted runs on for a while).</summary>
+    public bool IsLiveEncoding => _live is { Finished: false };
+
+    /// <summary>Pictures the live encoder running now had no room for, being behind.</summary>
+    internal long LiveFramesDropped => _live?.FramesDropped ?? 0;
 
     /// <summary>The time between frames at the frame rate asked for, in 100-ns ticks.</summary>
     private long FrameInterval => MediaClock.TicksPerSecond / FrameRate;
@@ -344,6 +375,55 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// </summary>
     public void SetBitrate(int? bitrateBps) => _h264.SetBitrate(bitrateBps);
 
+    /// <summary>
+    /// Says what the stream's viewers on slow networks should get from a live encoder
+    /// (<see cref="LiveEncoder"/>): a bit rate, which starts one if none runs, or null when none of
+    /// them needs one, after which it stops by itself (<see cref="LiveEncoder.StopDelay"/>). It is
+    /// fed the pictures the stream's own encoder gets, and never touches that encoder; its frames
+    /// come out of <see cref="LiveFrameEncoded"/>. A stream whose live encoder failed gets no
+    /// other. Called by the capture session's update thread, about once a second.
+    /// </summary>
+    public void SetLiveTarget(int? bitrateBps)
+    {
+        lock (_liveLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            LiveEncoder? live = _live;
+            if (live is { Finished: true })
+            {
+                _liveFailed |= live.Failed;
+                _live = null;
+                live.Dispose();
+                live = null;
+            }
+
+            if (bitrateBps is not { } bitrate)
+            {
+                live?.SetTarget(null);
+                return;
+            }
+
+            if (live is null)
+            {
+                if (_liveFailed || !_started)
+                {
+                    return;
+                }
+
+                live = new LiveEncoder(_capturer.Name, () => _h264.Config, _settings.Encoder, _createEncoder, _time, bitrate, frame => LiveFrameEncoded?.Invoke(frame));
+                live.Start();
+                _live = live;
+                Log.Debug($"{_capturer.Name}: a live encoder starts for viewers on slow networks, at {bitrate / 1000} kbit/s.");
+            }
+
+            live.SetTarget(bitrate);
+        }
+    }
+
     /// <summary>Changes the JPEG pictures' quality, 1-100, from the next picture on.</summary>
     public void SetJpegQuality(int quality) => _jpegQuality = quality;
 
@@ -351,7 +431,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
     public void RequestKeyFrame() => _h264.RequestKeyFrame();
 
     /// <summary>The running totals so far. Any thread.</summary>
-    public VideoStats GetStats() => _counts.Snapshot(_h264.DroppedInputs);
+    public VideoStats GetStats() => _counts.Snapshot(_h264.DroppedInputs) with { LiveEncoding = IsLiveEncoding };
 
     /// <summary>
     /// Stops the threads and disposes the encoders and the source. Blocks while each thread stops,
@@ -391,6 +471,16 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
         Interlocked.Exchange(ref _jpegPending, null)?.Release();
 
+        // Nothing feeds the live encoder any more; it goes before the stream's own, whose
+        // last frames then reach the recording without waiting for it.
+        LiveEncoder? live;
+        lock (_liveLock)
+        {
+            live = _live;
+            _live = null;
+        }
+
+        live?.Dispose();
         _h264.Dispose();
         Com.Release(_lastConverted);
         _lastConverted = null;
@@ -649,24 +739,9 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
     /// <summary>
     /// A new sample around the buffer of an earlier one, with a time of its own. The buffer is only
-    /// read from once the converter has filled it, so samples can share it.
+    /// read from once the converter has filled it, so samples (and encoders) can share it.
     /// </summary>
-    private static IMFSample* Repeat(IMFSample* earlier, long timestamp, long duration)
-    {
-        IMFMediaBuffer* buffer = null;
-        Mf.Check(earlier->GetBufferByIndex(0, &buffer), "IMFSample.GetBufferByIndex");
-        try
-        {
-            IMFSample* sample = Mf.CreateSample(buffer);
-            sample->SetSampleTime(timestamp);
-            sample->SetSampleDuration(duration);
-            return sample;
-        }
-        finally
-        {
-            Com.Release(buffer);
-        }
-    }
+    private static IMFSample* Repeat(IMFSample* earlier, long timestamp, long duration) => Mf.ShareBuffer(earlier, timestamp, duration);
 
     /// <summary>
     /// A sample holding a copy of the picture just taken, with the redactions painted over it, or of
@@ -710,6 +785,21 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 }
 
                 long convertedAt = Stopwatch.GetTimestamp();
+
+                // The live encoder, if one runs, gets the same picture, in a sample of its own around
+                // the same buffer, before the stream's encoder takes this one; it never waits.
+                if (_live is { Finished: false } live)
+                {
+                    if (live.WantsFrame)
+                    {
+                        live.Offer(Repeat(converted, timestamp, _h264.Config.FrameDuration), timestamp);
+                    }
+                    else
+                    {
+                        live.Skipped();
+                    }
+                }
+
                 _h264.Encode(converted);
 
                 Interlocked.Add(ref _counts.ConvertTicks, convertedAt - started);

@@ -166,6 +166,10 @@ internal sealed class Options
                 (o, name, value) => o.AllowedOrigins.Add(ParseText(name, value).TrimEnd('/')), o => o.AllowedOrigins.Clear()),
             Value("--stun", "<url>", "STUN server, e.g. stun:stun.l.google.com:19302",
                 (o, name, value) => o.Stun = ParseText(name, value)),
+            Switch("--congestion-control", "Send WebRTC viewers each stream as it is recorded, as fast as it comes, whatever their network takes. Without this, each viewer's video is paced to what its network takes, and a viewer whose network cannot take a stream gets it from a second encoder at a lower bit rate (and size or frame rate); the recording stays as it is.",
+                (o, on) => o.CongestionControl = on, shownOff: true),
+            Value("--max-live-encoders", "<n>", "The most of those second encoders running at once (default: one for each stream that needs one); 0 for none, when viewers on slow networks get the stream as it is, paced, with frames left out when it does not fit. Each takes CPU, or a hardware encoder's session.",
+                (o, name, value) => o.MaxLiveEncoders = ParseInt(name, value, 0, 100)),
             Switch("--stream", "Do not start streaming at launch (a viewer can start it)", (o, on) => o.Stream = on, shownOff: true),
             Switch("--remote-control", "Viewers may watch but not control the capture", (o, on) => o.RemoteControl = on, shownOff: true),
             Switch("--server", "Do not listen at all: record only", (o, on) => o.Server = on, shownOff: true),
@@ -202,6 +206,16 @@ internal sealed class Options
             Switch("-h|--help|-?|/?", "Show this help", (o, on) => o.Help = on, commandLineOnly: true),
             Switch("--version", "Show the version and the commit it was built from", (o, on) => o.ShowVersion = on, commandLineOnly: true),
         ]),
+    ];
+
+    /// <summary>
+    /// Options for the end-to-end test only: the parser knows them, but the help does not show them
+    /// and the configuration file cannot hold them.
+    /// </summary>
+    private static readonly Option[] TestOptions =
+    [
+        Value("--test-rtcp-loss", "<percent>", "Count every receiver report from a WebRTC viewer as saying at least this much of the video was lost, as on a network that loses it, to test congestion control.",
+            (o, name, value) => o.TestRtcpLoss = ParseDouble(name, value, 0, 100) / 100, commandLineOnly: true),
     ];
 
     /// <summary>Each option by each of its names, the --no- forms of the on/off options included.</summary>
@@ -409,6 +423,21 @@ internal sealed class Options
     /// <summary>Whether streaming to viewers starts at launch; with --no-stream, a viewer can start it.</summary>
     public bool Stream { get; private set; } = true;
 
+    /// <summary>Whether WebRTC viewers' video is paced to their networks, and reduced for slow ones; --no-congestion-control sends it as it comes.</summary>
+    public bool CongestionControl { get; private set; } = true;
+
+    /// <summary>--max-live-encoders: the most live encoders for viewers on slow networks running at once; null for one for each stream.</summary>
+    public int? MaxLiveEncoders { get; private set; }
+
+    /// <summary>
+    /// --test-rtcp-loss, for tests only and not in the help: every receiver report from a WebRTC
+    /// viewer counts as saying at least this share of the packets (0 to 1) was lost.
+    /// </summary>
+    public double TestRtcpLoss { get; private set; }
+
+    /// <summary>How WebRTC viewers' sessions cope with slow networks, as these options set it.</summary>
+    public CongestionSettings ToCongestionSettings() => new(CongestionControl, TestRtcpLoss);
+
     /// <summary>Whether viewers may control the capture; with --no-remote-control they may only watch.</summary>
     public bool RemoteControl { get; private set; } = true;
 
@@ -607,7 +636,7 @@ internal sealed class Options
     private static Dictionary<string, (Option, bool)> IndexByName()
     {
         var index = new Dictionary<string, (Option, bool)>(StringComparer.Ordinal);
-        foreach (Option option in Groups.SelectMany(group => group.Options))
+        foreach (Option option in Groups.SelectMany(group => group.Options).Concat(TestOptions))
         {
             foreach (string name in option.Names)
             {

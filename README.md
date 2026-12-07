@@ -122,6 +122,7 @@ change one; `capture --help` lists every option, those that only make sense on t
   "copyTo": "\\\\fileserver\\recordings\\%COMPUTERNAME%", // move each finished file there; see Running unattended
   "record": true,                // start recording at launch
   "stream": true,                // start streaming at launch
+  "congestionControl": true,     // fit each WebRTC viewer's video to its network; see On a slow network
   "bind": "127.0.0.1",
   "port": 8081,
   "redact": ["1:0,1040,1920,40/gray"], // areas always hidden (black, white, gray or blur); see Privacy
@@ -830,6 +831,42 @@ organisation's, or a public one); a self-signed one makes them warn, which is ac
 test but teaches people to click warnings away. A certificate that cannot be opened stops the
 capture client at startup with exit code 2, saying why; one that has expired is warned about.
 
+### On a slow network
+
+Over WebRTC, what each viewer is sent follows what its network takes; the recording is never
+changed for a viewer. The capture client works this out for each viewer from what its browser
+reports about the video it receives, about once a second: how much of it was lost, and the round
+trip (the time from the capture client to the browser and back). When more than a tenth of the packets are lost, or the round trip grows well beyond its lowest (a
+queue building up on the way, as on a busy Wi-Fi or WAN link), the estimate goes down; when
+neither, it goes up again by about 8% a second, up to what the streams take as they are recorded.
+
+- Each viewer's video goes out at a steady rate a little above that estimate, rather than each
+  picture in one burst, so that a key frame does not overflow a slow link. A picture that would
+  have to wait more than half a second is left out, and that stream starts again for the viewer
+  at its next key frame, which is asked for.
+- When a viewer's network cannot take a stream as it is recorded (the estimate falls below 85% of
+  it), the capture client starts a second encoder for that stream, for the viewers that need it,
+  at the lowest bit rate any of them takes. When the bit rate is low for the picture's size, it
+  encodes at half the width and height, or a quarter; lower still, at half the frame rate, or a
+  quarter. The viewer is switched to it at its next key frame, and back to the stream as it is
+  recorded once its network has recovered: after at least 10 seconds, and twice as long each time
+  the full stream proved too much again soon after. The second encoder shows exactly what the
+  recording shows (the same redactions, the same PAUSED card), and stops 10 seconds after no
+  viewer needs it. If it falls behind, it leaves pictures out; it never holds up the recording.
+- The second encoder takes a hardware encoder if one is free, otherwise the software encoder,
+  which costs CPU: for a busy 1920×1080 picture at 30 fps, measured on a development PC, about
+  half a core while it encodes at the full size, a third at half the width and height, and an
+  eighth at a quarter (it converts no picture of its own: it scales the stream's).
+  `--max-live-encoders <n>` (`"maxLiveEncoders"`) caps how many run at once (one for each stream
+  unless set); with 0, a viewer on a slow network gets the stream as it is recorded, paced, with
+  pictures left out where they do not fit.
+- The viewer's Video panel shows under Network what its network is reckoned to take of the
+  streams it shows, and whether they are sent full or reduced; a tile sent reduced says so after
+  its size and bit rate. The capture client's log says when a viewer is switched to a reduced
+  stream and back.
+- `--no-congestion-control` (`"congestionControl": false`) turns all of this off: every viewer is
+  sent each stream as it is recorded, as fast as it comes, which suits a LAN.
+
 ### People with tokens of their own
 
 With one shared token, the logs can only say that "a viewer" did something. To have them say who,
@@ -1045,7 +1082,11 @@ title say it is watched). In the browser console, `captureOverview.tiles` says w
   are turned down together rather than distorted; one device that is itself clipping stays so.
 - A playback device is recorded as what Windows sends to it; a device nothing is playing on
   records silence.
-- WebRTC sending has no congestion control: it suits a LAN, not a constrained link.
+- WebRTC congestion control (see [On a slow network](#on-a-slow-network)) works from the
+  browsers' receiver reports, about once a second: it does not use transport-wide congestion
+  control feedback or the browser's own estimate (REMB), and does not probe for more, so it reacts
+  to a link that has become slower in a second or two, not at once, and comes back to the full
+  stream by growing its estimate, not by measuring.
 - The overview of several PCs gets one JPEG picture a second from each PC, at the PC's JPEG
   quality and full size (a 1920×1080 screen at quality 75 is roughly 100-200 KB a picture, so about
   1-2 Mbit/s for each PC), and the PC encodes JPEG pictures at its frame rate while the overview

@@ -162,7 +162,7 @@ internal sealed class StatusLine : IDisposable
     /// "screen1 29.8 fps, capture 7.1 ms, copy 1.2 ms, H.264 2400 kbit/s (convert 3.0 ms, encode
     /// 9.2 ms, deliver 0.4 ms, 45 ms behind)", or null if it captured nothing. Every time is an
     /// average per frame over the interval; "behind" is how long after its capture a frame came
-    /// out of the encoder.
+    /// out of the encoder. A stream with a live encoder for viewers on slow networks says so at the end.
     /// </summary>
     internal static string? DescribeStream(string id, VideoStats stats, VideoStats last, double seconds)
     {
@@ -196,6 +196,11 @@ internal sealed class StatusLine : IDisposable
         if (dropped > 0)
         {
             line += $", dropped {dropped}";
+        }
+
+        if (stats.LiveEncoding)
+        {
+            line += ", and a second encoder for slow networks";
         }
 
         return line;

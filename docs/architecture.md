@@ -109,6 +109,71 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   capture. Its sound is not part of the stream: a camera's microphone is one more recording device
   under Audio devices.
 
+## WebRTC viewers on slow networks
+
+A stream has one encoder, whose frames go to the recording and to every WebRTC viewer as they are.
+Congestion control (off with `--no-congestion-control`) changes only what each viewer is sent,
+never that encoder, its settings or what the recording gets:
+
+```
+capture thread ─► H.264 queue ─► H.264 thread: convert to NV12 ─┬─► the stream's encoder ─┬─► MP4
+  (redactions,                                                  │                         └─► WebRTC viewers that take it
+   PAUSED card)                                                 └─► live encoder (while a viewer needs it): its own thread,
+                                                                    scaled NV12 → H.264 at a lower bit rate ──► the other viewers
+each viewer's WebRTC session:
+  browser's RTCP receiver reports ─► CongestionController ─► estimate ─► VideoPacer rate, TrackSwitch wanted
+  frames of either encoder ─► TrackSwitch (one encoder per track, switching at key frames) ─► VideoPacer ─► pacing thread ─► RTP
+```
+
+- **The estimate** (`CongestionController`, one per viewer's session in `WebRtcPeer`) comes from
+  what the browser sends back about the video: each RTCP receiver report's share of packets lost
+  and the round trip (from the LSR and DLSR of the report, RFC 3550 6.4.1). More than 10% lost cuts the estimate by half the share lost, a
+  round trip far above the lowest of the last 30 seconds cuts it by 15% (each at most once a round
+  trip and 300 ms); under 2% lost with the round trip not rising, it grows by 8% a second. It
+  stays between 150 kbit/s and the ceiling: the bit rates of the streams the viewer is sent, and
+  64 kbit/s for the sound. Each stream's share of it is in proportion to its bit rate.
+  Neither REMB nor transport-wide congestion control feedback (TWCC) is used. SIPSorcery 10.0.17
+  parses both, but sends no transport-wide sequence numbers (its offer lists `transport-cc` without
+  the header extension), so TWCC never comes. Browsers do send REMB when the offer asks for it
+  (`goog-remb`), but their REMB follows what they receive: it starts near 300 kbit/s and sinks to
+  the little a still screen is sent, and only a sender that probes for more can use it. Taken as a
+  cap, even only when below what was sent, it brought viewers on the same PC down to the floor.
+- **Pacing** (`VideoPacer`): each frame is packetized when it comes, and its packets queued; a
+  thread of the session's own sends them at 1.5 times the estimate (less the sound), at most 10 ms'
+  worth at a time. A frame that would wait more than 500 ms behind those queued is dropped, with
+  what its track has waiting, and the track waits for a key frame (`TrackSwitch.WaitingForKeyFrame`,
+  as after a pause), which is asked for: of a live encoder at most every half second, of the
+  stream's own encoder at most every two seconds, as each costs the recording a key frame. A key
+  frame is never dropped, and takes the place of what its track has waiting.
+- **The live encoder** (`LiveEncoder`, through `VideoPipeline.SetLiveTarget`): when the estimate of
+  a viewer falls below 85% of its ceiling, its session wants the reduced streams
+  (`WebRtcPeer.LiveTargets`). The capture session's update thread asks the server about once a
+  second for the lowest share any such viewer has of each stream (`StreamServer.LiveTargets`), and
+  starts or retunes that stream's live encoder, up to `--max-live-encoders` streams. It is fed the
+  NV12 picture the stream's own encoder gets, in a sample of its own around the same buffer, by the
+  H.264 thread, which never waits for it: one picture waits at most, and the rest are dropped. So
+  it has exactly the redactions and the PAUSED card the recording has (`StreamPrivacy` paints them
+  on the capture thread, before the H.264 queue). It encodes at the bit rate asked for, at half
+  the width and height (or a quarter) when that gives fewer than 0.035 bits a pixel a frame, then
+  at half the frame rate (`LiveEncoding`); it takes a new bit rate at most every two seconds down
+  and every five seconds up, and only a change of a fifth or more, each with a new encoder (and so a
+  key frame). It chooses its encoder as the stream's does (`H264EncoderSlot`: hardware if one
+  works, else software, with the same fallback); if it fails, it says so once, and its viewers stay
+  on the stream as it is, paced. It stops ten seconds after no viewer wants it.
+- **Switching** (`TrackSwitch`): a viewer's track keeps its SSRC and payload type, and carries the
+  frames of one encoder at a time: it goes over to the other at a key frame of it, whose SPS and
+  PPS (`ParameterSets` puts them in every key frame) start the browser's decoder afresh at the
+  other size. Its RTP time is the capture time, as before, but never goes back: a live encoder's
+  first frames can be a frame behind the stream's own. Back to the full stream takes the estimate
+  at 95% of the ceiling for at least 10 seconds after the switch, twice that each time the full
+  stream proved too much again within 30 seconds (up to a minute). A track whose live encoder
+  no longer runs (stopped, or failed) goes back to the full stream at its next key frame; one
+  whose live encoder only pauses (while a new one is set up for another bit rate) stays, unless
+  nothing comes of it for ten seconds.
+- **What it says**: each viewer's state has `webRtc` (see [protocol.md](protocol.md)), which the
+  page shows in its Video panel; the log says when a track is switched, each way; `/metrics` has
+  `capture_live_encoder` for each stream, and `--stats` says when a stream has one.
+
 ## The recordings' files
 
 The fragmented MP4 files (`--container fmp4`, the default) are written by the program itself, box

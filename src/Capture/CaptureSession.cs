@@ -159,7 +159,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             {
                 _viewerToken = FullToken(options);
                 var settings = new StreamSettings(
-                    options.Bind, options.Port, options.AllowedOrigins, options.Stun, options.Profile, options.RemoteControl, _viewerToken, options.ViewToken, certificate, people);
+                    options.Bind, options.Port, options.AllowedOrigins, options.Stun, options.Profile, options.RemoteControl, _viewerToken, options.ViewToken, certificate, people, options.ToCongestionSettings());
                 StreamingState initial = options.Stream ? StreamingState.Streaming : StreamingState.Stopped;
                 _server = new StreamServer(settings, this, initial, options.VideoMode, _audio is not null);
                 _server.Changed += OnStateChanged;
@@ -771,6 +771,9 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             _recorder.WriteVideo(id, frame);
             _server?.SendVideo(id, frame);
         };
+
+        // The live encoder's frames are for viewers on slow networks, never for the recording.
+        pipeline.LiveFrameEncoded += frame => _server?.SendVideo(id, frame, reduced: true);
         pipeline.JpegEncoded += frame => _server?.SendPicture(id, frame);
         if (pipeline.Source.Kind == SourceKind.Camera)
         {
@@ -1037,6 +1040,31 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         }
 
         _audio?.SetActive(_recorder.WantsAudio || (_server?.WantsAudio ?? false));
+        UpdateLiveEncoders(pipelines);
+    }
+
+    /// <summary>
+    /// Tells each stream what its live encoder should make for the WebRTC viewers whose networks
+    /// cannot take it as it is (<see cref="StreamServer.LiveTargets"/>), up to --max-live-encoders
+    /// streams at once, in the order of the streams; the others get none, and their viewers the
+    /// stream as it is, paced. Runs on the update thread only, at least once a second.
+    /// </summary>
+    private void UpdateLiveEncoders(VideoPipeline[] pipelines)
+    {
+        IReadOnlyDictionary<string, int> targets = _server?.LiveTargets() ?? new Dictionary<string, int>();
+        int allowed = _options.MaxLiveEncoders ?? int.MaxValue;
+        foreach (VideoPipeline pipeline in pipelines)
+        {
+            if (targets.TryGetValue(pipeline.Id, out int bitrate) && allowed > 0)
+            {
+                allowed--;
+                pipeline.SetLiveTarget(bitrate);
+            }
+            else
+            {
+                pipeline.SetLiveTarget(null);
+            }
+        }
     }
 
     private void BroadcastState()

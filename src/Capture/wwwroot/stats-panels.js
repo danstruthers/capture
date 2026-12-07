@@ -7,12 +7,12 @@ import { EMPTY, formatBitRate, formatBytes, formatCount, formatDuration, formatF
 import { role } from './role.js';
 import { session } from './session.js';
 import { socketMediaFlows } from './socket-media.js';
-import { measureControlOnly, measurePeer, measureSocketMedia, summarizeVideo } from './stats.js';
+import { describeDelivery, measureControlOnly, measurePeer, measureSocketMedia, summarizeDelivery, summarizeVideo } from './stats.js';
 import { tiles } from './tiles.js';
 import { popouts, videoMode } from './watch.js';
 
 const STAT_FIELDS = {
-  video: ['Streams', 'Codec', 'Frame rate', 'Bit rate', 'Frames shown', 'Frames dropped', 'Key frames', 'Packets lost', 'Jitter'],
+  video: ['Streams', 'Codec', 'Frame rate', 'Bit rate', 'Frames shown', 'Frames dropped', 'Key frames', 'Packets lost', 'Jitter', 'Network'],
   audio: ['Codec', 'Bit rate', 'Packets received', 'Packets lost', 'Buffered'],
   connection: ['Transport', 'Route', 'Round trip', 'Received', 'Connected for'],
 };
@@ -35,6 +35,8 @@ const statCells = {};
  * @property {Object<string, number>} zoom   each tile's zoom, by stream id
  * @property {Object<string, import('./stats.js').StreamStats>} sources   by stream id
  * @property {object|null} video         totals over this window's tiles: streams, codec, framesPerSecond, bitsPerSecond, framesDecoded, ...
+ * @property {object|null} delivery      over WebRTC, how this window's tiles reach it: estimateBitsPerSecond, reduced (the ids of those
+ *                                       sent reduced for its network), streams; null otherwise (summarizeDelivery)
  * @property {import('./stats.js').AudioStats|null} audio     null in a pop-out
  */
 
@@ -69,8 +71,9 @@ export function clearStats() {
   el.level.value = 0;
 }
 
-function showVideoSummary(video) {
+function showVideoSummary(video, delivery) {
   showStats('video', video && {
+    'Network': describeDelivery(delivery, formatBitRate) ?? EMPTY,
     'Streams': String(video.streams),
     'Codec': video.codec,
     'Frame rate': formatFrameRate(video.framesPerSecond),
@@ -83,11 +86,12 @@ function showVideoSummary(video) {
   });
 }
 
-function showTileInfo(perSource) {
+function showTileInfo(perSource, delivery) {
   for (const [id, tile] of tiles) {
     const stats = perSource[id];
+    const reduced = delivery?.reduced.includes(id) ? ' · reduced for this network' : '';
     tile.setInfo(stats?.width
-      ? `${stats.width} × ${stats.height} · ${formatFrameRate(stats.framesPerSecond)} · ${formatBitRate(stats.bitsPerSecond)}`
+      ? `${stats.width} × ${stats.height} · ${formatFrameRate(stats.framesPerSecond)} · ${formatBitRate(stats.bitsPerSecond)}${reduced}`
       : '');
   }
 }
@@ -125,15 +129,16 @@ export async function pollStats(s) {
       return; // a newer connection, or the WebRTC connection went away while it was asked
     }
 
+    // Read after the wait for the statistics, so that the snapshot describes one moment.
+    const state = s.state;
+
     const video = summarizeVideo(found.sources, [...tiles.keys()]);
-    showVideoSummary(video);
-    showTileInfo(found.sources);
+    const delivery = found.state ? summarizeDelivery(state?.webRtc, [...tiles.keys()]) : null;
+    showVideoSummary(video, delivery);
+    showTileInfo(found.sources, delivery);
     showAudioStats(found.audio);
     el.level.value = found.level;
     showConnectionStats(found.connection);
-
-    // Read after the wait for the statistics, so that the snapshot describes one moment.
-    const state = s.state;
 
     /** @type {StatsSnapshot} */
     s.snapshot = {
@@ -148,6 +153,7 @@ export async function pollStats(s) {
       zoom: Object.fromEntries([...tiles].map(([id, tile]) => [id, Math.round(tile.zoom.scale * 100) / 100])),
       sources: found.sources,
       video,
+      delivery,
       audio: found.audio,
     };
   } finally {

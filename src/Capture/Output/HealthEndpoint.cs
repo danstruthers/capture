@@ -166,6 +166,7 @@ internal static class HealthEndpoint
         Counter("capture_encoded_bytes_total", "H.264 bytes encoded.", stats => stats.BytesEncoded);
         Counter("capture_jpeg_frames_total", "JPEG pictures encoded.", stats => stats.JpegFrames);
         Counter("capture_jpeg_bytes_total", "JPEG bytes encoded.", stats => stats.JpegBytes);
+        Metric("capture_live_encoder", "gauge", "1 while a second encoder runs for the stream, for WebRTC viewers on slow networks.", streams.Select(stream => ($"stream=\"{stream.Id}\"", stream.Stats.LiveEncoding ? 1.0 : 0.0)));
         return text.ToString();
     }
 

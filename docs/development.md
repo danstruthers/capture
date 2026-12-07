@@ -64,6 +64,27 @@ decoder as it went in), the offer (Opus first, as `opus/48000/2`, then G.711), a
 SIPSorcery peer on 127.0.0.1 in the browser's place, that a session whose browser takes Opus is
 sent Opus packets 960 apart in RTP time, and one whose browser takes only G.711 is sent G.711.
 
+Congestion control is tested in layers, on clocks the tests move themselves. The estimate
+(`CongestionControllerTests`): loss and round trips give the expected cuts and growth, the floor
+and the ceiling, and the hysteresis between the full and the reduced streams. The
+pacer (`VideoPacerTests`): a key frame spread out at the pacing rate, frames that would wait too
+long dropped with what their track had waiting, key frames never. The switch between the two
+encoders (`TrackSwitchTests`): only at a key frame of the one gone to, back on recovery, and back to
+the full stream when the live encoder stops. The live encoder (`LiveEncoderTests`, with the real
+converter and software encoder, decoding what it makes with the Microsoft H.264 decoder,
+`TestDecoder`): the size and frame rate for a bit rate; that it starts, follows the bit rate and
+stops after its delay, while the stream's own encoder and the file recorded from it stay as they
+were; that a redaction and the PAUSED card reach it; and that when it falls behind it drops
+pictures and holds up neither the capture nor the recording. A viewer's session
+(`WebRtcCongestionTests`): RTCP receiver reports, made as a browser sends them, drive the estimate
+with their loss and their round trip; and, with a SIPSorcery peer in the browser's place, a viewer
+reported to lose packets gets the live encoder's frames from its key frame on, and the full ones
+again from a full key frame once it has recovered. The end-to-end test runs a capture client of
+its own with `--test-rtcp-loss 50`, an option for tests only that the help does not show (every
+receiver report from the browser counts as saying half the video was lost), and checks that Edge
+is switched to a smaller stream and goes on decoding it, and that the recording has the stream at
+its full size.
+
 The capture session is tested on a stand-in machine (`FakeSessionHost`: screens and a camera that
 exist only in the test, with the real encoder and recorder): a layout change, and the recording
 carrying on in new files; a layout that cannot be set up being refused with nothing changed; a
@@ -192,7 +213,8 @@ src/Capture/              the capture client
   Video/                  screens, regions and windows (CaptureArea, ScreenCapturer, WindowCapturer),
                           desktop duplication and GDI, HDR conversion, cameras (CameraCapturer,
                           CameraReader), conversion and scaling, H.264 encoders and JPEG, the video
-                          pipeline (VideoPipeline.cs), the PAUSED card, redaction boxes and blur
+                          pipeline (VideoPipeline.cs) and its live encoder for slow networks (LiveEncoder.cs),
+                          the PAUSED card, redaction boxes and blur
   Audio/                  audio devices and their selection (AudioDeviceSupervisor.cs), recording-device and
                           loopback sources, the timeline, the mixer (AudioMixer.cs), the limiter, the
                           resampler, the garbler, the AAC and Opus encoders
@@ -201,7 +223,8 @@ src/Capture/              the capture client
                           names, retention and --copy-to (RecordingOffload.cs), encryption (--encrypt-to:
                           EncryptedFile.cs, RecordingSink.cs, EncryptionRecipient.cs); the web server
                           (StreamServer.cs: Kestrel; ServerCertificate.cs: TLS), the HTTP endpoints, one connection per viewer
-                          (ViewerConnection.cs), WebRTC sessions and RTP; the protocol (ViewerProtocol.cs,
+                          (ViewerConnection.cs), WebRTC sessions (WebRtcPeer.cs) and RTP, congestion control
+                          (CongestionController.cs, VideoPacer.cs, TrackSwitch.cs); the protocol (ViewerProtocol.cs,
                           ViewerMessages.cs, ViewerRequests.cs); tokens and origins (ViewerAccess.cs); the
                           people file (PeopleList.cs, read again as it changes by PeopleFile.cs)
     Storage/              where --copy-to puts the files: IRecordingStore and a store for each kind

@@ -182,6 +182,13 @@
   // A STUN server for WebRTC, for viewers behind NAT. None unless set.
   // "stun": "stun:stun.l.google.com:19302",
 
+  // WebRTC viewers' video is paced to what each one's network takes, and one whose network cannot
+  // take a stream gets it from a second encoder, at a lower bit rate; the recording stays as it
+  // is. false sends every viewer each stream as it is recorded, as before. "maxLiveEncoders" caps
+  // how many of those second encoders run at once (one for each stream unless set; 0 for none).
+  // "congestionControl": true,
+  // "maxLiveEncoders": 2,
+
   // A secret viewers have to give, in the address they open: http://host:8081/?token=...
   // 8-128 letters, digits and - . _ ~. Listening beyond this PC always takes one; without this
   // line a new one is made up at each start.

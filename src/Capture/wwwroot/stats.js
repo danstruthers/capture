@@ -88,6 +88,39 @@ export function summarizeVideo(perSource, shownIds) {
 }
 
 /**
+ * How the streams shown in this window (<shownIds>) reach it over WebRTC, from the state's webRtc
+ * (one entry per stream the capture client sends this window): what its network is reckoned to
+ * take of them, and which of them it gets reduced for that network. Null when the state says
+ * nothing (JPEG mode, no session, or the capture client runs without congestion control).
+ */
+export function summarizeDelivery(webRtc, shownIds) {
+  if (!Array.isArray(webRtc)) {
+    return null;
+  }
+  const shown = webRtc.filter((stream) => shownIds.includes(stream.source));
+  if (shown.length === 0) {
+    return null;
+  }
+  return {
+    estimateBitsPerSecond: shown.reduce((sum, stream) => sum + stream.estimateKbps * 1000, 0),
+    reduced: shown.filter((stream) => stream.reduced).map((stream) => stream.source),
+    streams: shown.length,
+  };
+}
+
+/** The Video panel's Network line: what the network takes, and "reduced" when the capture client sends less than it records. */
+export function describeDelivery(delivery, formatBitRate) {
+  if (!delivery) {
+    return undefined;
+  }
+  const rate = formatBitRate(delivery.estimateBitsPerSecond);
+  if (delivery.reduced.length === 0) {
+    return `${rate}, full`;
+  }
+  return delivery.streams === 1 ? `${rate}, reduced` : `${rate}, ${delivery.reduced.length} of ${delivery.streams} reduced`;
+}
+
+/**
  * What one statistics poll found, whichever way the media came: each source of statistics below
  * (measureControlOnly, measureSocketMedia, measurePeer) fills one of these, and pollStats shows it.
  * A number not known yet is left out (a rate needs two polls), and its panel shows a dash.

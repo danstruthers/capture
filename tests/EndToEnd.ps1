@@ -1042,6 +1042,64 @@ function Test-Reconnecting {
     }
 }
 
+# The width and height of the video in an MP4 file: those of its first H.264 sample entry (avc1, in
+# the stsd box: "avc1" is a brand in the ftyp box too), 24 bytes into its fields; null if it has none.
+function Get-Mp4VideoSize([string]$path) {
+    $bytes = [IO.File]::ReadAllBytes($path)
+    $text = [Text.Encoding]::ASCII.GetString($bytes)
+    $stsd = $text.IndexOf('stsd', [StringComparison]::Ordinal)
+    $at = if ($stsd -ge 0) { $text.IndexOf('avc1', $stsd, [StringComparison]::Ordinal) } else { -1 }
+    if ($at -lt 0) { return $null }
+    $fields = $at + 4 + 24
+    [pscustomobject]@{ Width = $bytes[$fields] * 256 + $bytes[$fields + 1]; Height = $bytes[$fields + 2] * 256 + $bytes[$fields + 3] }
+}
+
+# Checks congestion control on a capture client of its own, recording the whole desktop, whose
+# viewers' networks look as if they lost half the video: a test-only option, not in the help
+# (--test-rtcp-loss), makes every receiver report from the browser count as saying so. The viewer
+# is switched to the stream's live encoder, at a lower bit rate and then a smaller size, and its
+# browser goes on decoding; the recording is the stream as it is, at its full size.
+function Test-CongestionControl {
+    Write-Host 'A viewer on a network that loses packets (congestion control)'
+    $port = $CapturePort + 2
+    $folder = Join-Path $work 'congested'
+    $log = Join-Path $work 'congested.log'
+    $process = Start-Capture @('--config', $config, '--port', $port, '--layout', 'desktop', '--no-audio', '--output-dir', $folder, '-o', 'congested.mp4', '--stats', '0', '--duration', '180', '--token', $token, '--encoder', $Encoder, '--test-rtcp-loss', '50') $log
+    $script:processes += $process
+    $tab = $null
+    $full = $null
+    try {
+        Wait-Port $port $process
+        $url = "http://localhost:$port/?token=$token"
+        $tab = Invoke-RestMethod -Method Put "http://127.0.0.1:$DebugPort/json/new?$([Uri]::EscapeDataString($url))"
+        if (-not (Connect-Page 'congested' "http://localhost:$port/?token=*")) { throw 'The viewer page of the capture client with a lossy network did not open.' }
+        Assert-Eventually 'the page plays the desktop over WebRTC' "${stats}?.sources?.desktop?.framesDecoded > 10" 30
+        $full = Get-Js "JSON.stringify($state.sources[0])" | ConvertFrom-Json
+        Assert-Eventually 'the capture client sends it reduced for its network, at a lower bit rate' "$state.webRtc?.[0]?.reduced === true && $state.webRtc[0].bitrateKbps < $($full.bitrateKbps)" 40
+        Assert-Eventually 'the browser decodes it at a smaller size' "$stats.sources.desktop.width < $($full.videoWidth) && $stats.sources.desktop.height < $($full.videoHeight)" 60
+        Assert-Eventually 'the page says so' "$stats.delivery?.reduced?.includes('desktop') && document.getElementById('video-stats').textContent.includes('reduced')" 10
+        $decoded = [int](Get-Js "$stats.sources.desktop.framesDecoded")
+        Start-Sleep -Seconds 3
+        $later = [int](Get-Js "$stats.sources.desktop.framesDecoded")
+        Assert-That 'and goes on decoding it' ($later -ge $decoded + 5) "$decoded frames decoded, then $later 3 s later"
+        $pageErrors = Get-Js 'captureViewer.errors.join(" / ")'
+        Assert-That 'that page had no JavaScript errors' ([string]::IsNullOrEmpty($pageErrors)) $pageErrors
+    }
+    finally {
+        if ($script:pages['congested']) { $script:pages['congested'].Dispose(); $script:pages.Remove('congested') }
+        if ($tab) { Invoke-RestMethod "http://127.0.0.1:$DebugPort/json/close/$($tab.id)" | Out-Null }
+        Use-Page 'main'
+        Start-Capture @('--stop', '--port', $port) -Wait | Out-Null
+        $process.WaitForExit(15000) | Out-Null
+    }
+
+    $lines = @(Get-Content $log)
+    Assert-That 'the log says once that the viewer gets the desktop reduced' (@($lines | Select-String -SimpleMatch 'which it now gets reduced').Count -eq 1) (@($lines | Select-String 'reduced|in full again') -join ' / ')
+    $recording = Get-ChildItem $folder -Filter '*.mp4' -ErrorAction SilentlyContinue | Select-Object -First 1
+    $size = if ($recording) { Get-Mp4VideoSize $recording.FullName } else { $null }
+    Assert-That 'the recording has the desktop at its full size, as if nobody watched' ($full -and $size -and $size.Width -eq $full.videoWidth -and $size.Height -eq $full.videoHeight) "recording $($recording.Name): $($size.Width)x$($size.Height); the stream $($full.videoWidth)x$($full.videoHeight)"
+}
+
 # Checks that the main page had no JavaScript errors in the whole run.
 function Test-NoPageErrors {
     Use-Page 'main'
@@ -1093,6 +1151,7 @@ try {
     Test-NoControlError
     Test-PageHelpers
     Test-Reconnecting
+    Test-CongestionControl
     Test-NoPageErrors
     Test-StopOption
 
@@ -1108,7 +1167,7 @@ finally {
     Get-CimInstance Win32_Process -Filter "Name = 'msedge.exe'" | Where-Object { $_.CommandLine -like "*$work*" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
-    Complete-Run $work @($captureLog, "$captureLog.err", (Join-Path $work 'capture-2.log'), (Join-Path $work 'capture-2.log.err'), $peopleLog, "$peopleLog.err") $KeepOutput
+    Complete-Run $work @($captureLog, "$captureLog.err", (Join-Path $work 'capture-2.log'), (Join-Path $work 'capture-2.log.err'), $peopleLog, "$peopleLog.err", (Join-Path $work 'congested.log'), (Join-Path $work 'congested.log.err')) $KeepOutput
 }
 
 exit $script:failures

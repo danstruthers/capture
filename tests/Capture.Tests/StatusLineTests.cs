@@ -36,6 +36,14 @@ public sealed class StatusLineTests
     }
 
     [Fact]
+    public void A_stream_with_a_live_encoder_for_slow_networks_says_so()
+    {
+        VideoStats now = Start with { FramesCaptured = 130, CaptureMs = 330, CopyMs = 53, LiveEncoding = true };
+
+        Assert.Equal("screen1 30.0 fps, capture 1.0 ms, copy 0.1 ms, and a second encoder for slow networks", StatusLine.DescribeStream("screen1", now, Start, seconds: 1));
+    }
+
+    [Fact]
     public void A_stream_whose_picture_stood_still_says_how_much_of_the_time()
     {
         VideoStats now = Start with { FramesCaptured = 130, FramesUnchanged = 67, CaptureMs = 330, CopyMs = 53 };

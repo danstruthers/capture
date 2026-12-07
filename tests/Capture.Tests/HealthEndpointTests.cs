@@ -42,12 +42,13 @@ public sealed class HealthEndpointTests
     [Fact]
     public void The_metrics_are_in_the_prometheus_format_with_each_stream_labelled()
     {
-        _status.VideoStats = [("screen1", new VideoStats { FramesCaptured = 120, FramesUnchanged = 100, KeyFrames = 4 })];
+        _status.VideoStats = [("screen1", new VideoStats { FramesCaptured = 120, FramesUnchanged = 100, KeyFrames = 4 }), ("screen2", new VideoStats { LiveEncoding = true })];
 
         string metrics = HealthEndpoint.Metrics(_status, _ => Plenty);
 
         Assert.Contains("# TYPE capture_frames_captured_total counter\ncapture_frames_captured_total{stream=\"screen1\"} 120\n", metrics);
         Assert.Contains("capture_frames_unchanged_total{stream=\"screen1\"} 100\n", metrics);
+        Assert.Contains("# TYPE capture_live_encoder gauge\ncapture_live_encoder{stream=\"screen1\"} 0\ncapture_live_encoder{stream=\"screen2\"} 1\n", metrics);
         Assert.Contains("capture_recording{state=\"stopped\"} 1\n", metrics);
         Assert.Contains($"capture_free_bytes {Plenty}\n", metrics);
         Assert.Contains("capture_problems 0\n", metrics);
