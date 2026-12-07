@@ -17,6 +17,13 @@ internal interface IWindowSource
     WindowInfo? Find(nint handle);
 
     /// <summary>
+    /// Whether the window <paramref name="handle"/> is still there and shown, but cannot be seen for
+    /// now: minimized, on another virtual desktop (cloaked), or of no size. False once it has
+    /// closed, or its program has hidden it, as some do instead of closing.
+    /// </summary>
+    bool HiddenForNow(nint handle);
+
+    /// <summary>
     /// Calls <paramref name="changed"/> (on a thread of the source's) whenever a window may have
     /// appeared, gone, moved, been renamed or come to the foreground, until the result is disposed.
     /// It may be called often, and for changes that matter to nobody.
@@ -91,6 +98,13 @@ internal sealed unsafe class DesktopWindows : IWindowSource
         uint processId = 0;
         GetWindowThreadProcessId(window, &processId);
         return new WindowInfo(handle, Title(window), ProcessName(processId), rect, window == GetForegroundWindow());
+    }
+
+    /// <inheritdoc/>
+    public bool HiddenForNow(nint handle)
+    {
+        var window = (HWND)handle;
+        return IsWindow(window) && IsWindowVisible(window) && (IsIconic(window) || IsCloaked(window) || Bounds(window) is not { IsEmpty: false });
     }
 
     /// <inheritdoc/>

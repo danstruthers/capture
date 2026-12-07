@@ -7,23 +7,34 @@ internal sealed class FakeWindows : IWindowSource
 {
     private readonly object _lock = new();
     private IReadOnlyList<WindowInfo> _windows = [];
+    private HashSet<nint> _hiddenForNow = [];
     private Action? _changed;
 
     /// <summary>A window for <see cref="Show"/>.</summary>
     public static WindowInfo Window(nint handle, string title, string process, DesktopRect rect, bool foreground = false) =>
         new(handle, title, process, rect, foreground);
 
-    /// <summary>Makes these the windows that can be seen, and tells whoever watches.</summary>
+    /// <summary>Makes these the windows that can be seen, and tells whoever watches. Any other is closed (no longer <see cref="HideForNow"/>).</summary>
     public void Show(params WindowInfo[] windows)
     {
         Action? changed;
         lock (_lock)
         {
             _windows = windows;
+            _hiddenForNow = [];
             changed = _changed;
         }
 
         changed?.Invoke();
+    }
+
+    /// <summary>Makes these windows (not among those shown) minimized, or on another desktop: there, but out of sight, until the next <see cref="Show"/>.</summary>
+    public void HideForNow(params nint[] handles)
+    {
+        lock (_lock)
+        {
+            _hiddenForNow = [.. handles];
+        }
     }
 
     public IReadOnlyList<WindowInfo> List()
@@ -39,6 +50,14 @@ internal sealed class FakeWindows : IWindowSource
         lock (_lock)
         {
             return _windows.FirstOrDefault(window => window.Handle == handle);
+        }
+    }
+
+    public bool HiddenForNow(nint handle)
+    {
+        lock (_lock)
+        {
+            return _hiddenForNow.Contains(handle) && !_windows.Any(window => window.Handle == handle);
         }
     }
 

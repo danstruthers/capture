@@ -165,13 +165,17 @@ the screens it overlaps; parts on no screen are black, and an odd width or heigh
 `--window` (`"window"`) makes one window the stream, followed as it moves: a pattern for its title
 (`"*Notepad*"`; `*` and `?` as in the privacy rules), or `"window=<title>; process=<program>"`
 with either or both. The first window that matches, topmost first, is taken, and followed for as
-long as it can be seen and still matches; then the next that matches. The stream keeps the size
-the window has when it begins (1280 × 720 if none can be seen then; `--max-width` and
+long as it is there and still matches; then the next that matches. While it is minimized or on
+another virtual desktop the stream is black with "WINDOW NOT VISIBLE" and its title, and no other
+window is taken, however many match (a second Notepad may hold what is not to be shown): only once
+it has closed (or its program has hidden it, as some do instead of closing) is another taken.
+The stream keeps the size the window has when it begins (1280 × 720 if none can be seen then; `--max-width` and
 `--max-height` scale it down as for a screen); a window of another size later is scaled to fit,
 keeping its shape, with black bars. While no matching window can be seen, the stream is black
 with "WINDOW NOT FOUND" across it, and never shows another part of the desktop. A window's stream
 is the desktop where the window is, not the window on its own: whatever is in front of it (a menu,
-a notification, another window) shows too, and a minimized window is not found. Either one
+a notification, another window) shows too, and a window that is minimized while one is looked
+for is not found. Either one
 replaces the layout's streams, so `--layout` does not apply and viewers cannot change it;
 `--screens` is refused with them, and only one of the two can be given (each screen can only be
 captured once at a time). `"none"` (or `false`) on either undoes the file's.

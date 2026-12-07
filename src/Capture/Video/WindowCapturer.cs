@@ -4,10 +4,13 @@ namespace Capture.Video;
 
 /// <summary>
 /// Finds the window --window names, and keeps finding it as it moves: the first window that can
-/// be seen and matches (the topmost), then that same window for as long as it can be seen and
-/// still matches. While there is none, it looks again at most every <c>searchInterval</c>, since
-/// listing every window takes far longer than looking at one. Says in the log when it finds a
-/// window and when it loses it.
+/// be seen and matches (the topmost), then that same window for as long as it is there and still
+/// matches. While it is only out of sight (minimized, or on another virtual desktop) it is still
+/// the one followed (<see cref="Hidden"/>), so that the stream never jumps to another window that
+/// happens to match, which may show what it was not meant to; only once it has closed (or its
+/// program hid it, or its title no longer matches) is another taken. While there is none, it looks
+/// again at most every <c>searchInterval</c>, since listing every window takes far longer than
+/// looking at one. Says in the log when it finds a window, loses sight of it, and loses it.
 /// <para>Threads: the window stream's capture thread only.</para>
 /// </summary>
 internal sealed class WindowFollower
@@ -32,7 +35,13 @@ internal sealed class WindowFollower
         _now = now ?? (() => Environment.TickCount64);
     }
 
-    /// <summary>The window followed now, as it is now; null while no matching window can be seen.</summary>
+    /// <summary>
+    /// The window followed while it is out of sight for now (<see cref="IWindowSource.HiddenForNow"/>),
+    /// as it last was; null while it can be seen, or none is followed.
+    /// </summary>
+    public WindowInfo? Hidden { get; private set; }
+
+    /// <summary>The window followed now, as it is now; null while no matching window can be seen, including while the one followed is out of sight (<see cref="Hidden"/>).</summary>
     public WindowInfo? Find()
     {
         if (_following is { } following)
@@ -40,11 +49,29 @@ internal sealed class WindowFollower
             WindowInfo? now = _windows.Find(following.Handle);
             if (now is not null && _match.Matches(now))
             {
+                if (Hidden is not null)
+                {
+                    Log.Info($"The window \"{now.Title}\" can be seen again.");
+                    Hidden = null;
+                }
+
                 return _following = now;
             }
 
+            if (now is null && _windows.HiddenForNow(following.Handle))
+            {
+                if (Hidden is null)
+                {
+                    Log.Info($"The window \"{following.Title}\" is minimized or on another desktop; its stream says so until it can be seen again, and takes no other window until it has closed.");
+                    Hidden = following;
+                }
+
+                return null;
+            }
+
+            Hidden = null;
             Log.Info(now is null
-                ? $"The window \"{following.Title}\" can no longer be seen; looking for another that matches {CaptureArea.Describe(_match)}."
+                ? $"The window \"{following.Title}\" has closed (or its program hid it); looking for another that matches {CaptureArea.Describe(_match)}."
                 : $"The window \"{following.Title}\" is now called \"{now.Title}\", which does not match {CaptureArea.Describe(_match)}; looking for another that does.");
             _following = null;
             _nextSearch = long.MinValue;
@@ -78,7 +105,8 @@ internal sealed class WindowFollower
 /// a capture of the screens it is on and scaled to fit the stream's fixed size, keeping its shape
 /// (black bars fill the rest), wherever the window moves. It is the desktop at the window's place:
 /// another window over it shows too. While no matching window can be seen the stream shows black
-/// with "WINDOW NOT FOUND", never another part of the desktop.
+/// with "WINDOW NOT FOUND", and while the one it follows is minimized or on another desktop,
+/// "WINDOW NOT VISIBLE"; never another part of the desktop.
 /// <para>
 /// The desktop is captured by an <see cref="IScreenSource"/> of every screen, told each time to
 /// read only the part under the window (<see cref="IScreenSource.Limit"/>); the window is found
@@ -91,12 +119,15 @@ internal sealed unsafe class WindowCapturer : IScreenSource
     /// <summary>What the stream says while there is no window to show.</summary>
     public const string NotFoundTitle = "WINDOW NOT FOUND";
 
+    /// <summary>What the stream says while the window it follows is minimized or on another desktop.</summary>
+    public const string NotVisibleTitle = "WINDOW NOT VISIBLE";
+
     private readonly CaptureArea _area;
     private readonly IScreenSource _desktop;
     private readonly WindowFollower _follower;
     private byte* _pixels;
     private DesktopView? _view;
-    private bool _showingNotFound;
+    private string? _card; // the card the picture shows instead of a window (its title and detail), while it does
     private volatile string? _problem;
 
     /// <param name="area">The window's area (<see cref="CaptureArea.ForWindow"/>): the stream's size, and which window.</param>
@@ -174,11 +205,18 @@ internal sealed unsafe class WindowCapturer : IScreenSource
         problem = null;
         if (_follower.Find() is not { } window)
         {
-            _problem = $"no window matching {CaptureArea.Describe(_area.Window!)} can be seen";
-            Changed = !_showingNotFound;
-            if (!_showingNotFound)
+            (string title, string detail) = _follower.Hidden is { } hidden
+                ? (NotVisibleTitle, $"\"{Shortened(hidden.Title)}\" is minimized or on another desktop")
+                : (NotFoundTitle, $"No window matching {CaptureArea.Describe(_area.Window!)} can be seen");
+            _problem = _follower.Hidden is { } outOfSight
+                ? $"the window \"{outOfSight.Title}\" is minimized or on another desktop"
+                : $"no window matching {CaptureArea.Describe(_area.Window!)} can be seen";
+            string card = $"{title}\n{detail}";
+            Changed = _card != card;
+            if (Changed)
             {
-                ShowNotFound();
+                ShowCard(title, detail);
+                _card = card;
             }
 
             return true;
@@ -197,14 +235,14 @@ internal sealed unsafe class WindowCapturer : IScreenSource
             desktopChanged = _desktop.Changed;
         }
 
-        if (!_showingNotFound && view == _view && !desktopChanged)
+        if (_card is null && view == _view && !desktopChanged)
         {
             Changed = false;
             return captured;
         }
 
         int stride = Width * 4;
-        if (_showingNotFound || _view?.Picture != view.Picture)
+        if (_card is not null || _view?.Picture != view.Picture)
         {
             // The window takes another part of the picture: what it no longer covers becomes black bars.
             NativeMemory.Clear(_pixels, (nuint)SizeInBytes);
@@ -214,7 +252,7 @@ internal sealed unsafe class WindowCapturer : IScreenSource
             (byte*)_desktop.Pixels, _desktop.Width * 4, _desktop.Width, _desktop.Height, window.Rect.Offset(-desktopArea.Left, -desktopArea.Top),
             _pixels, stride, view.Picture);
         _view = view;
-        _showingNotFound = false;
+        _card = null;
         Changed = true;
         return captured;
     }
@@ -230,17 +268,22 @@ internal sealed unsafe class WindowCapturer : IScreenSource
         _pixels = null;
     }
 
-    /// <summary>Black, with "WINDOW NOT FOUND" and which window across it.</summary>
-    private void ShowNotFound()
+    /// <summary>Black, with the title ("WINDOW NOT FOUND", "WINDOW NOT VISIBLE") and the detail across it.</summary>
+    private void ShowCard(string title, string detail)
     {
         NativeMemory.Clear(_pixels, (nuint)SizeInBytes);
 
         // Sized to fit across the picture: a letter of Segoe UI is about half as wide as it is tall, a bold one a little more.
-        string detail = $"No window matching {CaptureArea.Describe(_area.Window!)} can be seen";
-        int titleHeight = Math.Max(8, Math.Min(Height / 7, Width * 10 / (NotFoundTitle.Length * 7)));
+        int titleHeight = Math.Max(8, Math.Min(Height / 7, Width * 10 / (title.Length * 7)));
         int detailHeight = Math.Max(6, Math.Min(titleHeight / 2, Width * 10 / (detail.Length * 6)));
-        TextOverlay.Write(_pixels, Width, Height, new TextLine(NotFoundTitle, titleHeight, Bold: true), new TextLine(detail, detailHeight, Bold: false));
+        TextOverlay.Write(_pixels, Width, Height, new TextLine(title, titleHeight, Bold: true), new TextLine(detail, detailHeight, Bold: false));
         _view = null;
-        _showingNotFound = true;
+    }
+
+    /// <summary>A window's title as the card shows it: at most 60 characters, with no control characters.</summary>
+    private static string Shortened(string title)
+    {
+        string clean = new([.. title.Select(c => char.IsControl(c) ? ' ' : c)]);
+        return clean.Length <= 60 ? clean : $"{clean[..59]}…";
     }
 }

@@ -128,6 +128,63 @@ public sealed unsafe class WindowCapturerTests : IDisposable
     }
 
     [Fact]
+    public void A_window_out_of_sight_is_still_the_one_followed_and_another_is_taken_only_once_it_has_closed()
+    {
+        var follower = new WindowFollower(_windows, Notepad, TimeSpan.Zero);
+        WindowInfo first = Window(1, "notes.txt - Notepad", new DesktopRect(100, 50, 320, 180));
+        WindowInfo second = Window(2, "diary.txt - Notepad", new DesktopRect(0, 0, 200, 100));
+        _windows.Show(first, second);
+        Assert.Equal(1, follower.Find()!.Handle);
+
+        // Minimized: the other Notepad, which may hold what is not to be shown, is not taken.
+        _windows.Show(second);
+        _windows.HideForNow(1);
+        Assert.Null(follower.Find());
+        Assert.Equal(1, follower.Hidden!.Handle);
+        Assert.Null(follower.Find());
+
+        // Restored: the same window again.
+        _windows.Show(first, second);
+        Assert.Equal(1, follower.Find()!.Handle);
+        Assert.Null(follower.Hidden);
+
+        // Closed: now the other is taken.
+        _windows.Show(second);
+        Assert.Equal(2, follower.Find()!.Handle);
+        Assert.Null(follower.Hidden);
+    }
+
+    [Fact]
+    public void While_the_window_is_out_of_sight_the_stream_says_so_and_shows_nothing_of_the_desktop()
+    {
+        Capture();
+        Assert.Equal(100 / 5, Pixel(0, 0));
+
+        _windows.Show(Window(2, "diary.txt - Notepad", new DesktopRect(200, 0, 320, 180)));
+        _windows.HideForNow(1);
+        int desktopCaptures = _desktop.Captures;
+        Capture();
+        Assert.True(_capturer.Changed);
+        Assert.Null(_capturer.View);
+        Assert.Contains("notes.txt - Notepad", _capturer.Problem);
+        Assert.Contains("minimized", _capturer.Problem);
+        Assert.Equal(desktopCaptures, _desktop.Captures); // neither the desktop nor the other Notepad is read
+        var picture = TestPicture.Copy(_capturer.Pixels, _capturer.Width, _capturer.Height);
+        Assert.True(picture.WhitePixels(new DesktopRect(0, 0, 320, 180)) > 100, "WINDOW NOT VISIBLE is not written across it");
+        Assert.True(Enumerable.Range(0, 320 * 180).All(i => picture.Bytes[i * 4] == picture.Bytes[(i * 4) + 2]), "something of the desktop shows");
+
+        Capture();
+        Assert.False(_capturer.Changed); // still out of sight: the same picture
+
+        // Closed while out of sight: no other window was asked for, so the other Notepad is taken now.
+        _windows.Show(Window(2, "diary.txt - Notepad", new DesktopRect(200, 0, 320, 180)));
+        Capture();
+        Assert.True(_capturer.Changed);
+        Assert.Null(_capturer.Problem);
+        Assert.Equal(200 / 5, Pixel(0, 0));
+    }
+
+    [Fact]
     public void Without_a_window_it_is_looked_for_only_now_and_then()
     {
         long now = 0;
@@ -162,6 +219,8 @@ public sealed unsafe class WindowCapturerTests : IDisposable
         }
 
         public WindowInfo? Find(nint handle) => null;
+
+        public bool HiddenForNow(nint handle) => false;
 
         public IDisposable Watch(Action changed) => throw new NotSupportedException();
     }
