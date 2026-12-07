@@ -19,7 +19,11 @@ internal readonly record struct MaskBox(DesktopRect Rect, string Title, string? 
 /// Boxes go where the picture shows their part of the desktop (<see cref="DesktopView"/>): one to
 /// one for a screen, the desktop or a region; for a window, wherever the window is now and scaled
 /// as it is, so the stream says where each picture shows (<see cref="Update(ScreenPrivacy, DesktopView?)"/>).
-/// A picture that shows none of the desktop gets no boxes.
+/// A picture that shows none of the desktop gets no boxes. A window's own picture
+/// (--window-source window) is placed where the window is, so a redaction of the desktop, a
+/// privacy rule's box over another window and a paused screen cover the part of the window that
+/// lies under them, as they would in the screen's capture; a privacy rule's box over that window
+/// itself covers all of its picture.
 /// </para>
 /// <para>
 /// A stream all of whose screens are paused shows the PAUSED card instead, and does not read the
@@ -131,7 +135,7 @@ internal sealed unsafe class RedactionMask
         var wanted = new List<MaskBox>();
         foreach (Redaction redaction in privacy.Redactions)
         {
-            if (OnPicture(redaction.Area) is { } rect)
+            if (Placed(redaction) is { } rect)
             {
                 wanted.Add(new MaskBox(rect, Title, redaction.Kind.Label(), redaction.Look));
             }
@@ -209,6 +213,18 @@ internal sealed unsafe class RedactionMask
 
     /// <summary>The part of a desktop rectangle on this stream's pictures, in their pixels; null if none.</summary>
     private DesktopRect? OnPicture(DesktopRect desktop) => _view?.ToPicture(desktop);
+
+    /// <summary>
+    /// Where a redaction's box goes on this picture; null for none. It covers its part of the
+    /// desktop wherever the picture shows that, but for a privacy rule's over the very window whose
+    /// own picture this is (<see cref="Redaction.Window"/>, <see cref="DesktopView.Window"/>,
+    /// --window-source window), which covers all of that picture, wherever the rule's box last was
+    /// (a part off the screens included). A rule's box over another window stays at that window's
+    /// place, as on the screens: Windows 10 puts a window's dialogs (the ordinary windows it owns)
+    /// in its own picture while they lie within it, so another window can be in it after all.
+    /// </summary>
+    private DesktopRect? Placed(Redaction redaction) =>
+        _view is { Window: not 0 } own && redaction.Window == own.Window ? own.Picture : OnPicture(redaction.Area);
 
     /// <summary>Takes the view before there is any privacy to follow: there are no boxes to move yet.</summary>
     private bool SetView(DesktopView? view)

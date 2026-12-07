@@ -599,6 +599,38 @@ public sealed class CaptureSessionTests : IDisposable
     }
 
     [FactNeeding(Needs.MediaFoundation)]
+    public void A_windows_own_picture_is_recorded_and_one_that_cannot_be_captured_says_why_and_never_shows_the_screen()
+    {
+        var machine = new FakeSessionHost(screens: 2);
+        WindowInfo notepad = FakeWindows.Window(7, "notes.txt - Notepad", "notepad.exe", new DesktopRect(100, 50, 320, 180));
+        machine.Windows.Show(notepad);
+        machine.WindowContent.Send(7, new TestPicture(320, 180, fill: 0xC0));
+        using (CaptureSession session = Session(machine, "--window", "*Notepad*", "--window-source", "window"))
+        {
+            SourceInfo window = Assert.Single(session.GetState().Sources);
+            Assert.Equal(("window", 320, 180, machine.WindowContent.Method), (window.Id, window.Width, window.Height, window.Capture));
+            session.Start();
+            WaitFor(() => machine.WindowContent.Draws > 0 ? "drawn" : null, "the window's own picture was not taken");
+            Assert.Empty(machine.Screens); // no screen is captured at all
+            Assert.Null(session.GetState().Sources.Single().Problem);
+            WaitForEncoded(session, 10);
+
+            // Windows will not capture it now: the stream says why, and so does /health.
+            machine.WindowContent.Refusals[7] = "a program with higher rights owns it (Access is denied (0x80070005))";
+            string problem = WaitFor(() => session.GetState().Sources.Single().Problem, "the stream does not say that the window cannot be captured");
+            Assert.Contains("cannot be captured", problem);
+            Assert.Contains("higher rights", problem);
+            Assert.Equal([$"window: {problem}"], HealthEndpoint.Health(session, _ => null).Problems);
+            WaitForEncoded(session, 10);
+        }
+
+        Mp4File file = Mp4File.Read(Path.Combine(_directory, "take.mp4"));
+        Assert.Equal((320, 180), (file.Width, file.Height));
+        Assert.InRange(file.FirstFramePixel(20, 20).Blue, 0xB0, 0xD0);
+        Assert.True(file.LastFramePixel(5, 5).Blue < 30, "the last picture is not WINDOW CANNOT BE CAPTURED"); // black, never the screen
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
     public void With_the_camera_inset_one_file_has_the_screen_and_the_camera_in_its_corner()
     {
         var machine = new FakeSessionHost(1, "Test Camera");
@@ -813,6 +845,15 @@ public sealed class CaptureSessionTests : IDisposable
         T? found = null;
         Assert.True(SpinWait.SpinUntil(() => (found = find()) is not null, Patience), failure);
         return found!;
+    }
+
+    /// <summary>Waits until the session's one stream has encoded <paramref name="frames"/> more pictures: every one encoded from then on is what its source shows now.</summary>
+    private static void WaitForEncoded(CaptureSession session, int frames)
+    {
+        long encoded = session.GetVideoStats().Single().Stats.FramesEncoded;
+        Assert.True(
+            SpinWait.SpinUntil(() => session.GetVideoStats().Single().Stats.FramesEncoded >= encoded + frames, Slow),
+            $"{frames} more pictures were not encoded");
     }
 
     /// <summary>A session on the stand-in machine: no server, no audio, recording from the start to the test's folder at 15 fps.</summary>

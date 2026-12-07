@@ -80,7 +80,8 @@ internal interface IScreenSource : IFrameSource
 
     /// <summary>
     /// The part of the desktop the picture in <see cref="IFrameSource.Pixels"/> shows, and where in
-    /// it: all of <see cref="Area"/>, one to one, but for a window; null while it shows none of the
+    /// it: all of <see cref="Area"/>, one to one, but for a window (and for a window's own picture,
+    /// which window it is: <see cref="DesktopView.Window"/>); null while it shows none of the
     /// desktop (no window to follow). Redactions and paused screens are placed by it. Valid until
     /// the next <see cref="IFrameSource.Capture"/>.
     /// </summary>

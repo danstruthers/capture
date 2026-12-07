@@ -711,7 +711,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                 Log.Warn($"No window matching {CaptureArea.Describe(window)} can be seen now; its stream is {CaptureArea.UnseenWindowSize.Width}x{CaptureArea.UnseenWindowSize.Height} and says so until one can.");
             }
 
-            return [CaptureArea.ForWindow(window, found?.Rect, displays)];
+            return [CaptureArea.ForWindow(window, found?.Rect, displays, _options.WindowSource)];
         }
 
         return CaptureArea.ForLayout(layout, displays);

@@ -9,7 +9,13 @@ namespace Capture.Video;
 /// </summary>
 /// <param name="Shown">The part of the desktop shown.</param>
 /// <param name="Picture">Where it is drawn in the picture.</param>
-internal readonly record struct DesktopView(DesktopRect Shown, DesktopRect Picture)
+/// <param name="Window">
+/// The window whose own picture is drawn there, where <see cref="Shown"/> is that window's place on
+/// the desktop (--window-source window): not the windows in front of it (but for the dialogs it
+/// owns, which Windows 10 draws in while they lie within it); 0 when it is the desktop itself,
+/// whatever is on it.
+/// </param>
+internal readonly record struct DesktopView(DesktopRect Shown, DesktopRect Picture, nint Window = 0)
 {
     /// <summary>A part of the desktop that fills a picture of its own size, one to one.</summary>
     public static DesktopView OneToOne(DesktopRect shown) => new(shown, new DesktopRect(0, 0, shown.Width, shown.Height));

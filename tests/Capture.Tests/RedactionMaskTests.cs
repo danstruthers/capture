@@ -189,6 +189,60 @@ public sealed class RedactionMaskTests
     }
 
     [Fact]
+    public void On_a_windows_own_picture_redactions_and_paused_screens_cover_the_part_of_the_window_over_them()
+    {
+        // As for the screen where the window is: the window's own picture is placed where the window is.
+        var privacy = new Privacy(_clock);
+        var mask = new RedactionMask(320, 180, view: null, [(2, Left), (1, Right)]);
+        privacy.Add(new DesktopRect(200, 100, 40, 20), RedactionKind.Display);
+        Assert.False(mask.Update(privacy.Screens)); // no window shown yet
+        Assert.True(mask.Place(OwnPicture(DesktopView.OneToOne(new DesktopRect(100, 50, 320, 180)), window: 7)));
+        Assert.Equal(new DesktopRect(100, 50, 40, 20), mask.Boxes.Single().Rect);
+
+        // Twice as large, shown at half size: half as large a box, every pixel that takes from it.
+        Assert.True(mask.Place(OwnPicture(DesktopView.FitWithin(new DesktopRect(0, 0, 640, 360), 320, 180), window: 7)));
+        Assert.Equal(new DesktopRect(100, 50, 20, 10), mask.Boxes.Single().Rect);
+
+        // Across both screens, the left one paused: its part of the window is covered, over the redaction.
+        privacy.PauseScreen(2, PauseReason.Break);
+        Assert.True(mask.Update(privacy.Screens, OwnPicture(DesktopView.OneToOne(new DesktopRect(-100, 50, 320, 180)), window: 7)));
+        Assert.Null(mask.PausedFor(privacy.Screens));
+        Assert.Equal(
+            [(new DesktopRect(300, 50, 20, 20), RedactionMask.Title), (new DesktopRect(0, 0, 100, 180), PauseCard.Title)],
+            mask.Boxes.Select(box => (box.Rect, box.Title)));
+    }
+
+    [Fact]
+    public void On_a_windows_own_picture_a_privacy_rule_covers_all_of_that_window_and_another_window_where_it_is()
+    {
+        var privacy = new Privacy(_clock);
+        PrivacyRule rule = PrivacyRule.Parse("redact:pci; window=*Bank*");
+        privacy.SetRuled(
+        [
+            new RuleRedaction(rule, 7, "Bank - Notepad", new DesktopRect(100, 50, 200, 100)),
+            new RuleRedaction(rule, 8, "Bank statement", new DesktopRect(150, 60, 100, 100)),
+        ]);
+        var mask = new RedactionMask(320, 180, view: null, [(1, Right)]);
+
+        // The screen where window 7 is: both rules' boxes, where their windows are, whichever is in front.
+        Assert.True(mask.Update(privacy.Screens, DesktopView.OneToOne(new DesktopRect(100, 50, 320, 180))));
+        Assert.Equal([new DesktopRect(0, 0, 200, 100), new DesktopRect(50, 10, 100, 100)], mask.Boxes.Select(box => box.Rect));
+
+        // Window 7's own picture, partly off the screens: all of it is covered, wherever its rule's
+        // box was last put (it is cut to the screens, and follows the window a little behind).
+        // Window 8's box stays where window 8 is, as on the screens: Windows 10 puts a dialog the
+        // window owns in its picture while the dialog lies within it.
+        DesktopView seven = OwnPicture(DesktopView.FitWithin(new DesktopRect(-50, 50, 220, 120), 320, 180), window: 7);
+        Assert.True(mask.Place(seven));
+        Assert.Equal([seven.Picture, new DesktopRect(250, 40, 20, 100)], mask.Boxes.Select(box => box.Rect));
+        Assert.Equal("PCI", mask.Boxes.First().Detail);
+
+        // Another window's own picture where both are: each rule's box where its window is.
+        Assert.True(mask.Place(OwnPicture(DesktopView.OneToOne(new DesktopRect(100, 50, 320, 180)), window: 9)));
+        Assert.Equal([new DesktopRect(0, 0, 200, 100), new DesktopRect(50, 10, 100, 100)], mask.Boxes.Select(box => box.Rect));
+    }
+
+    [Fact]
     public void A_box_that_only_moves_is_not_drawn_again()
     {
         var privacy = new Privacy(_clock);
@@ -207,6 +261,9 @@ public sealed class RedactionMaskTests
         Assert.Equal(before.WhitePixels(new DesktopRect(100, 100, 200, 80)), after.WhitePixels(new DesktopRect(50, 100, 200, 80)));
         Assert.Equal(0x80, after[260, 150]);
     }
+
+    /// <summary>The view of a window's own picture (--window-source window) placed as <paramref name="view"/> is.</summary>
+    private static DesktopView OwnPicture(DesktopView view, nint window) => view with { Window = window };
 
     private static DisplayInfo Display(int number, DesktopRect rect) => new(number - 1, $@"\.\DISPLAY{number}", rect.Left, rect.Top, rect.Width, rect.Height, number == 1);
     /// <summary>A copy of what the card shows, for a stream of the area's size.</summary>

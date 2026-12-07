@@ -58,6 +58,9 @@ internal sealed class FakeSessionHost
     /// <summary>The desktop's windows, for the privacy rules; a test says which there are.</summary>
     public FakeWindows Windows { get; } = new();
 
+    /// <summary>The windows' own pictures, for a window's stream with --window-source window; a test gives them.</summary>
+    public FakeWindowContent WindowContent { get; } = new();
+
     /// <summary>The stand-in audio devices, to which a test adds the ones it needs.</summary>
     public FakeAudioEndpoints AudioDevices { get; } = new();
 
@@ -95,13 +98,13 @@ internal sealed class FakeSessionHost
 
     /// <summary>
     /// A stand-in screen for an area; for a window, the real <see cref="WindowCapturer"/> over a
-    /// stand-in of the whole desktop (which is what <see cref="Screens"/> lists), following
-    /// <see cref="Windows"/>.
+    /// stand-in of the whole desktop (which is what <see cref="Screens"/> lists), or with
+    /// --window-source window over <see cref="WindowContent"/>, following <see cref="Windows"/>.
     /// </summary>
     private IScreenSource OpenScreen(CaptureArea area, bool drawCursor, CaptureMethod method, HdrHighlights highlights, bool gpu) =>
-        area.Kind == SourceKind.Window
-            ? new WindowCapturer(area, Keep(new FakeScreen(CaptureArea.ForDesktop(area.Displays))), Windows, new WindowFollower(Windows, area.Window!, TimeSpan.Zero))
-            : Keep(new FakeScreen(area));
+        area.Kind != SourceKind.Window ? Keep(new FakeScreen(area))
+        : area.WindowSource == WindowSource.Window ? new WindowCapturer(area, WindowContent, Windows, new WindowFollower(Windows, area.Window!, TimeSpan.Zero))
+        : new WindowCapturer(area, Keep(new FakeScreen(CaptureArea.ForDesktop(area.Displays))), Windows, new WindowFollower(Windows, area.Window!, TimeSpan.Zero));
 
     /// <summary>A stand-in camera, in its place among the cameras; one <see cref="Unusable"/> fails as the real one would.</summary>
     private FakeCamera OpenCamera(CameraDevice device, CameraSlot slot, (int Width, int Height)? maxSize) =>

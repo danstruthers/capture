@@ -36,7 +36,7 @@ internal sealed class CaptureArea
     /// <summary>The size of a window's stream when no window to follow can be seen as it begins.</summary>
     public static readonly (int Width, int Height) UnseenWindowSize = (1280, 720);
 
-    private CaptureArea(string id, int number, string name, SourceKind kind, IReadOnlyList<DisplayInfo> displays, DesktopRect rect, WindowMatch? window = null)
+    private CaptureArea(string id, int number, string name, SourceKind kind, IReadOnlyList<DisplayInfo> displays, DesktopRect rect, WindowMatch? window = null, WindowSource windowSource = WindowSource.Screen)
     {
         if (displays.Count == 0)
         {
@@ -49,6 +49,7 @@ internal sealed class CaptureArea
         Kind = kind;
         Displays = displays;
         Window = window;
+        WindowSource = windowSource;
         (Left, Top, Width, Height) = rect;
     }
 
@@ -69,6 +70,9 @@ internal sealed class CaptureArea
 
     /// <summary>For a window: which window to follow; null otherwise.</summary>
     public WindowMatch? Window { get; }
+
+    /// <summary>For a window: whether its stream shows the desktop where it is, or its own picture (--window-source).</summary>
+    public WindowSource WindowSource { get; }
 
     /// <summary>Position of the area on the virtual desktop; for a window, where it was when its stream began.</summary>
     public int Left { get; }
@@ -141,14 +145,15 @@ internal sealed class CaptureArea
     /// stream keeps the size the window has as it begins (<paramref name="start"/>, an odd side
     /// made a pixel longer, as video needs even sides: a pixel shorter, the window would no longer
     /// fit and would be scaled down, a little blurred, instead of shown pixel for pixel), or
-    /// <see cref="UnseenWindowSize"/> when no such window can be seen then.
+    /// <see cref="UnseenWindowSize"/> when no such window can be seen then. <paramref name="source"/>
+    /// says whether the stream shows the desktop where the window is, or its own picture.
     /// </summary>
-    public static CaptureArea ForWindow(WindowMatch window, DesktopRect? start, IReadOnlyList<DisplayInfo> displays)
+    public static CaptureArea ForWindow(WindowMatch window, DesktopRect? start, IReadOnlyList<DisplayInfo> displays, WindowSource source = WindowSource.Screen)
     {
         DesktopRect rect = start is { } seen
             ? seen with { Width = VideoSize.Even(seen.Width + 1), Height = VideoSize.Even(seen.Height + 1) }
             : new DesktopRect(0, 0, UnseenWindowSize.Width, UnseenWindowSize.Height);
-        return new CaptureArea(WindowId, WindowNumber, $"Window {Describe(window)}", SourceKind.Window, displays, rect, window);
+        return new CaptureArea(WindowId, WindowNumber, $"Window {Describe(window)}", SourceKind.Window, displays, rect, window, source);
     }
 
     /// <summary>A window's patterns for people: "*Notepad*" for a title alone, or "window=...; process=...".</summary>

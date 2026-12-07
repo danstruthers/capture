@@ -5,7 +5,8 @@ and streams them to viewers. It serves its own web page for watching and remote 
 
 - **Screens**: each screen as its own stream, or the whole desktop (every screen, arranged as on
   the desktop) as one stream; or only a region of the desktop (`--region`), or only one window,
-  followed as it moves (`--window`), for demos, tutorials and smaller files.
+  followed as it moves (`--window`), for demos, tutorials and smaller files: the screen where it
+  is, or its own picture even where other windows cover it (`--window-source window`).
 - **Cameras**: up to four cameras connected to the PC can be captured as well, each as a stream
   of its own, at a frame rate of its own (30 fps unless you choose another); or the first shown
   in a corner of the screens' streams (`--camera-inset`), so that one file has both.
@@ -70,6 +71,7 @@ capture --region 0,0,1280,720             # only this part of the desktop (deskt
 capture --region 2:0,0,1280,720           # ... the top-left 1280x720 of screen 2
 capture --window "*Notepad*"              # only the first window whose title matches, following it
 capture --window "process=excel"          # ... the first window of Excel
+capture --window "*Notepad*" --window-source window   # ... its own picture, even where other windows cover it
 capture --camera 1 --camera-inset bottom-right/25   # the (first) camera in a corner of the screens' video: one file
 capture --no-record --no-stream           # start idle; begin from the viewer
 capture --fps 15 --max-width 1280         # less CPU and bandwidth
@@ -176,12 +178,32 @@ middle, with black around it: it is never enlarged, as that only blurs it (viewe
 with the mouse wheel instead). A larger one is scaled down to fit, keeping its shape, each pixel
 the average of exactly the part of the window it covers. While no matching window can be seen,
 the stream is black with "WINDOW NOT FOUND" across it, and never shows another part of the
-desktop. A window's stream is the desktop where the window is, not the window on its own:
-whatever is in front of it (a menu, a notification, another window) shows too, and a window that
-is minimized while one is looked for is not found. Either one replaces the layout's streams, so
-`--layout` does not apply and viewers cannot change it; `--screens` is refused with them, and
-only one of the two can be given (each screen can only be captured once at a time). `"none"` (or
-`false`) on either undoes the file's.
+desktop; a window that is minimized while one is looked for is not found. Either one replaces
+the layout's streams, so `--layout` does not apply and viewers cannot change it; `--screens` is
+refused with them, and only one of the two can be given (each screen can only be captured once
+at a time). `"none"` (or `false`) on either undoes the file's.
+
+What a window's stream shows of the window, `--window-source` (`"windowSource"`) says:
+
+- `screen` (the default): the desktop where the window is, not the window on its own. Whatever is
+  in front of it shows too: a notification, another window, and the window's own menus and
+  tooltips. The mouse pointer shows as on a screen.
+- `window`: the window's own picture, through Windows.Graphics.Capture (Windows 10 1903 or
+  later), even where other windows cover it: what is in front of it is not in the stream. Its
+  menus, tooltips and other pop-ups are windows of their own, so they are not in it either; but
+  Windows 10 does put in a dialog the window owns while the whole dialog lies within the window
+  (not while any of it reaches past the window's edge). A part of the window off the screens is
+  black, as Windows does not draw it. The
+  mouse pointer shows while it is over the window (from Windows 10 2004; `--no-cursor` leaves it
+  out). Windows 10 draws a yellow border around a window while it is captured this way, which no
+  program can turn off; Windows 11 lets a program go without it, and the capture client asks
+  for that. A window Windows will not capture this way shows black with "WINDOW CANNOT BE
+  CAPTURED" and why, and the log and `/health` say so too; the stream never shows the screen
+  there instead, which would show what covers the window. Windows refuses tool windows (palettes
+  and the like) and windows owned by another (dialogs) on their own, and the window of a program
+  with higher rights than the capture client's (one run as administrator, when the capture
+  client is not), which a capture client run as administrator too can capture. Minimized, it is
+  "WINDOW NOT VISIBLE" as with `screen`. Without `--window`, it does nothing but say so at startup.
 
 **The camera in a corner.** `--camera-inset <corner>[/<percent>]` (`"cameraInset"`) shows the
 first camera in a corner of each stream of the screens (`top-left`, `top-right`, `bottom-left` or
@@ -574,7 +596,8 @@ Chrome window whose title has "Payment" in it, muting the sound while it is open
 `--privacy-rule "pause:pci; process=keepass"` pauses the recording while KeePass is in front.
 The windows are watched as they change (and looked at every second besides), and each redaction
 or pause a rule makes is logged and written in the recordings' event logs, as asked for by that
-rule. A window is covered only where it is on the screens being captured.
+rule. A window is covered only where it is on the screens being captured (but see [Regions and
+windows](#regions-and-windows) for a window's own picture).
 
 ### Paused on their own
 
@@ -587,8 +610,8 @@ One screen, the cameras, the microphones or the speakers can be paused on their 
   read with the others, and a PAUSED box covers it in every recording and stream; if every screen
   in it is paused, the stream shows the card, with a screen read during its own pause still covered.
   A region's or a window's stream is covered the same way where it shows a paused screen (a
-  window's wherever it is now, at its scale), and shows the card when every screen it is cut from
-  is paused (for a window, every screen).
+  window's wherever it is now, at its scale, its own picture included), and shows the card
+  when every screen it is cut from is paused (for a window, every screen).
 - **The cameras paused on their own**: every camera together (there is one pause for all of
   them, `camera` in the protocol and `pause-camera` in the event logs) shows the PAUSED card,
   and is closed: it is not read, and its light goes off until it is resumed. (So does a camera
@@ -605,6 +628,21 @@ stream as to the screens, in desktop pixels, placed where each picture shows the
 stream shows what is in front of the window as well, redactions included; it never
 shows the rest of the desktop, but it is not a privacy boundary of its own: what is dragged over
 the window is recorded.
+
+With `--window-source window` the stream is the window's own picture, laid where the window is
+on the desktop, without the windows in front of it (but for its own dialogs, see above). What a
+redaction, a paused screen or a privacy rule hides in the screen's capture stays hidden:
+
+- a redaction (`--redact`, or a viewer's) covers the part of the window that lies over its area
+  of the desktop, as it would on the screen;
+- a screen paused on its own covers the part of the window on that screen; with every screen
+  paused, the stream shows the PAUSED card, as does a pause of the recording;
+- a privacy rule that matches the window followed covers all of it, wherever it is (off the
+  screens too), not only where the rule's box last was;
+- a privacy rule that matches another window covers that window's place, as on the screens,
+  in front of this window or behind it: Windows 10 puts the dialogs a window owns into its own
+  picture while they lie wholly within it, so another window, a password prompt say, can be in
+  the picture after all.
 
 The console window's title lists what is redacted or paused.
 
@@ -1153,6 +1191,20 @@ title say it is watched). In the browser console, `captureOverview.tiles` says w
   and converting. On mostly still screens the two cost about the same, as a picture that has not
   changed costs little either way. With a hardware encoder that takes surfaces nothing is read back
   at all, but that has not been measured.
+- **A window's own picture** (`--window-source window`) comes from Windows.Graphics.Capture:
+  Windows hands over the window as it composes it, in a texture, and the newest one is read back
+  to the CPU when the stream wants a picture. Windows 10 hands over a new picture whenever it
+  composes the screen, changed or not, so each one read is compared with the last: an unchanged
+  window costs reading it back, not converting and encoding it again. Measured on the development
+  PC (GeForce GT 1030, debug build, a busy machine): taking and reading back a 1280×720 window
+  takes 4-5 ms, nearly all of it waiting for the graphics card, with under 1 ms of CPU time, and
+  comparing it 0.3 ms; a 1920×1080 window 9-10 ms, about 1.5 ms of it CPU time, and 1.2 ms. On a
+  screen in HDR mode Windows gives the window's SDR content its own colours (checked to the
+  level on the development PC's HDR screen), so nothing is converted, and `--hdr-highlights`
+  does not apply: Windows makes the picture 8-bit itself, and what it does with HDR content
+  brighter than SDR white in a window has not been checked. The capture client asks Windows for
+  the window again when Windows says it has gone while it is still there. Windows 10 draws its yellow border around the window while it
+  is captured; a program cannot turn that off there.
 - Every audio device is reduced to mono, and the devices are added together (on their side, with
   `--audio-channels split`). A limiter keeps the sum from clipping, so several loud devices at once
   are turned down together rather than distorted; one device that is itself clipping stays so.

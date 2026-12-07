@@ -83,6 +83,30 @@ public sealed class OptionsTests : IDisposable
         Assert.Null(undone.CameraInset);
     }
 
+    [Fact]
+    public void A_windows_stream_shows_the_screen_where_it_is_unless_its_own_picture_is_asked_for()
+    {
+        Assert.Equal(WindowSource.Screen, Load().WindowSource);
+        Assert.Equal(WindowSource.Window, Load("--window", "*Notepad*", "--window-source", "window").WindowSource);
+        Assert.Equal(WindowSource.Screen, Load("--window", "*Notepad*", "--window-source=SCREEN").WindowSource);
+        Assert.Equal(WindowSource.Window, Options.Load(["--config", Config("""{ "window": "*Notepad*", "windowSource": "window" }""")]).WindowSource);
+        Assert.Equal(WindowSource.Screen, Options.Load(["--config", Config("""{ "windowSource": "window" }"""), "--window-source", "screen"]).WindowSource);
+        Assert.Contains("--window-source must be screen or window", Assert.Throws<ArgumentException>(() => Load("--window-source", "picture")).Message);
+        Assert.Contains("--window-source <source>", Options.Usage);
+
+        // Without --window it does nothing: not refused, as capture.json may keep it for when --window is given, but said.
+        Assert.Empty(StartupNotices.IgnoredOptionWarnings(Load()));
+        Assert.Empty(StartupNotices.IgnoredOptionWarnings(Load("--window", "*Notepad*", "--window-source", "window")));
+        Assert.Contains("does nothing without --window", Assert.Single(StartupNotices.IgnoredOptionWarnings(Load("--window-source", "window"))));
+        Options undone = Load("--config", Config("""{ "window": "*Notepad*", "windowSource": "window" }"""), "--window", "none");
+        Assert.Single(StartupNotices.IgnoredOptionWarnings(undone));
+
+        // The window's stream is made with it.
+        DisplayInfo screen = new(0, @"\\.\DISPLAY1", 0, 0, 1920, 1080, true);
+        Assert.Equal(WindowSource.Window, CaptureArea.ForWindow(new WindowMatch("*Notepad*", null), null, [screen], WindowSource.Window).WindowSource);
+        Assert.Equal(WindowSource.Screen, CaptureArea.ForWindow(new WindowMatch("*Notepad*", null), null, [screen]).WindowSource);
+    }
+
     [Theory]
     [InlineData("--region 0,0,640", "left,top,width,height")]
     [InlineData("--region all", "--layout desktop")]

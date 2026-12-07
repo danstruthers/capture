@@ -21,6 +21,12 @@
   // in place of "region". Either is the one stream of the screens; see the README.
   // "region": "0,0,1280,720",
 
+  // What a "window" stream shows: "screen", the desktop where the window is, whatever covers it
+  // too (its menus and tooltips included); or "window", the window's own picture even where other
+  // windows cover it, but not its menus and tooltips (Windows 10 draws a yellow border around the
+  // window while it is captured so). Nothing without "window"; see the README.
+  // "windowSource": "screen",
+
   // Frames per second (1-60). Lower rates use less CPU; viewers can change it while running.
   // "fps": 30,
 

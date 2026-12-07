@@ -43,11 +43,12 @@ internal sealed record SessionHost(
 
     /// <summary>
     /// A capture of a screen, the desktop or a region; for a window, a capture of every screen it
-    /// can be on, cut to the window wherever it is (<see cref="WindowCapturer"/>). A window's picture
-    /// is scaled on the CPU, so it never takes the GPU path.
+    /// can be on, cut to the window wherever it is, or (--window-source window) of the window's own
+    /// picture (<see cref="WindowCapturer"/>). A window's picture is scaled on the CPU, so it never
+    /// takes the GPU path.
     /// </summary>
     private static IScreenSource OpenScreenOrWindow(CaptureArea area, bool drawCursor, CaptureMethod method, HdrHighlights highlights, bool gpu) =>
-        area.Kind == SourceKind.Window
-            ? new WindowCapturer(area, new ScreenCapturer(CaptureArea.ForDesktop(area.Displays), drawCursor, method, highlights), DesktopWindows.Instance)
-            : new ScreenCapturer(area, drawCursor, method, highlights, gpu);
+        area.Kind != SourceKind.Window ? new ScreenCapturer(area, drawCursor, method, highlights, gpu)
+        : area.WindowSource == WindowSource.Window ? new WindowCapturer(area, new GraphicsCaptureWindow(drawCursor), DesktopWindows.Instance)
+        : new WindowCapturer(area, new ScreenCapturer(CaptureArea.ForDesktop(area.Displays), drawCursor, method, highlights), DesktopWindows.Instance);
 }

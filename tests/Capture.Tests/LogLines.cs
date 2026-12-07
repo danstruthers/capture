@@ -14,6 +14,8 @@ internal sealed class LogLines : IDisposable
 
     public LogLines()
     {
+        // What was logged before (by the test before, say) is written out first: those lines are not this test's.
+        Log.Flush(TestTimeouts.Brief);
         Log.Output = (line, color) =>
         {
             _lines.Enqueue(line);

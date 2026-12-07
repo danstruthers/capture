@@ -60,9 +60,37 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   (bilinear, bicubic) would blend some of the area into the pixels beside the box. An odd width or
   height of the window as its stream begins makes the stream a pixel larger, so that the window
   fits and is not scaled. The mouse pointer is drawn as for a screen. Redactions and paused screens
-  are placed on each picture where it shows them, so they follow the window and its scale. True
-  capture of a window on its own (Windows.Graphics.Capture, which leaves out what is in front of
-  it) is not used.
+  are placed on each picture where it shows them, so they follow the window and its scale.
+- **A window's own picture** (`--window-source window`, `GraphicsCaptureWindow`) is captured with
+  Windows.Graphics.Capture instead of the screens, so that what is in front of the window is left
+  out. The program has no WinRT projection (the Windows SDK's would add some 25 MB of DLLs): the
+  handful of interfaces it uses are declared by hand in `Interop/GraphicsCapture.cs`, with their
+  vtables and ids as the Windows SDK headers have them, and activated with
+  `RoGetActivationFactory`; Windows' Closed event comes to a small COM object made by hand that
+  only sets a flag. For each window followed there is an item (`IGraphicsCaptureItemInterop.CreateForWindow`),
+  a free-threaded frame pool of two textures on a Direct3D 11 device of its own (no thread of
+  Windows' calls in for each frame: the capture thread takes the newest frame when it wants a
+  picture, closing the older ones), and a session; the pool is made again at the window's new size
+  when it changes size. The newest frame is copied into a staging texture, and read from there into
+  the stream's picture, placed and scaled as above (`FitWithin`, `PictureScaler`) at the size of
+  the frame, where the window is on the desktop (the frame is the window's visible frame, which is
+  the window's place as `DesktopWindows` reads it). Windows 10 hands over a frame whenever it
+  composes the screen, so the picture read is compared with the last, and an unchanged window
+  counts as unchanged (`IFrameSource.Changed`). The view (`DesktopView`) names the window: a
+  privacy rule's box covers the whole picture when it is that window's; every other box (a
+  redaction, a paused screen, a rule's box over another window) is placed as for the screens.
+  Another window's box is kept although that window is not drawn in the picture, as a rule: on
+  Windows 10 an ordinary window the captured one owns (a dialog) is drawn in its picture while
+  it lies wholly within it (seen on the development PC; one reaching past its edge, and owned
+  tool windows, are not). A window Windows will not capture (a tool window or an
+  owned one, which `CreateForWindow` refuses as an invalid argument; one of a program with higher
+  rights, access denied), or one whose first picture does not come within five seconds, shows the
+  card "WINDOW CANNOT BE CAPTURED" with the reason, and is tried again every five seconds; the
+  screens are never captured in its place. The capture is stopped while nobody wants pictures (and
+  Windows' border goes with it), kept while the window is only minimized, and stopped when the window
+  closes. `WindowCapturer` takes the window's picture through `IWindowContent`, so that its
+  rules are tested with a stand-in (`WindowOwnPictureTests`); `GraphicsCaptureWindowTests` captures
+  a window of the test's own, covered by another, for real.
 - **The camera inset** (`--camera-inset`): each new picture of the first camera (or its PAUSED
   card) is copied once for the screens' streams; each stream scales it once to its own corner, on the
   CPU, and copies that into every picture it sends, after the redactions. A screen that has not

@@ -10,7 +10,8 @@
     frame rate and the bit rate, switching to JPEG pictures and back, the camera, choosing which
     audio devices are recorded, redactions drawn with the mouse and paused screens and devices,
     pausing, stopping and starting the stream, switching between separate screens and the whole
-    desktop, the overview of several PCs, reconnecting, and capture --stop. Before that, a recording
+    desktop, the overview of several PCs, reconnecting, a window's own picture with another window
+    of the script's own in front of it (--window-source window), and capture --stop. Before that, a recording
     encrypted to a certificate made for the run, and capture --decrypt; and people with tokens of
     their own (--people), with what each may do and the event log naming them.
 
@@ -1194,6 +1195,95 @@ function Test-GpuPath {
     Assert-That 'its recording is saved, with screen 1 at its size' ($gpu.Process.ExitCode -eq 0 -and $size -and $gpuSource -and $size.Width -eq $gpuSource.videoWidth -and $size.Height -eq $gpuSource.videoHeight) "exit code $($gpu.Process.ExitCode); $($recording.Name): $($size.Width)x$($size.Height); the stream $($gpuSource.videoWidth)x$($gpuSource.videoHeight)"
 }
 
+# Checks a window's own picture (--window-source window) on a capture client of its own: a window
+# this script opens, blue, with another of its own (green) in front of it, is streamed as itself,
+# never as what covers it, and the state and the log say how. The two windows are a PowerShell
+# process of the script's own, shown without being activated (the person at the PC keeps their
+# focus), and closed at the end; no other window is touched.
+function Test-WindowSource {
+    Write-Host 'A window''s own picture (--window-source window), with a window in front of it'
+    $title = "capture-e2e-window-$([Guid]::NewGuid().ToString('N').Substring(0, 8))" # no spaces: Start-Process passes its arguments as they are
+    $windowsScript = Join-Path $work 'windows.ps1'
+    Set-Content -Path $windowsScript -Value @'
+param([string]$Title)
+# The window to capture, blue, and a green one right in front of it. Neither is activated. The
+# green one is not the blue one's: Windows 10 puts a window's own dialogs in its picture while
+# they lie within it. They close when this process ends, after two minutes at the latest.
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -Namespace CaptureEndToEnd -Name Native -MemberDefinition @"
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+"@
+$target = [System.Windows.Forms.Form]@{ Text = $Title; StartPosition = 'Manual'; Location = [System.Drawing.Point]::new(160, 160); Size = [System.Drawing.Size]::new(420, 320); BackColor = [System.Drawing.Color]::FromArgb(0x20, 0x80, 0xC0) }
+$cover = [System.Windows.Forms.Form]@{ Text = "$Title cover"; StartPosition = 'Manual'; Location = [System.Drawing.Point]::new(160, 160); Size = [System.Drawing.Size]::new(420, 320); FormBorderStyle = 'None'; ShowInTaskbar = $false; BackColor = [System.Drawing.Color]::FromArgb(0x10, 0xE0, 0x10) }
+foreach ($form in $target, $cover) { [CaptureEndToEnd.Native]::ShowWindow($form.Handle, 4) | Out-Null } # SW_SHOWNOACTIVATE
+[CaptureEndToEnd.Native]::SetWindowPos($target.Handle, $cover.Handle, 0, 0, 0, 0, 0x13) | Out-Null # right behind it: SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+$timer = [System.Windows.Forms.Timer]@{ Interval = 120000 }
+$timer.add_Tick({ [System.Windows.Forms.Application]::ExitThread() })
+$timer.Start()
+[System.Windows.Forms.Application]::Run()
+'@
+    $windows = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-File', "`"$windowsScript`"", '-Title', "`"$title`"") -PassThru -WindowStyle Hidden
+    $script:processes += $windows
+    $port = $CapturePort + 5
+    $log = Join-Path $work 'window.log'
+    $process = $null
+    $tab = $null
+    try {
+        Add-Type -Namespace CaptureEndToEnd -Name Windows -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string className, string title);
+[DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr window, uint command);
+'@
+        $deadline = (Get-Date).AddSeconds(30)
+        $target = $cover = [IntPtr]::Zero
+        while (($target -eq [IntPtr]::Zero -or $cover -eq [IntPtr]::Zero) -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 200
+            $target = [CaptureEndToEnd.Windows]::FindWindowW([NullString]::Value, $title)
+            $cover = [CaptureEndToEnd.Windows]::FindWindowW([NullString]::Value, "$title cover")
+        }
+        if ($target -eq [IntPtr]::Zero -or $cover -eq [IntPtr]::Zero) { throw 'The windows to capture did not open.' }
+
+        # Further down the order of windows from the green one (GW_HWNDNEXT), the blue one: it is behind it.
+        $behind = $false
+        for ($window = [CaptureEndToEnd.Windows]::GetWindow($cover, 2); $window -ne [IntPtr]::Zero -and -not $behind; $window = [CaptureEndToEnd.Windows]::GetWindow($window, 2)) { $behind = $window -eq $target }
+        Assert-That 'the window to capture is behind another window, over all of it' $behind
+
+        $process = Start-Capture @('--config', $config, '--port', $port, '--window', $title, '--window-source', 'window', '--no-record', '--output-dir', (Join-Path $work 'window'), '--no-audio', '--stats', '0', '--duration', '120', '--token', $token, '--encoder', 'software') $log
+        $script:processes += $process
+        Wait-Port $port $process
+        $url = "http://localhost:$port/?token=$token"
+        $tab = Invoke-RestMethod -Method Put "http://127.0.0.1:$DebugPort/json/new?$([Uri]::EscapeDataString($url))"
+        if (-not (Connect-Page 'window' "http://localhost:$port/?token=*")) { throw 'The viewer page of the capture client with --window-source window did not open.' }
+        Assert-Eventually 'the page plays the window''s stream' "${stats}?.sources?.window?.framesDecoded > 10" 30
+        $method = Get-Js "$state.sources.find(s => s.id === 'window').capture"
+        Assert-That 'the state says it is the window''s own picture' ($method -like 'Windows.Graphics.Capture*') $method
+
+        # Below the middle of the video, in the window: its own blue, not the green of the window in front of it.
+        $middle = "(() => { const v = document.querySelector(`".tile[data-source='window'] video`"); if (!v || !v.videoWidth) return ''; const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; " +
+                  "const g = c.getContext('2d'); g.drawImage(v, 0, 0); const d = g.getImageData(Math.round(c.width / 2), Math.round(c.height * 0.6), 1, 1).data; return [d[0], d[1], d[2]].join(' '); })()"
+        $color = @()
+        for ($try = 0; $try -lt 20; $try++) {
+            $color = @((Get-Js $middle) -split ' ' | Where-Object { $_ } | ForEach-Object { [int]$_ })
+            if ($color.Count -eq 3 -and $color[2] -gt 150 -and $color[1] -gt 90 -and $color[1] -lt 170 -and $color[0] -lt 80) { break }
+            Start-Sleep -Milliseconds 250
+        }
+        Assert-That 'the video shows the window itself, not the window in front of it' ($color.Count -eq 3 -and $color[2] -gt 150 -and $color[1] -gt 90 -and $color[1] -lt 170 -and $color[0] -lt 80) "red, green, blue: $($color -join ', ') (the window is 32, 128, 192; the one in front 16, 224, 16)"
+    }
+    finally {
+        if ($script:pages['window']) { $script:pages['window'].Dispose(); $script:pages.Remove('window') }
+        if ($tab) { Invoke-RestMethod "http://127.0.0.1:$DebugPort/json/close/$($tab.id)" | Out-Null }
+        Use-Page 'main'
+        if ($process) {
+            Start-Capture @('--stop', '--port', $port) -Wait | Out-Null
+            $process.WaitForExit(15000) | Out-Null
+        }
+        Stop-Process -Id $windows.Id -Force -ErrorAction SilentlyContinue
+    }
+
+    $lines = @(Get-Content $log -ErrorAction SilentlyContinue)
+    Assert-That 'its log follows the window, by its own picture, and nothing was refused' ([bool]($lines | Select-String -SimpleMatch "Following the window `"$title`"") -and [bool]($lines | Select-String -SimpleMatch 'Windows.Graphics.Capture (the window''s own picture)') -and -not ($lines | Select-String 'cannot be captured')) (@($lines | Select-String 'indow') -join ' / ')
+}
+
 # Checks that the main page had no JavaScript errors in the whole run.
 function Test-NoPageErrors {
     Use-Page 'main'
@@ -1247,6 +1337,7 @@ try {
     Test-Reconnecting
     Test-CongestionControl
     Test-GpuPath
+    Test-WindowSource
     Test-NoPageErrors
     Test-StopOption
 
@@ -1262,7 +1353,7 @@ finally {
     Get-CimInstance Win32_Process -Filter "Name = 'msedge.exe'" | Where-Object { $_.CommandLine -like "*$work*" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
-    Complete-Run $work @($captureLog, "$captureLog.err", (Join-Path $work 'capture-2.log'), (Join-Path $work 'capture-2.log.err'), $peopleLog, "$peopleLog.err", (Join-Path $work 'congested.log'), (Join-Path $work 'congested.log.err'), (Join-Path $work 'gpu-on.log'), (Join-Path $work 'gpu-on.log.err'), (Join-Path $work 'gpu-off.log'), (Join-Path $work 'gpu-off.log.err')) $KeepOutput
+    Complete-Run $work @($captureLog, "$captureLog.err", (Join-Path $work 'capture-2.log'), (Join-Path $work 'capture-2.log.err'), $peopleLog, "$peopleLog.err", (Join-Path $work 'congested.log'), (Join-Path $work 'congested.log.err'), (Join-Path $work 'gpu-on.log'), (Join-Path $work 'gpu-on.log.err'), (Join-Path $work 'gpu-off.log'), (Join-Path $work 'gpu-off.log.err'), (Join-Path $work 'window.log'), (Join-Path $work 'window.log.err')) $KeepOutput
 }
 
 exit $script:failures

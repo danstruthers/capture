@@ -1,13 +1,14 @@
 using System.Security.Cryptography.X509Certificates;
 using Capture.Output;
 using Capture.Output.Storage;
+using Capture.Video;
 
 namespace Capture;
 
 /// <summary>
 /// What the capture client tells the person who started it, once, as it starts: where to open the
 /// viewer page, what the token is for, and the settings that let others see more than a capture
-/// client on its own PC normally shows.
+/// client on its own PC normally shows, and the options that do nothing as the others are.
 /// </summary>
 internal static class StartupNotices
 {
@@ -80,9 +81,21 @@ internal static class StartupNotices
             }
         }
 
-        foreach (string warning in ExposureWarnings(options, token))
+        foreach (string warning in ExposureWarnings(options, token).Concat(IgnoredOptionWarnings(options)))
         {
             Capture.Log.Warn(warning);
+        }
+    }
+
+    /// <summary>
+    /// Options given that do nothing with the others as they are, each said once at startup: they are
+    /// not refused, as a capture.json may set them for the times the option they go with is given.
+    /// </summary>
+    internal static IEnumerable<string> IgnoredOptionWarnings(Options options)
+    {
+        if (options.WindowSource != WindowSource.Screen && options.Window is null)
+        {
+            yield return "--window-source window does nothing without --window: the screens are captured as the layout has them.";
         }
     }
 

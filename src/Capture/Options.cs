@@ -61,8 +61,10 @@ internal sealed class Options
                 (o, name, value) => o.ParseScreens(name, value), o => o.Screens.Clear()),
             Value("--region", "<area>", "Capture only this part of the desktop, as the one stream of the screens (in place of the layout's): left,top,width,height in desktop pixels; screen:left,top,width,height on that screen; or a screen's number for all of it. At least 64x64; parts on no screen are black. none for the screens as the layout has them (default).",
                 (o, name, value) => o.Region = ParseRegion(name, value)),
-            Value("--window", "<pattern>", "Capture only this window, as the one stream of the screens, following it as it moves: a title pattern (* and ? as in --privacy-rule), or \"window=<title>; process=<program>\". The first such window is taken, and kept until it closes (WINDOW NOT VISIBLE while it is minimized); the stream keeps the size it has then (a smaller window later is shown at its own size, a larger one scaled down to fit), and shows WINDOW NOT FOUND while none can be seen. It is the desktop where the window is: whatever is over it shows too. none for no window (default).",
+            Value("--window", "<pattern>", "Capture only this window, as the one stream of the screens, following it as it moves: a title pattern (* and ? as in --privacy-rule), or \"window=<title>; process=<program>\". The first such window is taken, and kept until it closes (WINDOW NOT VISIBLE while it is minimized); the stream keeps the size it has then (a smaller window later is shown at its own size, a larger one scaled down to fit), and shows WINDOW NOT FOUND while none can be seen. It is the desktop where the window is, whatever is over it too, unless --window-source window. none for no window (default).",
                 (o, name, value) => o.Window = ParseWindow(name, value)),
+            Value("--window-source", "<source>", "What --window shows of the window. screen (default): the desktop where it is, whatever is in front of it too, its menus and tooltips included. window: the window's own picture (Windows.Graphics.Capture, Windows 10 1903 or later), even where other windows cover it, but not its menus and tooltips, which are windows of their own (Windows 10 does put in a dialog it owns while the dialog lies within it); Windows 10 draws a yellow border around the window while it is captured so. A window Windows will not capture on its own shows WINDOW CANNOT BE CAPTURED, never the screen in its place. Does nothing without --window.",
+                (o, name, value) => o.WindowSource = ParseEnum<WindowSource>(name, value)),
             List("--redact", "<area>", "Always hide this part of the screens, in every recording and for every viewer, leaving the sound alone (repeatable; viewers cannot remove it): left,top,width,height in desktop pixels; screen:left,top,width,height on that screen; a screen's number for all of it; or all. Then optionally how: /black (the default), /white, /gray or /blur. E.g. 1:0,1040,1920,40/gray.",
                 (o, name, value) => o.Redact.Add(ParseRedaction(name, value)), o => o.Redact.Clear()),
             List("--privacy-rule", "<rule>", "Keep windows out of the capture by themselves (repeatable): \"pause:<reason>; window=<title>; process=<program>\" pauses the recording while such a window is in the foreground; \"redact:<kind>/<look>; window=...; process=...\" covers every such window, following it, as a redaction viewers cannot remove. Give window=, process= or both; * and ? match any text and one character. E.g. \"redact:pci/blur; window=*Payment*\" or \"pause:pci; process=keepass.exe\". See Privacy rules in the README.",
@@ -257,6 +259,9 @@ internal sealed class Options
 
     /// <summary>--window: the window that is the one stream of the screens, followed as it moves; null for the layout's streams.</summary>
     public WindowMatch? Window { get; private set; }
+
+    /// <summary>--window-source: whether the window's stream shows the desktop where it is, or the window's own picture. Only with <see cref="Window"/>.</summary>
+    public WindowSource WindowSource { get; private set; } = WindowSource.Screen;
 
     /// <summary>The areas always hidden (--redact), as given: blank in a colour, or blurred.</summary>
     public List<FixedRedaction> Redact { get; } = [];
