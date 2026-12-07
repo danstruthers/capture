@@ -39,8 +39,8 @@
 // of the desktop ("region", id "region", number 101) or a window followed as it moves ("window",
 // id "window", number 102). A source's left, top, width and height say which part of the desktop
 // it shows, one to one, but for a window: those say where the window was as its stream began, and
-// its pictures show it wherever it is now, scaled to fit. The layout cannot be changed while the
-// sources are a region or a window.
+// its pictures show it wherever it is now (scaled down to fit when it is larger). The layout cannot
+// be changed while the sources are a region or a window.
 //
 // The state's privacy says what is kept out of the capture besides pausing the recording:
 // redactions (areas of the screens hidden, in desktop pixels like the sources' left, top, width
@@ -94,7 +94,7 @@ export const SOURCE_KIND = Object.freeze({ screen: 'screen', desktop: 'desktop',
 /**
  * Whether redactions can be drawn on a source's picture: one that shows a fixed part of the desktop,
  * one to one (left, top, width and height say which). Not the camera, and not a window: it moves,
- * and is scaled to fit its stream, so a box drawn on it would not stay over what it covered.
+ * and may be scaled down to fit its stream, so a box drawn on it would not stay over what it covered.
  */
 export function redactionsDrawnOn(source) {
   return source.kind === SOURCE_KIND.screen || source.kind === SOURCE_KIND.desktop || source.kind === SOURCE_KIND.region;

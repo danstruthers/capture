@@ -102,8 +102,9 @@ internal sealed class WindowFollower
 
 /// <summary>
 /// A window as a stream of its own (--window): the part of the desktop under the window, cut from
-/// a capture of the screens it is on and scaled to fit the stream's fixed size, keeping its shape
-/// (black bars fill the rest), wherever the window moves. It is the desktop at the window's place:
+/// a capture of the screens it is on, wherever the window moves, and put in the middle of the
+/// stream's fixed size: pixel for pixel while it fits, scaled down to fit, keeping its shape, while
+/// it is larger; never made larger. Black fills the rest. It is the desktop at the window's place:
 /// another window over it shows too. While no matching window can be seen the stream shows black
 /// with "WINDOW NOT FOUND", and while the one it follows is minimized or on another desktop,
 /// "WINDOW NOT VISIBLE"; never another part of the desktop.
@@ -195,10 +196,10 @@ internal sealed unsafe class WindowCapturer : IScreenSource
     public bool Changed { get; private set; } = true;
 
     /// <summary>
-    /// Finds the window, captures the screens under it, and scales it into <see cref="Pixels"/>,
-    /// with black bars where it does not fill the picture. With no window to be seen, the picture
-    /// says so instead, and this still returns true. Returns false only when the desktop capture
-    /// failed (<paramref name="problem"/> says why).
+    /// Finds the window, captures the screens under it, and copies it into <see cref="Pixels"/>
+    /// (scaled down when it is larger than the picture), with black where it does not fill the
+    /// picture. With no window to be seen, the picture says so instead, and this still returns
+    /// true. Returns false only when the desktop capture failed (<paramref name="problem"/> says why).
     /// </summary>
     public bool Capture(out string? problem)
     {
@@ -224,7 +225,7 @@ internal sealed unsafe class WindowCapturer : IScreenSource
 
         _problem = null;
         DesktopRect desktopArea = _desktop.Area.Rect;
-        DesktopView view = DesktopView.Fit(window.Rect, Width, Height);
+        DesktopView view = DesktopView.FitWithin(window.Rect, Width, Height);
         DesktopRect onScreens = window.Rect.Intersect(desktopArea);
         bool captured = true;
         bool desktopChanged = false;
@@ -244,7 +245,7 @@ internal sealed unsafe class WindowCapturer : IScreenSource
         int stride = Width * 4;
         if (_card is not null || _view?.Picture != view.Picture)
         {
-            // The window takes another part of the picture: what it no longer covers becomes black bars.
+            // The window takes another part of the picture: what it no longer covers becomes black.
             NativeMemory.Clear(_pixels, (nuint)SizeInBytes);
         }
 

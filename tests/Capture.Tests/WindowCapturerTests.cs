@@ -67,7 +67,7 @@ public sealed unsafe class WindowCapturerTests : IDisposable
     }
 
     [Fact]
-    public void A_window_of_another_size_is_scaled_to_fit_the_stream_with_black_bars()
+    public void A_larger_window_is_scaled_down_to_fit_the_stream_with_black_bars()
     {
         _windows.Show(Window(1, "notes.txt - Notepad", new DesktopRect(0, 0, 640, 180)));
         Capture();
@@ -76,7 +76,56 @@ public sealed unsafe class WindowCapturerTests : IDisposable
         Assert.Equal(new DesktopRect(0, 45, 320, 90), _capturer.View!.Value.Picture);
         Assert.Equal(0, Pixel(160, 20));          // the bar above
         Assert.Equal(0, Pixel(160, 160));         // and below
-        Assert.InRange(Pixel(160, 90), 62, 65);   // the window's middle: column 320 of the desktop
+
+        // Each pixel of the window is the plain average of the 2x2 block of the desktop it covers.
+        byte* desktop = (byte*)_desktop.Pixels;
+        byte* stream = (byte*)_capturer.Pixels;
+        for (int y = 0; y < 90; y++)
+        {
+            for (int x = 0; x < 320; x++)
+            {
+                for (int channel = 0; channel < 3; channel++)
+                {
+                    int sum = 0;
+                    for (int at = 0; at < 4; at++)
+                    {
+                        sum += desktop[((((2 * y) + (at / 2)) * _desktop.Width) + (2 * x) + (at % 2)) * 4 + channel];
+                    }
+
+                    Assert.Equal((sum + 2) / 4, stream[((((45 + y) * _capturer.Width) + x) * 4) + channel]);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void A_smaller_window_is_shown_at_its_own_size_in_the_middle_pixel_for_pixel()
+    {
+        // A desktop of noise, so that a pixel out of place or blended shows.
+        TestGpu.Noise(_desktop.Width, _desktop.Height, seed: 5).CopyTo(new Span<byte>((void*)_desktop.Pixels, _desktop.SizeInBytes));
+        foreach (DesktopRect rect in new DesktopRect[] { new(203, 61, 201, 99), new(204, 63, 201, 99), new(600, 0, 320, 99), new(-50, 300, 101, 60) })
+        {
+            _windows.Show(Window(1, "notes.txt - Notepad", rect));
+            Capture();
+
+            // Never enlarged: 201x99 (and so on) in the middle of 320x180, black around it.
+            var picture = new DesktopRect((320 - rect.Width) / 2, (180 - rect.Height) / 2, rect.Width, rect.Height);
+            Assert.Equal(new DesktopView(rect, picture), _capturer.View);
+            byte* desktop = (byte*)_desktop.Pixels;
+            byte* stream = (byte*)_capturer.Pixels;
+            for (int y = 0; y < _capturer.Height; y++)
+            {
+                for (int x = 0; x < _capturer.Width; x++)
+                {
+                    int desktopX = x - picture.Left + rect.Left;
+                    int desktopY = y - picture.Top + rect.Top;
+                    bool shown = x >= picture.Left && x < picture.Right && y >= picture.Top && y < picture.Bottom
+                        && desktopX >= 0 && desktopX < _desktop.Width && desktopY >= 0 && desktopY < _desktop.Height;
+                    ReadOnlySpan<byte> expected = shown ? new ReadOnlySpan<byte>(desktop + (((desktopY * _desktop.Width) + desktopX) * 4), 4) : [0, 0, 0, 0];
+                    Assert.True(expected.SequenceEqual(new ReadOnlySpan<byte>(stream + (((y * _capturer.Width) + x) * 4), 4)), $"the window at {rect}: ({x}, {y}) is not {(shown ? "the desktop's pixel" : "black")}");
+                }
+            }
+        }
     }
 
     [Fact]

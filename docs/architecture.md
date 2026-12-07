@@ -49,12 +49,20 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   do, at most twice a second while there is none; the window found is then looked at for each
   picture by its handle (where it is, whether it can still be seen and still matches), which is
   far quicker. The screens under it are captured, reading back only the part under the window, and
-  that part is copied into the stream's picture, or, when the window's size differs from the
-  stream's, scaled on the CPU to fit (each pixel the average of those it covers, so text made
-  smaller stays as readable as it can), with black bars. The mouse pointer is drawn as for a
-  screen. Redactions and paused screens are placed on each picture where it shows them, so they
-  follow the window and its scale. True capture of a window on its own (Windows.Graphics.Capture,
-  which leaves out what is in front of it) is not used.
+  that part is copied into the middle of the stream's picture, pixel for pixel, with black around
+  it (`DesktopView.FitWithin`); a window smaller than the stream is never enlarged. Only one larger
+  than the stream (either way) is scaled down to fit, keeping its shape, on the CPU
+  (`PictureScaler`): each pixel is the average of exactly its footprint, the part of the window it
+  covers, the source pixels only partly inside it weighted by how much of them is (in fixed point,
+  a pass down the rows and then one across: a few milliseconds for 2560 × 1440 into 1280 × 720).
+  No weight reaches past a pixel's footprint, so a pixel takes nothing from a redacted area unless
+  it is in that area's box (`DesktopView.ToPicture` rounds its edges outwards); a wider filter
+  (bilinear, bicubic) would blend some of the area into the pixels beside the box. An odd width or
+  height of the window as its stream begins makes the stream a pixel larger, so that the window
+  fits and is not scaled. The mouse pointer is drawn as for a screen. Redactions and paused screens
+  are placed on each picture where it shows them, so they follow the window and its scale. True
+  capture of a window on its own (Windows.Graphics.Capture, which leaves out what is in front of
+  it) is not used.
 - **The camera inset** (`--camera-inset`): each new picture of the first camera (or its PAUSED
   card) is copied once for the screens' streams; each stream scales it once to its own corner, on the
   CPU, and copies that into every picture it sends, after the redactions. A screen that has not

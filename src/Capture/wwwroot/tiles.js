@@ -37,7 +37,7 @@ class Tile {
     // nor a window, which moves) in the window with the controls.
     this.layer = role.hasControls && redactionsDrawnOn(source) ? new RedactionLayer(this.view, redactionHandlers) : null;
     if (role.hasControls && source.kind === SOURCE_KIND.window) {
-      this.view.title = "Redactions cannot be drawn on a window's stream: the window moves and is scaled to fit, so a box drawn "
+      this.view.title = "Redactions cannot be drawn on a window's stream: the window moves and may be scaled down to fit, so a box drawn "
         + 'here would not stay over what it covered. Redactions made otherwise (Redact all in Privacy, --redact, privacy rules) do cover it.';
     }
     this.zoom = new Zoom(this.view, [this.video, this.canvas], (scale, x, y) => {

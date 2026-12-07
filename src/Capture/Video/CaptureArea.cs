@@ -138,13 +138,15 @@ internal sealed class CaptureArea
 
     /// <summary>
     /// A window (--window), followed as it moves over any of <paramref name="displays"/>. Its
-    /// stream keeps the size the window has as it begins (<paramref name="start"/>, made even),
-    /// or <see cref="UnseenWindowSize"/> when no such window can be seen then.
+    /// stream keeps the size the window has as it begins (<paramref name="start"/>, an odd side
+    /// made a pixel longer, as video needs even sides: a pixel shorter, the window would no longer
+    /// fit and would be scaled down, a little blurred, instead of shown pixel for pixel), or
+    /// <see cref="UnseenWindowSize"/> when no such window can be seen then.
     /// </summary>
     public static CaptureArea ForWindow(WindowMatch window, DesktopRect? start, IReadOnlyList<DisplayInfo> displays)
     {
         DesktopRect rect = start is { } seen
-            ? seen with { Width = VideoSize.Even(seen.Width), Height = VideoSize.Even(seen.Height) }
+            ? seen with { Width = VideoSize.Even(seen.Width + 1), Height = VideoSize.Even(seen.Height + 1) }
             : new DesktopRect(0, 0, UnseenWindowSize.Width, UnseenWindowSize.Height);
         return new CaptureArea(WindowId, WindowNumber, $"Window {Describe(window)}", SourceKind.Window, displays, rect, window);
     }

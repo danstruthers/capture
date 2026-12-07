@@ -168,7 +168,8 @@ public sealed class RedactionMaskTests
         Assert.False(mask.Update(privacy.Screens)); // no window shown yet: nothing to cover
         Assert.True(mask.IsEmpty);
 
-        // The window at its own size, then moved, then twice as large (shown at half size).
+        // The window at its own size, then moved, then twice as large (shown at half size), then
+        // half as large (shown at its own size in the middle).
         Assert.True(mask.Place(DesktopView.OneToOne(new DesktopRect(100, 50, 320, 180))));
         Assert.Equal(new DesktopRect(100, 50, 40, 20), mask.Boxes.Single().Rect);
 
@@ -176,8 +177,11 @@ public sealed class RedactionMaskTests
         Assert.Equal(new DesktopRect(50, 50, 40, 20), mask.Boxes.Single().Rect);
         Assert.False(mask.Place(DesktopView.OneToOne(new DesktopRect(150, 50, 320, 180)))); // still there
 
-        Assert.True(mask.Place(DesktopView.Fit(new DesktopRect(0, 0, 640, 360), 320, 180)));
+        Assert.True(mask.Place(DesktopView.FitWithin(new DesktopRect(0, 0, 640, 360), 320, 180)));
         Assert.Equal(new DesktopRect(100, 50, 20, 10), mask.Boxes.Single().Rect);
+
+        Assert.True(mask.Place(DesktopView.FitWithin(new DesktopRect(180, 90, 160, 90), 320, 180)));
+        Assert.Equal(new DesktopRect(80 + 20, 45 + 10, 40, 20), mask.Boxes.Single().Rect);
 
         // No window: no boxes, as the picture shows none of the desktop.
         Assert.True(mask.Place(null));

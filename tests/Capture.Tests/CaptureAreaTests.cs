@@ -152,9 +152,13 @@ public class CaptureAreaTests
     {
         var notepad = new WindowMatch("*Notepad*", null);
 
+        // An odd side is made a pixel longer, not shorter, so that the window fits and is shown pixel for pixel.
         CaptureArea seen = CaptureArea.ForWindow(notepad, new DesktopRect(-500, 40, 801, 600), [Primary, Left]);
         Assert.Equal(("window", CaptureArea.WindowNumber, SourceKind.Window), (seen.Id, seen.Number, seen.Kind));
-        Assert.Equal(new DesktopRect(-500, 40, 800, 600), seen.Rect);
+        Assert.Equal(new DesktopRect(-500, 40, 802, 600), seen.Rect);
+        Assert.True(DesktopView.FitWithin(new DesktopRect(-500, 40, 801, 600), seen.Width, seen.Height).IsOneToOne);
+        Assert.Equal(new DesktopRect(0, 0, 800, 600), CaptureArea.ForWindow(notepad, new DesktopRect(0, 0, 800, 600), [Primary]).Rect); // even already
+        Assert.Equal(new DesktopRect(0, 0, 64, 64), CaptureArea.ForWindow(notepad, new DesktopRect(0, 0, 9, 63), [Primary]).Rect);      // at least the smallest video
         Assert.Equal("Window \"*Notepad*\"", seen.Name);
         Assert.Same(notepad, seen.Window);
         Assert.Equal([Primary, Left], seen.Displays); // it can go to any of them

@@ -169,16 +169,19 @@ long as it is there and still matches; then the next that matches. While it is m
 another virtual desktop the stream is black with "WINDOW NOT VISIBLE" and its title, and no other
 window is taken, however many match (a second Notepad may hold what is not to be shown): only once
 it has closed (or its program has hidden it, as some do instead of closing) is another taken.
-The stream keeps the size the window has when it begins (1280 × 720 if none can be seen then; `--max-width` and
-`--max-height` scale it down as for a screen); a window of another size later is scaled to fit,
-keeping its shape, with black bars. While no matching window can be seen, the stream is black
-with "WINDOW NOT FOUND" across it, and never shows another part of the desktop. A window's stream
-is the desktop where the window is, not the window on its own: whatever is in front of it (a menu,
-a notification, another window) shows too, and a window that is minimized while one is looked
-for is not found. Either one
-replaces the layout's streams, so `--layout` does not apply and viewers cannot change it;
-`--screens` is refused with them, and only one of the two can be given (each screen can only be
-captured once at a time). `"none"` (or `false`) on either undoes the file's.
+The stream keeps the size the window has when it begins (an odd width or height made a pixel
+larger; 1280 × 720 if none can be seen then; `--max-width` and `--max-height` scale it down as for
+a screen). A window that is smaller later is shown at its own size, pixel for pixel, in the
+middle, with black around it: it is never enlarged, as that only blurs it (viewers can zoom in
+with the mouse wheel instead). A larger one is scaled down to fit, keeping its shape, each pixel
+the average of exactly the part of the window it covers. While no matching window can be seen,
+the stream is black with "WINDOW NOT FOUND" across it, and never shows another part of the
+desktop. A window's stream is the desktop where the window is, not the window on its own:
+whatever is in front of it (a menu, a notification, another window) shows too, and a window that
+is minimized while one is looked for is not found. Either one replaces the layout's streams, so
+`--layout` does not apply and viewers cannot change it; `--screens` is refused with them, and
+only one of the two can be given (each screen can only be captured once at a time). `"none"` (or
+`false`) on either undoes the file's.
 
 **The camera in a corner.** `--camera-inset <corner>[/<percent>]` (`"cameraInset"`) shows the
 first camera in a corner of each stream of the screens (`top-left`, `top-right`, `bottom-left` or
@@ -743,8 +746,9 @@ matches the program, and nothing needs installing in the browser. (How the page 
   still works while drawing, for precise boxes; **Done redacting** (or Esc) stops drawing. Every
   viewer sees every redaction. On a region's tile (`--region`) a box drawn covers the same desktop
   pixels it does on a screen. A window's tile (`--window`) takes no drawing (its tooltip says why):
-  the window moves and is scaled to fit, so a box drawn on it would not stay over what it covered.
-  Redactions made otherwise (**Redact all**, `--redact`, privacy rules) cover it wherever it goes.
+  the window moves and may be scaled down to fit, so a box drawn on it would not stay over what it
+  covered. Redactions made otherwise (**Redact all**, `--redact`, privacy rules) cover it wherever
+  it goes.
   With a region or a window the layout cannot be changed, and the list is greyed out.
 - **Privacy**: pause one screen, the cameras (all together), the microphones or the speakers on
   their own, for the reason chosen there; **Redact all** hides a whole screen and **Redact

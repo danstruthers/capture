@@ -60,12 +60,13 @@ public sealed unsafe class GpuPictureTests : IDisposable
         privacy.Add(new DesktopRect(120, 60, 80, 40), RedactionKind.Pci);
         privacy.Add(new DesktopRect(150, 90, 60, 70), RedactionKind.Display, RedactionLook.Parse("white"));
 
-        // The window moves, and is scaled to fit the stream's fixed size, picture after picture.
+        // The window moves, and is shown at its own size or scaled down to fit the stream's fixed
+        // size, picture after picture.
         DesktopRect[] windows = [new(100, 50, 300, 200), new(130, 40, 300, 200), new(60, 20, 450, 300), new(140, 70, 150, 90), new(400, 400, 100, 100)];
         int seed = 10;
         foreach (DesktopRect window in windows)
         {
-            screen.View = DesktopView.Fit(window, screen.Width, screen.Height);
+            screen.View = DesktopView.FitWithin(window, screen.Width, screen.Height);
             Fill(screen, seed++);
             AssertSame(stream, screen, painter, $"the window at {window}");
         }
