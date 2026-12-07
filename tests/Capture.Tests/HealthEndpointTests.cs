@@ -40,6 +40,29 @@ public sealed class HealthEndpointTests
     }
 
     [Fact]
+    public void Each_cameras_problem_is_a_problem_once_named_by_its_stream()
+    {
+        StateMessage state = _status.State;
+        SourceInfo camera = new("camera", 100, SourceKind.Camera, "Webcam", [], false, 0, 0, 640, 360, 640, 360, 15, 1000, true, 1, "camera", "x", false, "Webcam is in use by another program");
+        _status.State = state with
+        {
+            Sources = [camera],
+            Cameras = new CamerasState(
+                CameraSlot.MaxCameras,
+                [
+                    new CameraStreamState("camera", "id-webcam", 15, "NV12 640x360 at 15 fps", "Webcam is in use by another program"),
+                    new CameraStreamState("camera2", null, 15, null, "Document camera stopped: it was unplugged"),
+                    new CameraStreamState("camera3", null, 15, null, null),
+                ],
+                []),
+        };
+
+        HealthReport health = HealthEndpoint.Health(_status, _ => Plenty);
+
+        Assert.Equal(["camera: Webcam is in use by another program", "camera2: Document camera stopped: it was unplugged"], health.Problems);
+    }
+
+    [Fact]
     public void The_metrics_are_in_the_prometheus_format_with_each_stream_labelled()
     {
         _status.VideoStats = [("screen1", new VideoStats { FramesCaptured = 120, FramesUnchanged = 100, KeyFrames = 4 }), ("screen2", new VideoStats { LiveEncoding = true })];

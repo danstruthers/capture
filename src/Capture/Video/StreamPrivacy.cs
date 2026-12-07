@@ -10,15 +10,15 @@ namespace Capture.Video;
 /// rules between them in one place:
 /// <list type="bullet">
 /// <item>The stream is paused when the recording is, when every screen in it is paused on its own,
-/// or (the camera) when the camera is: in that order, the first reason is the one shown.</item>
+/// or (a camera) when the cameras are: in that order, the first reason is the one shown.</item>
 /// <item>While paused, the source is not read; the card is made from the last picture read, with
 /// the boxes over it, and a screen read during its own pause stays covered there too
 /// (<see cref="RedactionMask"/>).</item>
 /// <item>Every copy the encoders get has the boxes painted over it, placed where that picture shows
 /// their part of the desktop (a window's stream moves them with the window); a blurred box is
 /// worked out once per picture, however many encoders take it.</item>
-/// <item>With --camera-inset, a stream of the screens paints the camera's inset over the boxes
-/// (<see cref="InsetPainter"/>), but not over its card; the camera's stream puts what it shows,
+/// <item>With --camera-inset, a stream of the screens paints the first camera's inset over the boxes
+/// (<see cref="InsetPainter"/>), but not over its card; that camera's stream puts what it shows,
 /// its picture or its own card, in the inset for them (<see cref="ShowInInset"/>).</item>
 /// </list>
 /// <para>Threads: the pipeline's capture thread only.</para>
@@ -44,7 +44,7 @@ internal sealed unsafe class StreamPrivacy : IDisposable
     /// <param name="privacy">The redactions and what is paused on its own; null for none of either.</param>
     /// <param name="inset">
     /// With --camera-inset: for a stream of the screens, the camera picture it paints in its
-    /// corner; for the camera's stream, where it puts what it shows for them. Null for no inset.
+    /// corner; for the first camera's stream, where it puts what it shows for them. Null for no inset (and for the other cameras).
     /// </param>
     public StreamPrivacy(IFrameSource source, PauseTimeline? pauses, Privacy? privacy, CameraInset? inset = null)
     {

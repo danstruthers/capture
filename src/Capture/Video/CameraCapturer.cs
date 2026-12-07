@@ -68,18 +68,21 @@ internal sealed unsafe class CameraCapturer : ICameraSource
     /// <param name="modes">Its modes, as an earlier capturer of the same camera found them: then it is not opened until pictures are wanted.</param>
     /// <param name="open">Opens the camera: <see cref="CameraReader.Open"/>, unless a test says otherwise.</param>
     /// <param name="timings">How soon it is opened again: <see cref="CameraTimings.Default"/>, unless a test says otherwise.</param>
+    /// <param name="slot">Its place among the cameras captured, which gives its stream id and number: the first unless said.</param>
     public CameraCapturer(
         CameraDevice device,
         int fps,
         (int Width, int Height)? maxVideoSize = null,
         IReadOnlyList<CameraMode>? modes = null,
         Func<CameraDevice, ICameraReader>? open = null,
-        CameraTimings? timings = null)
+        CameraTimings? timings = null,
+        CameraSlot slot = default)
     {
         Device = device;
         MaxVideoSize = maxVideoSize ?? (int.MaxValue, int.MaxValue);
         _open = open ?? CameraReader.Open;
         _timings = timings ?? CameraTimings.Default;
+        Slot = slot;
         if (modes is null)
         {
             using ICameraReader reader = _open(device);
@@ -109,6 +112,9 @@ internal sealed unsafe class CameraCapturer : ICameraSource
     /// <inheritdoc/>
     public CameraDevice Device { get; }
 
+    /// <summary>Its place among the cameras captured, which gives its stream id and number.</summary>
+    public CameraSlot Slot { get; }
+
     /// <summary>Every mode the camera offers.</summary>
     public IReadOnlyList<CameraMode> Modes { get; }
 
@@ -135,10 +141,10 @@ internal sealed unsafe class CameraCapturer : ICameraSource
     }
 
     /// <inheritdoc/>
-    public string Id => CameraDevices.StreamId;
+    public string Id => Slot.StreamId;
 
     /// <inheritdoc/>
-    public int Number => CameraDevices.StreamNumber;
+    public int Number => Slot.StreamNumber;
 
     /// <inheritdoc/>
     public SourceKind Kind => SourceKind.Camera;

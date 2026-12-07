@@ -446,11 +446,11 @@ public sealed class CaptureSessionTests : IDisposable
         Assert.Null(session.ViewerAddress); // --no-server: no viewer page to open
 
         session.Start();
-        var recording = new PresenceState(RecordingState.Recording, null, null, false);
+        var recording = new PresenceState(RecordingState.Recording, null, null, 0);
         Assert.True(SpinWait.SpinUntil(() => shown.LastOrDefault() == recording, Patience), $"shown: {shown.LastOrDefault()}");
 
         session.Execute(new CommandRequest(CommandTarget.Recording, CommandAction.Pause, PauseReason.Break));
-        var paused = new PresenceState(RecordingState.Paused, PauseReason.Break, null, false);
+        var paused = new PresenceState(RecordingState.Paused, PauseReason.Break, null, 0);
         Assert.True(SpinWait.SpinUntil(() => shown.LastOrDefault() == paused, Patience), $"shown: {shown.LastOrDefault()}");
         Assert.Equal(paused, session.GetPresence());
 
@@ -612,7 +612,7 @@ public sealed class CaptureSessionTests : IDisposable
             session.Start();
             Assert.Equal(["screen1", "camera"], SourceIds(session)); // viewers can still watch the camera on its own
             WaitForFrames([.. machine.Screens, camera]);
-            Assert.True(session.GetPresence().CameraOn);
+            Assert.Equal(1, session.GetPresence().CamerasOn);
             Assert.True(session.GetState().Sources.Single(source => source.Id == "camera").Capturing);
         }
 
@@ -620,6 +620,190 @@ public sealed class CaptureSessionTests : IDisposable
         Mp4File file = Mp4File.Read(Path.Combine(_directory, "take.mp4"));
         Assert.InRange(file.LastFramePixel(500, 300).Blue, 100, 160);                                      // the screen
         Assert.True(file.LastFramePixel(166, 96).Blue > 200, $"the camera is not in the corner: {file.LastFramePixel(166, 96)}"); // the camera, white
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void Several_cameras_are_each_a_stream_with_files_of_their_own_and_the_first_is_still_the_camera()
+    {
+        var machine = new FakeSessionHost(1, "Webcam", "Document camera");
+        using (CaptureSession session = Session(machine, "--camera", "Webcam", "--camera", "Document camera"))
+        {
+            session.Start();
+            Assert.Equal(["screen1", "camera", "camera2"], SourceIds(session));
+            Assert.Equal([100, 103], session.GetState().Sources.Where(source => source.Kind == SourceKind.Camera).Select(source => source.Number));
+
+            CamerasState cameras = session.GetState().Cameras;
+            Assert.Equal(CameraSlot.MaxCameras, cameras.Max);
+            Assert.Equal([("camera", "camera-id-0"), ("camera2", "camera-id-1")], cameras.Streams.Select(stream => (stream.Id, stream.Selected)));
+            Assert.Equal([("camera-id-0", "camera"), ("camera-id-1", "camera2")], cameras.Devices.Select(device => (device.Id, device.Stream)));
+
+            // What a page or script made for one camera reads: the first.
+            CameraState first = session.GetState().Camera;
+            Assert.Equal("camera-id-0", first.Selected);
+            Assert.Equal([("camera-id-0", true), ("camera-id-1", false)], first.Devices.Select(device => (device.Id, device.Selected)));
+
+            WaitForFrames(machine.CamerasOpened);
+            Assert.True(SpinWait.SpinUntil(() => session.GetPresence().CamerasOn == 2, Patience), $"cameras on: {session.GetPresence().CamerasOn}");
+            Assert.True(SpinWait.SpinUntil(() => machine.Titles.LastOrDefault() == "capture: recording · 2 cameras on", Patience), $"the title says {machine.Titles.LastOrDefault()}");
+        }
+
+        string[] files = [.. Directory.GetFiles(_directory, "*.mp4").Select(Path.GetFileName).Order()!];
+        Assert.Equal(["take-camera.mp4", "take-camera2.mp4", "take-screen1.mp4"], files);
+        Assert.All(files, file => Assert.True(Mp4File.Read(Path.Combine(_directory, file)).VideoFrames > 0, file));
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void A_camera_that_cannot_be_used_at_the_start_keeps_its_place_and_says_why_and_the_others_carry_on()
+    {
+        var machine = new FakeSessionHost(1, "Webcam", "Document camera");
+        machine.Unusable["camera-id-0"] = "it is in use by another program";
+        using CaptureSession session = Session(machine, "--camera", "Webcam", "--camera", "Document camera");
+        session.Start();
+
+        Assert.Equal(["screen1", "camera2"], SourceIds(session));
+        CamerasState cameras = session.GetState().Cameras;
+        Assert.Equal([("camera", null), ("camera2", "camera-id-1")], cameras.Streams.Select(stream => (stream.Id, stream.Selected)));
+        Assert.Equal("Webcam cannot be used: it is in use by another program", cameras.Streams[0].Problem);
+        Assert.Equal(cameras.Streams[0].Problem, session.GetState().Camera.Problem);
+        Assert.Null(cameras.Streams[1].Problem);
+        WaitForFrames(machine.CamerasOpened);
+
+        HealthReport health = HealthEndpoint.Health(session, _ => null);
+        Assert.Equal(["camera: Webcam cannot be used: it is in use by another program"], health.Problems);
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void One_camera_that_fails_is_dropped_and_the_other_camera_and_the_screens_carry_on()
+    {
+        var machine = new FakeSessionHost(1, "Webcam", "Document camera");
+        using CaptureSession session = Session(machine, "--camera", "Webcam", "--camera", "Document camera");
+        session.Start();
+        FakeCamera webcam = machine.CamerasOpened.Single(camera => camera.Id == "camera");
+        FakeCamera document = machine.CamerasOpened.Single(camera => camera.Id == "camera2");
+        WaitForFrames([webcam, document]);
+
+        document.FailWith = new InvalidOperationException("it was unplugged");
+
+        Assert.True(SpinWait.SpinUntil(() => session.GetState().Cameras.Streams[1].Selected is null, Brief), "camera2 is still in the state");
+        CamerasState cameras = session.GetState().Cameras;
+        Assert.Equal(["camera", "camera2"], cameras.Streams.Select(stream => stream.Id)); // it keeps its place, to be switched on again
+        Assert.Contains("it was unplugged", cameras.Streams[1].Problem);
+        Assert.Null(cameras.Streams[0].Problem);
+        Assert.Equal(["screen1", "camera"], SourceIds(session));
+        Assert.True(document.IsDisposed);
+        Assert.False(webcam.IsDisposed);
+        WaitForFrames([webcam, .. machine.Screens]);
+        Assert.Null(session.Failure);
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void Viewers_add_switch_off_switch_on_and_remove_cameras_each_on_its_own()
+    {
+        var machine = new FakeSessionHost(1, "Webcam", "Document camera", "Ceiling camera");
+        using CaptureSession session = Session(machine, "--camera", "Webcam");
+        session.Start();
+
+        // Added without an id: the first place free, at a frame rate of its own.
+        session.Configure(Configure("""{"cameras":[{"device":"camera-id-1","frameRate":10}]}"""));
+        Assert.Equal(["screen1", "camera", "camera2"], SourceIds(session));
+        Assert.Equal([("camera", 15), ("camera2", 10)], session.GetState().Cameras.Streams.Select(stream => (stream.Id, stream.FrameRate)));
+        Assert.Equal(10, session.GetState().Sources.Single(source => source.Id == "camera2").FrameRate);
+        FakeCamera document = machine.CamerasOpened.Single(camera => camera.Device.Id == "camera-id-1");
+        Assert.Equal("camera2", document.Id);
+        WaitForFrames([document]);
+
+        // Switched off, it stays to be switched on again; the first camera is not touched.
+        session.Configure(Configure("""{"cameras":[{"id":"camera2","device":"none"}]}"""));
+        Assert.Equal(["screen1", "camera"], SourceIds(session));
+        Assert.Equal([("camera", "camera-id-0"), ("camera2", null)], session.GetState().Cameras.Streams.Select(stream => (stream.Id, stream.Selected)));
+        Assert.True(document.IsDisposed);
+        Assert.False(machine.CamerasOpened.Single(camera => camera.Device.Id == "camera-id-0").IsDisposed);
+
+        session.Configure(Configure("""{"cameras":[{"id":"camera2","device":"camera-id-2"}]}"""));
+        Assert.Equal(["screen1", "camera", "camera2"], SourceIds(session));
+        Assert.Equal("camera-id-2", session.GetState().Cameras.Streams[1].Selected);
+
+        // Removed, it is gone; the next one added takes its place.
+        session.Configure(Configure("""{"cameras":[{"id":"camera2","remove":true}]}"""));
+        Assert.Equal(["camera"], session.GetState().Cameras.Streams.Select(stream => stream.Id));
+        Assert.Equal(["screen1", "camera"], SourceIds(session));
+
+        // camera and cameraFrameRate are the first camera's, as they were with one camera; removing it switches it off.
+        session.Configure(Configure("""{"cameraFrameRate":20}"""));
+        Assert.Equal(20, session.GetState().Camera.FrameRate);
+        session.Configure(Configure("""{"cameras":[{"id":"camera","remove":true}]}"""));
+        Assert.Equal([("camera", null)], session.GetState().Cameras.Streams.Select(stream => (stream.Id, stream.Selected)));
+        Assert.Null(session.GetState().Camera.Selected);
+        Assert.Equal(["screen1"], SourceIds(session));
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void A_camera_change_that_cannot_be_carried_out_is_refused_and_nothing_changes()
+    {
+        var machine = new FakeSessionHost(1, "Webcam", "Document camera", "Ceiling camera", "Spare camera", "Fifth camera");
+        machine.Unusable["camera-id-3"] = "it is in use by another program";
+        using CaptureSession session = Session(machine, "--camera", "Webcam", "--camera", "Document camera");
+        session.Start();
+
+        string Refusal(string json) => Assert.Throws<RefusedException>(() => session.Configure(Configure(json))).Message;
+        Assert.Equal("camera3: Webcam is captured as camera already; switch it off there first.", Refusal("""{"cameras":[{"device":"camera-id-0"}]}"""));
+        Assert.Equal("camera: Document camera is captured as camera2 already; switch it off there first.", Refusal("""{"camera":"camera-id-1"}"""));
+        Assert.StartsWith("camera4: Ceiling camera is chosen for camera3 too", Refusal("""{"cameras":[{"device":"camera-id-2"},{"device":"camera-id-2"}]}"""));
+        Assert.Equal("camera3: there is no such camera; give it a device to add it.", Refusal("""{"cameras":[{"id":"camera3","frameRate":10}]}"""));
+        Assert.Equal("camera3: that camera is not connected (any more).", Refusal("""{"frameRate":10,"cameras":[{"device":"camera-id-9"}]}"""));
+        Assert.Equal(15, session.GetState().Video.FrameRate); // the frame rate in the same request was not applied either
+
+        // A camera added that cannot be used is not added.
+        Assert.Contains("Spare camera cannot be used: it is in use by another program", Refusal("""{"cameras":[{"device":"camera-id-3"}]}"""));
+        Assert.Equal(["camera", "camera2"], session.GetState().Cameras.Streams.Select(stream => stream.Id));
+
+        // Up to the most there can be, and no more.
+        machine.Unusable.Clear();
+        session.Configure(Configure("""{"cameras":[{"device":"camera-id-2"},{"device":"camera-id-3"}]}"""));
+        Assert.Equal(["screen1", "camera", "camera2", "camera3", "camera4"], SourceIds(session));
+        Assert.Equal([100, 103, 104, 105], session.GetState().Sources.Where(source => source.Kind == SourceKind.Camera).Select(source => source.Number));
+        Assert.Equal($"cameras: {CameraSlot.MaxCameras} cameras are there already, the most there can be.", Refusal("""{"cameras":[{"device":"camera-id-4"}]}"""));
+
+        // A camera switched off in one place can be captured in another by the same request.
+        session.Configure(Configure("""{"cameras":[{"id":"camera","device":"none"},{"id":"camera4","device":"camera-id-0"}]}"""));
+        Assert.Equal([("camera", null), ("camera2", "camera-id-1"), ("camera3", "camera-id-2"), ("camera4", "camera-id-0")], session.GetState().Cameras.Streams.Select(stream => (stream.Id, stream.Selected)));
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void With_the_camera_inset_only_the_first_camera_goes_in_the_corner_and_the_others_are_recorded_on_their_own()
+    {
+        var machine = new FakeSessionHost(1, "Webcam", "Document camera");
+        using (CaptureSession session = Session(machine, "--camera", "Webcam", "--camera", "Document camera", "--camera-inset", "top-left/50"))
+        {
+            session.Start();
+            Assert.Equal(["screen1", "camera", "camera2"], SourceIds(session));
+            WaitForFrames([.. machine.Screens, .. machine.CamerasOpened]);
+        }
+
+        Assert.Equal(["take-camera2.mp4", "take-screen1.mp4"], Directory.GetFiles(_directory, "*.mp4").Select(Path.GetFileName).Order());
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void Pausing_the_camera_pauses_every_camera_together()
+    {
+        var machine = new FakeSessionHost(1, "Webcam", "Document camera");
+        using CaptureSession session = Session(machine, "--camera", "Webcam", "--camera", "Document camera");
+        session.Start();
+        WaitForFrames(machine.CamerasOpened);
+
+        session.Execute(new CommandRequest(CommandTarget.Camera, CommandAction.Pause, PauseReason.Privacy));
+
+        Assert.Equal(PauseReason.Privacy, session.GetState().Privacy.Camera);
+        Assert.True(
+            SpinWait.SpinUntil(() => machine.Titles.LastOrDefault() == "capture: recording · 2 cameras on · cameras paused", Patience),
+            $"the title says {machine.Titles.LastOrDefault()}");
+
+        // Neither camera is read while paused: each shows the PAUSED card.
+        Thread.Sleep(300);
+        int[] before = [.. machine.CamerasOpened.Select(camera => camera.Captures)];
+        Thread.Sleep(500);
+        Assert.Equal(before, machine.CamerasOpened.Select(camera => camera.Captures));
+        WaitForFrames(machine.Screens);
     }
 
     /// <summary>Waits until <paramref name="find"/> gives something, and returns it.</summary>
@@ -645,8 +829,8 @@ public sealed class CaptureSessionTests : IDisposable
         Options options = Options.Load([
             "--config", config, "--no-server", .. audio is null ? ["--no-audio"] : Array.Empty<string>(), "--stats", "0", "--fps", "15", "--camera-fps", "15",
             "--output-dir", _directory, "-o", "take.mp4", "--encoder", "software", .. extra]);
-        CameraDevice? camera = options.CameraSelector is { } name ? machine.Cameras.Single(device => device.Name == name) : null;
-        return new CaptureSession(options, machine.Displays, audio ?? [], camera, machine.Host, encryptTo: encryptTo);
+        CameraDevice[] cameras = [.. options.CameraSelectors.Select(name => machine.Cameras.Single(device => device.Name == name))];
+        return new CaptureSession(options, machine.Displays, audio ?? [], cameras, machine.Host, encryptTo: encryptTo);
     }
 
     private static string[] SourceIds(CaptureSession session) => [.. session.GetState().Sources.Select(source => source.Id)];

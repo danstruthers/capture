@@ -1,6 +1,7 @@
 // Privacy: redactions drawn over the screens (with the redaction layers of redaction.js), the
-// Privacy section that lists them, and screens, the camera and the sound paused on their own.
+// Privacy section that lists them, and screens, the cameras and the sound paused on their own.
 
+import { camerasOf } from './cameras.js';
 import { clearControlError, REMOTE_CONTROL_OFF, sendCommand } from './controls.js';
 import { el, log } from './dom.js';
 import { PAUSE_REASON_LABEL, redactionsDrawnOn, redactMessage, REDACTION_AUDIO, REDACTION_COLOR, REDACTION_KIND, REDACTION_KIND_LABEL, REDACTION_VIDEO, SOURCE_KIND } from './protocol.js';
@@ -284,7 +285,7 @@ function privacyButton(text, title, enabled, onClick) {
   return button;
 }
 
-/** A pause/resume button for something paused on its own: a screen, the camera, the microphones, the speakers. */
+/** A pause/resume button for something paused on its own: a screen, the cameras, the microphones, the speakers. */
 function pauseButton(target, what, reason, enabled, fields = {}) {
   return reason
     ? privacyButton('Resume', `Capture ${what} again`, enabled, () => sendCommand(target, 'resume', undefined, fields))
@@ -302,7 +303,7 @@ export function renderPrivacy(state) {
   el.privacy.reason.disabled = !enabled;
   el.privacy.note.textContent = !state ? 'Connect to keep things out of the capture.'
     : !state.remoteControl ? `${REMOTE_CONTROL_OFF}.`
-    : describeSoundPrivacy(privacy?.audio) ?? 'Redact an area over the screens, or pause a screen, the camera or the sound on its own.';
+    : describeSoundPrivacy(privacy?.audio) ?? 'Redact an area over the screens, or pause a screen, the cameras or the sound on its own.';
 
   // The badge over the screens: whatever is kept out right now.
   const badge = [];
@@ -313,7 +314,7 @@ export function renderPrivacy(state) {
     badge.push(`Screen ${paused.screen} paused`);
   }
   if (privacy?.camera) {
-    badge.push('Camera paused');
+    badge.push(camerasOf(state).streams.length > 1 ? 'Cameras paused' : 'Camera paused');
   }
   if (privacy?.microphone) {
     badge.push('Microphones paused');
@@ -325,7 +326,7 @@ export function renderPrivacy(state) {
   el.privacyBadge.textContent = badge.join(' · ');
 
   // The style chosen is in it too: the Redact all buttons say which kind, and how.
-  const key = JSON.stringify([enabled, privacy, screenNumbers(state), state?.camera?.selected ?? null, state?.audio.enabled ?? false, chosenStyle()]);
+  const key = JSON.stringify([enabled, privacy, screenNumbers(state), camerasOf(state).streams.map((stream) => stream.selected), state?.audio.enabled ?? false, chosenStyle()]);
   if (key === privacyKey) {
     return;
   }
@@ -341,8 +342,11 @@ export function renderPrivacy(state) {
           () => sendRedact('add', { ...chosenStyle(), screen: number }, `redact all of screen ${number} (${describeStyle(chosenStyle())})`)),
       ]));
     }
-    if (state.camera?.selected || privacy?.camera) {
-      rows.push(privacyRow('Camera', pausedText(privacy?.camera, 'Captured'), !!privacy?.camera, [pauseButton('camera', 'the camera', privacy?.camera, enabled)]));
+    // One pause for every camera together.
+    const cameras = camerasOf(state).streams;
+    if (cameras.some((stream) => stream.selected) || privacy?.camera) {
+      const [name, what] = cameras.length > 1 ? ['Cameras', 'every camera'] : ['Camera', 'the camera'];
+      rows.push(privacyRow(name, pausedText(privacy?.camera, 'Captured'), !!privacy?.camera, [pauseButton('camera', what, privacy?.camera, enabled)]));
     }
     if (state.audio.enabled) {
       rows.push(privacyRow('Microphones', pausedText(privacy?.microphone, 'Recorded'), !!privacy?.microphone, [pauseButton('microphone', 'the microphones', privacy?.microphone, enabled)]));

@@ -1,5 +1,6 @@
 using System.Drawing;
 using Capture.Output;
+using Capture.Video;
 
 namespace Capture.Tests;
 
@@ -7,15 +8,16 @@ namespace Capture.Tests;
 public sealed class TrayViewTests
 {
     [Theory]
-    [InlineData("Recording", null, null, false, "capture: recording")]
-    [InlineData("Recording", null, 0, false, "capture: recording · nobody watching")]
-    [InlineData("Recording", null, 2, true, "capture: recording · 2 watching · camera on")]
-    [InlineData("Paused", "Pci", 1, false, "capture: recording paused (PCI) · 1 watching")]
-    [InlineData("Paused", "Manual", null, false, "capture: recording paused (Manual)")]
-    [InlineData("Stopped", null, 3, false, "capture: not recording · 3 watching")]
-    public void The_tooltip_says_the_state_the_pause_reason_and_who_watches(string recording, string? reason, int? viewers, bool cameraOn, string tooltip)
+    [InlineData("Recording", null, null, 0, "capture: recording")]
+    [InlineData("Recording", null, 0, 0, "capture: recording · nobody watching")]
+    [InlineData("Recording", null, 2, 1, "capture: recording · 2 watching · camera on")]
+    [InlineData("Recording", null, 1, 3, "capture: recording · 1 watching · 3 cameras on")]
+    [InlineData("Paused", "Pci", 1, 0, "capture: recording paused (PCI) · 1 watching")]
+    [InlineData("Paused", "Manual", null, 0, "capture: recording paused (Manual)")]
+    [InlineData("Stopped", null, 3, 0, "capture: not recording · 3 watching")]
+    public void The_tooltip_says_the_state_the_pause_reason_and_who_watches(string recording, string? reason, int? viewers, int camerasOn, string tooltip)
     {
-        Assert.Equal(tooltip, TrayView.For(new PresenceState(Enum.Parse<RecordingState>(recording), reason is null ? null : Enum.Parse<PauseReason>(reason), viewers, cameraOn), hasViewer: true).Tooltip);
+        Assert.Equal(tooltip, TrayView.For(new PresenceState(Enum.Parse<RecordingState>(recording), reason is null ? null : Enum.Parse<PauseReason>(reason), viewers, camerasOn), hasViewer: true).Tooltip);
     }
 
     [Fact]
@@ -25,7 +27,7 @@ public sealed class TrayViewTests
         {
             foreach (PauseReason reason in Enum.GetValues<PauseReason>())
             {
-                string tooltip = TrayView.TooltipFor(new PresenceState(recording, reason, int.MaxValue, true));
+                string tooltip = TrayView.TooltipFor(new PresenceState(recording, reason, int.MaxValue, CameraSlot.MaxCameras));
                 Assert.True(tooltip.Length <= TrayView.MaxTooltipLength, tooltip);
             }
         }
@@ -39,7 +41,7 @@ public sealed class TrayViewTests
     public void The_picture_says_whether_it_records_and_whether_anyone_watches(string recording, int? viewers, string look, bool watched)
     {
         RecordingState state = Enum.Parse<RecordingState>(recording);
-        TrayView view = TrayView.For(new PresenceState(state, state == RecordingState.Paused ? PauseReason.Break : null, viewers, false), hasViewer: true);
+        TrayView view = TrayView.For(new PresenceState(state, state == RecordingState.Paused ? PauseReason.Break : null, viewers, 0), hasViewer: true);
         Assert.Equal(Enum.Parse<TrayLook>(look), view.Look);
         Assert.Equal(watched, view.Watched);
     }
@@ -48,7 +50,7 @@ public sealed class TrayViewTests
     public void The_menu_offers_what_can_be_done_now()
     {
         string[] Items(RecordingState recording, bool hasViewer) =>
-            [.. TrayView.For(new PresenceState(recording, recording == RecordingState.Paused ? PauseReason.Pci : null, 0, false), hasViewer).Menu
+            [.. TrayView.For(new PresenceState(recording, recording == RecordingState.Paused ? PauseReason.Pci : null, 0, 0), hasViewer).Menu
                 .Select(item => $"{(item.SeparatorBefore ? "-" : string.Empty)}{item.Command}{(item.Enabled ? string.Empty : " (greyed)")}: {item.Text}")];
 
         Assert.Equal(

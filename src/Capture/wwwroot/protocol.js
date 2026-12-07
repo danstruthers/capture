@@ -3,7 +3,7 @@
 // describes both.
 //
 // Text messages are JSON:
-//   capture -> viewer   {"type":"state", version, remoteControl, layout, recording, streaming, video, sources, audio, camera, privacy, you, webRtc}
+//   capture -> viewer   {"type":"state", version, remoteControl, layout, recording, streaming, video, sources, audio, camera, cameras, privacy, you, webRtc}
 //                       {"type":"error","message":...,"request":<id of the request it answers, if it had one>,
 //                        "code":<what kind of error: "invalid", "webrtc" or "refused"; null for a refused request>}
 //                       {"type":"offer","session":n,"sdp":...,"sources":{"<mid>":"<stream id>",...}}
@@ -25,9 +25,14 @@
 // playback devices on the right). Viewers get the mono mix either way, and it is set when the
 // capture client starts (--audio-channels): configure cannot change it.
 //
-// The state's camera lists the cameras (devices), says which one is captured (selected: its id, or
-// null) and at what frame rate, separate from the screens'. The camera captured is one more of the
-// sources, with kind "camera", id "camera" and number 100.
+// The state's cameras says which cameras are captured, each as a stream of its own, up to max of
+// them: streams lists each camera in order ("camera", then "camera2" and so on), with the device
+// it captures (selected: its id, or null while it is off), its frame rate (separate from the
+// screens' and the other cameras'), its mode and its problem; devices lists the cameras there
+// are, each with the stream that captures it (or null). A camera captured is one more of the
+// sources, with kind "camera", its stream id, and number 100 for the first, 103, 104 and 105 for
+// the others. The state's camera is the first camera alone, as a capture client made for one camera
+// sends it: selected, frameRate, mode, problem, and devices with whether the first captures each.
 //
 // The streams of the screens are one per screen (kind "screen") or the whole desktop ("desktop"),
 // as the layout says; or, when the capture client was started with --region or --window, a region
@@ -42,7 +47,7 @@
 // and height, each with its kind, video "blank" (in color "black", "white" or "gray") or "blur",
 // and audio "none", "mute" or "garble"; "fixed" ones are set in the capture client's options, or
 // kept over a window by a privacy rule (then "rule" says which), and cannot be removed), the screens paused on their own (screens: [{screen, reason}]), and whether
-// the camera, the microphones or the speakers are paused on their own (the reason, or null). audio
+// the cameras (all together), the microphones or the speakers are paused on their own (the reason, or null). audio
 // says what the redactions do to the sound now: "none", "mute" or "garble" (muting wins).
 //
 // The state's you says who this window is, by the token in its address: the name of the person
@@ -206,7 +211,7 @@ export function restartMessage(session) {
 
 /**
  * Start, stop, pause or resume "recording" or "streaming"; pause or resume "screen" (with
- * fields.screen, its number), "camera", "microphone" or "speakers". Pausing can give a reason
+ * fields.screen, its number), "camera" (every camera), "microphone" or "speakers". Pausing can give a reason
  * (PAUSE_REASON_LABEL), but pausing streaming does not. "mark" the recording puts a marker in it,
  * with fields.label if given.
  */
@@ -225,8 +230,10 @@ export function redactMessage(action, fields = {}) {
 }
 
 /**
- * Changes settings: frameRate, cameraFrameRate, camera (a device id, or "none"), videoMode, layout,
- * audioDevices, bitrateKbps (0 for automatic), jpegQuality.
+ * Changes settings: frameRate, cameraFrameRate and camera (a device id, or "none") for the first
+ * camera, cameras (changes to any camera: [{id, device, frameRate}], {device} to add one,
+ * {id, remove: true} to remove one), videoMode, layout, audioDevices, bitrateKbps (0 for
+ * automatic), jpegQuality.
  */
 export function configureMessage(settings) {
   return { type: 'configure', ...settings };

@@ -222,6 +222,10 @@ public sealed class ViewerProtocolTests
             Audio: new AudioInfo(true, "microphone", ["default-input"], 8000, AudioChannels.Split,
                 [new AudioDeviceEntry("default-input", AudioDeviceKind.Input, "Default recording device", "Microphone", false, true, true, AudioDeviceStatus.Capturing, null, "48000 Hz, 1 ch")]),
             Camera: new CameraState(@"\\?\usb#cam", 30, "NV12 1920x1080 at 30 fps", null, [new CameraEntry(@"\\?\usb#cam", "USB Live Camera", true)]),
+            Cameras: new CamerasState(
+                4,
+                [new CameraStreamState("camera", @"\\?\usb#cam", 30, "NV12 1920x1080 at 30 fps", null), new CameraStreamState("camera2", null, 15, null, "Document camera cannot be used: it is in use")],
+                [new CameraDeviceEntry(@"\\?\usb#cam", "USB Live Camera", "camera"), new CameraDeviceEntry(@"\\?\usb#doc", "Document camera", null)]),
             Privacy: new PrivacyInfo(
                 [new Redaction(1, RedactionKind.Display, 0, 1040, 1920, 40, Fixed: true), new Redaction(2, RedactionKind.Pci, 100, 80, 400, 120, Video: RedactionVideo.Blur, Audio: RedactionAudio.Garble)],
                 [new PausedScreen(2, PauseReason.Privacy)],
@@ -234,7 +238,7 @@ public sealed class ViewerProtocolTests
 
         JsonElement json = Json(ViewerProtocol.Serialize(state));
 
-        Assert.Equal(["type", "version", "remoteControl", "layout", "recording", "streaming", "video", "sources", "audio", "camera", "privacy", "you", "webRtc"], json.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["type", "version", "remoteControl", "layout", "recording", "streaming", "video", "sources", "audio", "camera", "cameras", "privacy", "you", "webRtc"], json.EnumerateObject().Select(p => p.Name));
         JsonElement webRtc = json.GetProperty("webRtc")[0];
         Assert.Equal(["bitrateKbps", "estimateKbps", "frameRate", "height", "reduced", "source", "width"], webRtc.EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal(("screen1", true, 850), (webRtc.GetProperty("source").GetString(), webRtc.GetProperty("reduced").GetBoolean(), webRtc.GetProperty("estimateKbps").GetInt32()));
@@ -267,6 +271,15 @@ public sealed class ViewerProtocolTests
         Assert.Equal(["devices", "frameRate", "mode", "problem", "selected"], camera.EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal(["id", "name", "selected"], camera.GetProperty("devices")[0].EnumerateObject().Select(p => p.Name).Order());
 
+        JsonElement cameras = json.GetProperty("cameras");
+        Assert.Equal(["devices", "max", "streams"], cameras.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(4, cameras.GetProperty("max").GetInt32());
+        Assert.Equal(["frameRate", "id", "mode", "problem", "selected"], cameras.GetProperty("streams")[1].EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(["camera", "camera2"], cameras.GetProperty("streams").EnumerateArray().Select(stream => stream.GetProperty("id").GetString()));
+        Assert.Equal(JsonValueKind.Null, cameras.GetProperty("streams")[1].GetProperty("selected").ValueKind);
+        Assert.Equal(["id", "name", "stream"], cameras.GetProperty("devices")[0].EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(["camera", null], cameras.GetProperty("devices").EnumerateArray().Select(entry => entry.GetProperty("stream").GetString()));
+
         JsonElement privacy = json.GetProperty("privacy");
         Assert.Equal(["audio", "camera", "microphone", "redactions", "screens", "speakers"], privacy.EnumerateObject().Select(p => p.Name).Order());
         JsonElement redaction = privacy.GetProperty("redactions")[1];
@@ -288,6 +301,66 @@ public sealed class ViewerProtocolTests
         Assert.Equal(ConfigureRequest.NoCamera, ConfigureRequest.Parse(Json("""{"camera":"none"}""")).Camera);
         Assert.Equal(ConfigureRequest.NoCamera, ConfigureRequest.Parse(Json("""{"camera":false}""")).Camera);
         Assert.Equal(ConfigureRequest.NoCamera, ConfigureRequest.Parse(Json("""{"camera":null}""")).Camera);
+
+        // The fields made for one camera are a change to the first.
+        Assert.Equal([new CameraChange("camera", @"\\?\usb#cam", 15)], request.CameraChanges);
+        Assert.Equal([new CameraChange("camera", null, 10)], ConfigureRequest.Parse(Json("""{"cameraFrameRate":10}""")).CameraChanges);
+        Assert.Empty(ConfigureRequest.Parse(Json("""{"frameRate":10}""")).CameraChanges);
+    }
+
+    [Fact]
+    public void A_configure_request_changes_adds_and_removes_cameras_each_on_its_own()
+    {
+        ConfigureRequest request = ConfigureRequest.Parse(Json("""
+            {"type":"configure","cameras":[
+                {"id":"camera2","device":"\\\\?\\usb#doc","frameRate":10},
+                {"id":"camera3","device":"none"},
+                {"id":"camera","frameRate":20},
+                {"device":"\\\\?\\usb#cam"},
+                {"id":"camera4","remove":true}
+            ]}
+            """));
+
+        Assert.Equal(
+            [
+                new CameraChange("camera2", @"\\?\usb#doc", 10),
+                new CameraChange("camera3", ConfigureRequest.NoCamera, null),
+                new CameraChange("camera", null, 20),
+                new CameraChange(null, @"\\?\usb#cam", null),
+                new CameraChange("camera4", null, null, Remove: true),
+            ],
+            request.Cameras!);
+        Assert.Equal(request.Cameras!, request.CameraChanges);
+        Assert.Equal([true, false, true, true, false], request.Cameras!.Select(change => change.KeepsOn));
+        Assert.Equal(@"configure cameras [camera2 \\?\usb#doc 10 fps, camera3 none, camera 20 fps, add \\?\usb#cam, remove camera4]", request.ToString());
+        Assert.Equal(ConfigureRequest.NoCamera, ConfigureRequest.Parse(Json("""{"cameras":[{"id":"camera2","device":null}]}""")).Cameras![0].Device);
+        Assert.Equal(ConfigureRequest.NoCamera, ConfigureRequest.Parse(Json("""{"cameras":[{"id":"camera2","device":false}]}""")).Cameras![0].Device);
+        Assert.Empty(ConfigureRequest.Parse(Json("""{"cameras":[]}""")).CameraChanges);
+    }
+
+    [Theory]
+    [InlineData("""{"cameras":"camera2"}""", "cameras has to be a list")]
+    [InlineData("""{"cameras":["camera2"]}""", "each change has to be an object")]
+    [InlineData("""{"cameras":[{"id":"camera5","device":"x"}]}""", "id has to be camera, camera2, camera3 or camera4")]
+    [InlineData("""{"cameras":[{"id":"screen1","device":"x"}]}""", "id has to be")]
+    [InlineData("""{"cameras":[{"id":2,"device":"x"}]}""", "id has to be")]
+    [InlineData("""{"cameras":[{"id":"camera2","name":"x"}]}""", "'name' is not something a camera has")]
+    [InlineData("""{"cameras":[{"id":"camera2","device":""}]}""", "device has to be")]
+    [InlineData("""{"cameras":[{"id":"camera2","frameRate":0}]}""", "frame rate")]
+    [InlineData("""{"cameras":[{"id":"camera2","remove":"yes"}]}""", "remove has to be true or false")]
+    [InlineData("""{"cameras":[{"id":"camera2","remove":true,"frameRate":10}]}""", "remove takes the id of the camera to remove, and nothing else")]
+    [InlineData("""{"cameras":[{"remove":true}]}""", "remove takes the id")]
+    [InlineData("""{"cameras":[{"frameRate":10}]}""", "adds a camera, and needs the device")]
+    [InlineData("""{"cameras":[{"device":"none"}]}""", "adds a camera, and needs the device")]
+    [InlineData("""{"cameras":[{"id":"camera2"}]}""", "nothing to change for camera2")]
+    [InlineData("""{"cameras":[{"id":"camera2","device":"x"},{"id":"camera2","frameRate":10}]}""", "camera2 is given more than once")]
+    [InlineData("""{"camera":"x","cameras":[{"id":"camera","frameRate":10}]}""", "give it in one place only")]
+    [InlineData("""{"cameraFrameRate":10,"cameras":[{"id":"camera","device":"x"}]}""", "give it in one place only")]
+    public void A_change_to_the_cameras_that_is_not_valid_is_refused_saying_what_is_wrong(string json, string expected)
+    {
+        RefusedException error = Assert.Throws<RefusedException>(() => ConfigureRequest.Parse(Json(json)));
+
+        Assert.Contains(expected, error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -8,7 +8,7 @@ export const CAMERA_CONFIRM_MS = 10000;
 /** How long the page shows the audio devices it asked for before the state confirms them. */
 export const AUDIO_CONFIRM_MS = 3000;
 
-/** The requests of one part of the page (the audio devices, the camera, or the rest of the settings and commands). */
+/** The requests of one part of the page (the audio devices, a camera, or the rest of the settings and commands). */
 export class PendingRequests {
   /**
    * @param {number} confirmMs how long a change asked for is shown before the page goes back to what the state says
@@ -70,17 +70,43 @@ export class PendingRequests {
   }
 }
 
-/** This window's requests on one connection: the audio devices, the camera, and every other command or setting. */
+/** The key of a camera being added, among the cameras' requests: it has no stream id yet. */
+export const ADDED_CAMERA = 'add';
+
+/** The requests about each camera, by its stream id ("camera", "camera2", …; ADDED_CAMERA for one being added). */
+export class CameraRequests {
+  constructor(clock = () => performance.now()) {
+    this.clock = clock;
+    this.byCamera = new Map();
+  }
+
+  /** The requests about camera <id>: the camera chosen (ask), and its frame rate (track). */
+  of(id) {
+    let requests = this.byCamera.get(id);
+    if (!requests) {
+      requests = new PendingRequests(CAMERA_CONFIRM_MS, this.clock);
+      this.byCamera.set(id, requests);
+    }
+    return requests;
+  }
+
+  /** The requests about the camera that sent request <id>; undefined when none did. */
+  asked(id) {
+    return [...this.byCamera.values()].find((requests) => requests.asked(id));
+  }
+}
+
+/** This window's requests on one connection: the audio devices, each camera, and every other command or setting. */
 export class SessionRequests {
   constructor(clock = () => performance.now()) {
     this.audio = new PendingRequests(AUDIO_CONFIRM_MS, clock);
-    this.camera = new PendingRequests(CAMERA_CONFIRM_MS, clock); // the camera chosen (ask), and its frame rate (track)
-    this.control = new PendingRequests(0, clock);                // only refusals: they are shown under Remote control
+    this.cameras = new CameraRequests(clock);
+    this.control = new PendingRequests(0, clock); // only refusals: they are shown under Remote control
   }
 
   /** An error answering request <id>: the part of the page that sent it shows why. */
   refused(id, message) {
-    const part = this.audio.asked(id) ? this.audio : this.camera.asked(id) ? this.camera : this.control;
+    const part = this.audio.asked(id) ? this.audio : this.cameras.asked(id) ?? this.control;
     part.refuse(message);
   }
 }

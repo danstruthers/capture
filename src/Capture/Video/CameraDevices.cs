@@ -29,10 +29,10 @@ internal sealed record CameraMode(Guid Subtype, int Width, int Height, double Fp
 /// <summary>Finding cameras, and choosing how to run one.</summary>
 internal static unsafe partial class CameraDevices
 {
-    /// <summary>The stream id of the camera, in the state and in every request.</summary>
+    /// <summary>The stream id of the first camera, in the state and in every request; the others' follow from it (<see cref="CameraSlot.StreamId"/>).</summary>
     public const string StreamId = "camera";
 
-    /// <summary>Identifies the camera's pictures in binary messages; screens are 1 to 64, the desktop 0.</summary>
+    /// <summary>Identifies the first camera's pictures in binary messages; screens are 1 to 64, the desktop 0, the other cameras 103 to 105 (<see cref="CameraSlot.StreamNumber"/>).</summary>
     public const int StreamNumber = 100;
 
     /// <summary>Formats in the order they are preferred, when a camera offers the same size and rate in several: uncompressed needs no decoding.</summary>
@@ -88,6 +88,31 @@ internal static unsafe partial class CameraDevices
 
         return DeviceLookup.ByIdOrName(cameras, selector, camera => camera.Id, camera => camera.Name, "cameras", "the camera number")
             ?? throw new ArgumentException($"No camera has a name containing \"{DeviceLookup.Tidy(selector)}\".");
+    }
+
+    /// <summary>
+    /// The cameras the options name (--camera, given once for each), in order; the cameras
+    /// connected are only looked at when some are named. Throws <see cref="ArgumentException"/>,
+    /// saying what is wrong, if one is not exactly one camera, or two name the same camera.
+    /// </summary>
+    public static CameraDevice[] FindAll(IReadOnlyList<string> selectors) => selectors.Count == 0 ? [] : FindAll(Enumerate(), selectors);
+
+    /// <summary>As <see cref="FindAll(IReadOnlyList{string})"/>, but among <paramref name="cameras"/>, not the cameras connected now.</summary>
+    internal static CameraDevice[] FindAll(IReadOnlyList<CameraDevice> cameras, IReadOnlyList<string> selectors)
+    {
+        var found = new List<CameraDevice>();
+        foreach (string selector in selectors)
+        {
+            CameraDevice camera = Find(cameras, selector);
+            if (found.Contains(camera))
+            {
+                throw new ArgumentException($"--camera names {camera.Name} twice (as \"{DeviceLookup.Tidy(selector)}\" too): a camera is captured once at most.");
+            }
+
+            found.Add(camera);
+        }
+
+        return [.. found];
     }
 
     /// <summary>

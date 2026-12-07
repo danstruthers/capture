@@ -835,6 +835,28 @@ a.recording-name {
   color: var(--text-muted);
 }
 
+/* The Cameras section: the first camera, then each other one under it with a Remove button. */
+.camera-more {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.camera-more .settings {
+  margin-top: 8px;
+  padding-top: 0;
+  border-top: 0;
+}
+
+#camera-head {
+  margin-top: 8px;
+}
+
+#camera-head[hidden],
+#camera-add-row[hidden] {
+  display: none;
+}
+
 /* Watch: the screens of this window ------------------------------------ */
 
 .screens {

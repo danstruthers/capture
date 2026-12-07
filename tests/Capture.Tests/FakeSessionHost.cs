@@ -15,8 +15,8 @@ internal sealed class FakeScreen(CaptureArea area) : FakeFrameSource(area.Id, ar
     public DesktopRect? Limit { get; set; }
 }
 
-/// <summary>A camera for <see cref="CaptureSession"/> tests, with one mode.</summary>
-internal sealed class FakeCamera(CameraDevice device, (int Width, int Height) maxVideoSize) : FakeFrameSource(CameraDevices.StreamId, TestFrames.Width, TestFrames.Height, CameraDevices.StreamNumber, SourceKind.Camera), ICameraSource
+/// <summary>A camera for <see cref="CaptureSession"/> tests, with one mode, in its place among the cameras (the first unless said).</summary>
+internal sealed class FakeCamera(CameraDevice device, (int Width, int Height) maxVideoSize, CameraSlot slot = default) : FakeFrameSource(slot.StreamId, TestFrames.Width, TestFrames.Height, slot.StreamNumber, SourceKind.Camera), ICameraSource
 {
     public static readonly CameraMode OnlyMode = new(Guid.Empty, TestFrames.Width, TestFrames.Height, 30);
 
@@ -46,7 +46,7 @@ internal sealed class FakeSessionHost
         Host = new SessionHost(
             SelectDisplays,
             OpenScreen,
-            (device, _, maxSize, _) => Keep(new FakeCamera(device, maxSize ?? (int.MaxValue, int.MaxValue))),
+            (device, slot, _, maxSize, _) => OpenCamera(device, slot, maxSize),
             () => Cameras,
             AudioDevices,
             (config, _) => H264Encoders.CreateSoftware(config),
@@ -87,6 +87,9 @@ internal sealed class FakeSessionHost
 
     public IEnumerable<FakeCamera> CamerasOpened => Opened.OfType<FakeCamera>();
 
+    /// <summary>Cameras that cannot be opened, by id, with why (as when another program has one); a test adds them.</summary>
+    public ConcurrentDictionary<string, string> Unusable { get; } = new();
+
     /// <summary>When set, looking up the screens fails as when Windows lists none at all for a moment.</summary>
     public bool NoScreensForAMoment { get; set; }
 
@@ -99,6 +102,12 @@ internal sealed class FakeSessionHost
         area.Kind == SourceKind.Window
             ? new WindowCapturer(area, Keep(new FakeScreen(CaptureArea.ForDesktop(area.Displays))), Windows, new WindowFollower(Windows, area.Window!, TimeSpan.Zero))
             : Keep(new FakeScreen(area));
+
+    /// <summary>A stand-in camera, in its place among the cameras; one <see cref="Unusable"/> fails as the real one would.</summary>
+    private FakeCamera OpenCamera(CameraDevice device, CameraSlot slot, (int Width, int Height)? maxSize) =>
+        Unusable.TryGetValue(device.Id, out string? why)
+            ? throw new InvalidOperationException(why)
+            : Keep(new FakeCamera(device, maxSize ?? (int.MaxValue, int.MaxValue), slot));
 
     private IReadOnlyList<DisplayInfo> SelectDisplays(IReadOnlyCollection<int>? numbers) =>
         ScreensMissing is { } missing ? throw new ArgumentException(missing)

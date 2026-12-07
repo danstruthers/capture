@@ -4,28 +4,34 @@ using Capture.Video;
 namespace Capture;
 
 /// <summary>
-/// The camera's side of a <see cref="CaptureSession"/>: which camera is captured (at most one),
-/// at what frame rate, and why there is none when one was wanted.
+/// One camera's side of a <see cref="CaptureSession"/>, in its place among the cameras
+/// (<see cref="CameraStreams"/>): which camera it captures, if any, at what frame rate, and why
+/// there is none when one was wanted.
 /// <para>
 /// A new camera, or a frame rate the camera's mode does not cover, gets a new pipeline, built
 /// before the old one is taken down: a camera that cannot be used is refused, and the one before
-/// carries on. A pipeline that fails is dropped, and the screens carry on without it.
+/// carries on. A pipeline that fails is dropped, and the screens and the other cameras carry on
+/// without it.
 /// </para>
 /// <para>
 /// Threads: <see cref="OnFaulted"/> runs on the failed pipeline's thread; everything else that
-/// changes the camera runs under the session's layout lock. <see cref="Pipeline"/>
-/// and <see cref="Describe(IReadOnlyList{CameraDevice})"/> can be read from any thread.
+/// changes the camera runs under the session's layout lock. <see cref="Pipeline"/>,
+/// <see cref="Describe(IReadOnlyList{CameraDevice})"/> and <see cref="DescribeStream"/> can be
+/// read from any thread.
 /// </para>
 /// </summary>
+/// <param name="slot">Its place among the cameras, which gives its stream id and number.</param>
 /// <param name="frameRate">The camera's frame rate to begin with (--camera-fps).</param>
 /// <param name="createPipeline">
-/// Makes a pipeline for a camera at a frame rate, wired to the outputs but neither published nor
-/// started. Given the camera's modes (known from its current pipeline), it does not open the camera.
+/// Makes a pipeline for a camera at a frame rate, in this place, wired to the outputs but neither
+/// published nor started. Given the camera's modes (known from its current pipeline), it does not
+/// open the camera.
 /// </param>
 /// <param name="listCameras">The cameras connected now.</param>
 /// <param name="publish">Makes the current pipelines, this one's included, the streams the outputs see.</param>
 /// <param name="started">Whether the session has started, so that a new pipeline starts at once.</param>
 internal sealed class CameraStream(
+    CameraSlot slot,
     int frameRate,
     Func<CameraDevice, int, IReadOnlyList<CameraMode>?, VideoPipeline> createPipeline,
     Func<IReadOnlyList<CameraDevice>> listCameras,
@@ -37,7 +43,10 @@ internal sealed class CameraStream(
     private volatile string? _problem; // why there is no camera, when one was wanted
     private Failure? _failed;
 
-    /// <summary>The camera's pipeline, or null when no camera is captured.</summary>
+    /// <summary>Its place among the cameras: "camera", "camera2" and so on.</summary>
+    public CameraSlot Slot { get; } = slot;
+
+    /// <summary>The camera's pipeline, or null when no camera is captured here.</summary>
     public VideoPipeline? Pipeline => _pipeline;
 
     /// <summary>The camera being captured, if any.</summary>
@@ -56,7 +65,7 @@ internal sealed class CameraStream(
         catch (Exception ex)
         {
             _problem = $"{device.Name} cannot be used: {ex.Message}";
-            Log.Warn($"{_problem} Starting without the camera.");
+            Log.Warn($"{_problem} Starting without {Slot.Label}.");
         }
     }
 
@@ -71,7 +80,7 @@ internal sealed class CameraStream(
             _problem = null;
             if (_pipeline is { } pipeline)
             {
-                Log.Info($"No longer capturing {pipeline.Source.Name}.");
+                Log.Info($"No longer capturing {pipeline.Source.Name}{Also()}.");
                 pipeline.Dispose();
                 _pipeline = null;
                 publish();
@@ -86,7 +95,7 @@ internal sealed class CameraStream(
             if (opened != _frameRate)
             {
                 _frameRate = opened;
-                Log.Info($"The camera's frame rate is now {opened} fps.");
+                Log.Info($"{Slot.LabelAtStart}'s frame rate is now {opened} fps.");
             }
 
             return;
@@ -122,7 +131,7 @@ internal sealed class CameraStream(
         }
 
         _frameRate = fps;
-        Log.Info($"The camera's frame rate is now {fps} fps.");
+        Log.Info($"{Slot.LabelAtStart}'s frame rate is now {fps} fps.");
     }
 
     /// <summary>
@@ -131,7 +140,7 @@ internal sealed class CameraStream(
     /// </summary>
     public void OnFaulted(VideoPipeline pipeline, Exception exception)
     {
-        Log.Debug($"The camera's video failed: {exception}");
+        Log.Debug($"The video of {Slot.Label} failed: {exception}");
         Interlocked.Exchange(ref _failed, new Failure(pipeline, exception));
     }
 
@@ -148,15 +157,22 @@ internal sealed class CameraStream(
         }
 
         _problem = $"{failure.Pipeline.Source.Name} stopped: {failure.Error.Message}";
-        Log.Warn($"{_problem} Carrying on without the camera.");
+        Log.Warn($"{_problem} Carrying on without {Slot.Label}.");
         failure.Pipeline.Dispose();
         _pipeline = null;
         publish();
     }
 
-    /// <summary>The "camera" part of the state, given the cameras connected now.</summary>
+    /// <summary>The "camera" part of the state, for the first camera, given the cameras connected now.</summary>
     public CameraState Describe(IReadOnlyList<CameraDevice> connected) =>
         Describe(_pipeline?.Source as ICameraSource, _frameRate, _problem, connected);
+
+    /// <summary>This camera's entry in the "cameras" part of the state: what it captures, its mode, and the problem with it, or why there is none.</summary>
+    public CameraStreamState DescribeStream()
+    {
+        var capturer = _pipeline?.Source as ICameraSource;
+        return new CameraStreamState(Slot.StreamId, capturer?.Device.Id, _frameRate, capturer?.Mode.ToString(), capturer is null ? _problem : capturer.Problem);
+    }
 
     /// <summary>
     /// The "camera" part of the state: the camera captured (listed even once unplugged, since it is
@@ -177,6 +193,9 @@ internal sealed class CameraStream(
             capturer is null ? problem : capturer.Problem,
             devices);
     }
+
+    /// <summary>" as camera 2", after a camera's name in the log, for every camera but the first.</summary>
+    private string Also() => Slot == CameraSlot.First ? string.Empty : $" as {Slot.Label}";
 
     /// <summary>
     /// Makes <paramref name="device"/>, at <paramref name="fps"/>, the camera's stream. That works

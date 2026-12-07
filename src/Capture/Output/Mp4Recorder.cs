@@ -41,10 +41,10 @@ internal sealed record RecordedFile(int Id, string Path, DateTimeOffset Started,
 /// <para>
 /// Recording can be started, paused, resumed and stopped at any time; the commands apply to all
 /// streams together. Each start makes new files. A change of the streams while recording only
-/// touches the streams that changed (see <see cref="SetSources"/>): switching the camera on, off or
-/// to another one leaves the screens' files alone. A pause, which has a reason, keeps its length
-/// in the files: the recorder writes on, while the streams show the PAUSED card and the audio is
-/// silence (see <see cref="PauseTimeline"/>). With a segment length set, a new file is
+/// touches the streams that changed (see <see cref="SetSources"/>): switching a camera on, off or
+/// to another one leaves the screens' and the other cameras' files alone. A pause, which has a
+/// reason, keeps its length in the files: the recorder writes on, while the streams show the PAUSED
+/// card and the audio is silence (see <see cref="PauseTimeline"/>). With a segment length set, a new file is
 /// started on a key frame every N seconds. (A file in the usual MP4 layout is only playable once it
 /// has been finalized, so there segments are what limits the cost of a crash; a fragmented MP4
 /// file plays up to its last fragment.)

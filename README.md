@@ -1,14 +1,14 @@
 # Capture
 
-A Windows console application that captures the screens, a camera and audio, records them to MP4
+A Windows console application that captures the screens, cameras and audio, records them to MP4
 and streams them to viewers. It serves its own web page for watching and remote control.
 
 - **Screens**: each screen as its own stream, or the whole desktop (every screen, arranged as on
   the desktop) as one stream; or only a region of the desktop (`--region`), or only one window,
   followed as it moves (`--window`), for demos, tutorials and smaller files.
-- **Camera**: any camera connected to the PC can be captured as well, as a stream of its own, at
-  a frame rate of its own (30 fps unless you choose another); or shown in a corner of the screens'
-  streams (`--camera-inset`), so that one file has both.
+- **Cameras**: up to four cameras connected to the PC can be captured as well, each as a stream
+  of its own, at a frame rate of its own (30 fps unless you choose another); or the first shown
+  in a corner of the screens' streams (`--camera-inset`), so that one file has both.
 - **Video**: H.264, encoded once per stream and used for both the MP4 files and the live stream.
   A hardware encoder is used when the machine has a working one; otherwise the Microsoft software
   encoder.
@@ -21,17 +21,17 @@ and streams them to viewers. It serves its own web page for watching and remote 
   devices (the agent) on the left and the playback devices (the customer) on the right.
 - **Streaming**: WebRTC (H.264 + Opus), or as a fallback JPEG pictures and raw PCM over a WebSocket.
 - **Remote control**: viewers can start, stop, pause and resume recording and streaming, change the
-  frame rate, switch the screen layout and the video method, switch the camera on or off, choose
-  which camera and set its frame rate, and see every audio device and choose which ones are
-  recorded.
+  frame rate, switch the screen layout and the video method, switch each camera on or off, choose
+  which camera each one captures and set its frame rate, add and remove cameras, and see every
+  audio device and choose which ones are recorded.
 - **Privacy**: hide areas of the screens (redactions), drawn with the mouse in the viewer or sent
   by any client, in every recording and stream: blank (black, white or grey) or blurred beyond
   reading. Redactions of card details or other sensitive data also mute the sound, or garble it
   into a "wah-wah" that cannot be understood. Areas can be hidden always (`--redact`), every screen
-  at once, and one screen, the camera, the microphones or the speakers can be paused on their own.
+  at once, and one screen, the cameras, the microphones or the speakers can be paused on their own.
   Rules can do it without anyone remembering to (`--privacy-rule`): cover every window of a
   program or with a title, following it as it moves, or pause the recording while one is in front.
-- **Viewer**: shows each screen, and the camera, in its own tile; you choose which ones to watch,
+- **Viewer**: shows each screen, and each camera, in its own tile; you choose which ones to watch,
   zoom each one with the mouse wheel, and pop any of them out into a window of its own.
 
 Media Foundation does the conversion, encoding, resampling and MP4 writing. The code calls it
@@ -63,13 +63,14 @@ Useful variations:
 capture --list-devices                    # screens (with their monitors), cameras (with their modes), audio devices, H.264 encoders
 capture --camera 1 --camera-fps 15        # the first camera as well, at 15 fps
 capture --camera 1 --camera-max-height 720   # ... at most 720 tall (1080 unless set)
+capture --camera 1 --camera "Document"    # two cameras, each a stream and a file of its own
 capture --layout desktop                  # all screens as one stream
 capture --screens 1                       # only screen 1
 capture --region 0,0,1280,720             # only this part of the desktop (desktop pixels), as one stream
 capture --region 2:0,0,1280,720           # ... the top-left 1280x720 of screen 2
 capture --window "*Notepad*"              # only the first window whose title matches, following it
 capture --window "process=excel"          # ... the first window of Excel
-capture --camera 1 --camera-inset bottom-right/25   # the camera in a corner of the screens' video: one file
+capture --camera 1 --camera-inset bottom-right/25   # the (first) camera in a corner of the screens' video: one file
 capture --no-record --no-stream           # start idle; begin from the viewer
 capture --fps 15 --max-width 1280         # less CPU and bandwidth
 capture --audio-source both               # default microphone + what the default speakers play
@@ -109,9 +110,9 @@ change one; `capture --help` lists every option, those that only make sense on t
   "layout": "separate",          // "separate" (a stream per screen) or "desktop" (one stream)
   "screens": [1, 2],             // which screens; leave out for all
   "fps": 30,                     // 1-60; viewers can change it while running
-  "camera": "Live Camera",       // a camera to capture as well, by part of the name or number; leave out for none
-  "cameraFps": 30,               // 1-60, the camera's own; viewers can change it too
-  "cameraInset": "bottom-right/25", // the camera in a corner of the screens' streams instead of a file of its own
+  "camera": ["Live Camera", "Document"], // cameras to capture as well (one, or a list of up to 4), by part of the name or number; leave out for none
+  "cameraFps": 30,               // 1-60, each camera's own; viewers can change it for each
+  "cameraInset": "bottom-right/25", // the first camera in a corner of the screens' streams instead of a file of its own
   "videoMode": "h264",           // "h264" (WebRTC) or "jpeg" (pictures over the WebSocket)
   "audioSource": "microphone",   // Windows' default devices: "microphone", "desktop", "both" or "none"
   "audioDevice": ["Headset"],    // particular devices, by part of the name or number (see below)
@@ -140,7 +141,19 @@ Audio devices and cameras are found the same way: by number, by the id Windows g
 whole name, or by part of the name that only one of them has (case and extra spaces do not
 count). Their numbers change as devices are plugged in or out, so a saved setting is better off
 with a name.
-`--camera none` on the command line undoes a camera named in the file (in the file, `"camera": "none"` or `false`).
+`--camera none` on the command line undoes the cameras named in the file (in the file, `"camera": "none"` or `false`).
+
+**Several cameras.** `--camera` can be given up to four times (in the file, `"camera"` takes a
+list), each camera once: naming the same camera twice, by name or number, is refused at startup.
+Each camera is a stream of its own, with a pipeline and recording files of its own: the first is
+`camera` (as when only one camera could be captured, so pages, scripts and recordings made for
+one camera carry on as they were), the next `camera2`, then `camera3` and `camera4`.
+`--camera-fps` and `--camera-max-height` apply to each of them, and viewers can change each
+one's frame rate on its own. One camera that cannot be used at the start, fails or is unplugged
+does not touch the others or the screens: it keeps its place, switched off, and says why there
+is no camera there. Viewers can switch each camera on or off, choose which camera it captures,
+add one (up to four) and remove one; the first camera is always there, so removing it switches it
+off.
 
 **A region or a window instead of the screens.** `--region` (`"region"`) makes one part of the
 desktop the one stream of the screens: `left,top,width,height` in desktop pixels (as
@@ -162,13 +175,15 @@ replaces the layout's streams, so `--layout` does not apply and viewers cannot c
 captured once at a time). `"none"` (or `false`) on either undoes the file's.
 
 **The camera in a corner.** `--camera-inset <corner>[/<percent>]` (`"cameraInset"`) shows the
-camera in a corner of each stream of the screens (`top-left`, `top-right`, `bottom-left` or
+first camera in a corner of each stream of the screens (`top-left`, `top-right`, `bottom-left` or
 `bottom-right`), as wide as that share of the stream's width (10-50 %, 25 unless set), keeping the
 camera's shape, with a thin frame. The recording then has one file per stream of the screens with
 the camera in it, and no file of the camera's own; viewers can still watch the camera on its own.
-It applies whenever a camera is captured (`--camera`, or chosen in the viewer). While the camera is
-paused on its own, its corner shows its PAUSED card; while the recording is paused, every stream
-shows its card, without the corner; with no camera, or before its first picture, there is no corner.
+It applies whenever the first camera captures one (`--camera`, or chosen in the viewer); the
+other cameras are recorded and streamed on their own as usual, never in the corner. While the
+cameras are paused on their own, the corner shows the first one's PAUSED card; while the recording
+is paused, every stream shows its card, without the corner; with the first camera off, or before
+its first picture, there is no corner.
 
 Audio comes from Windows' default devices unless particular ones are named: `"microphone"` is the
 default recording device, `"desktop"` what the default playback device plays. Each `audioDevice`
@@ -210,13 +225,15 @@ PCM of the mix is encoded as AAC-LC (96 kbit/s, the lowest rate the Microsoft AA
   the desktop layout, a region or a window, and no camera file) just
   `capture-<date>-<time>.mp4`. With `-o name.mp4` the files are named after `name` (`.mp4` is
   added if it is missing); a relative `-o` is in the output folder, a full path is used as it is.
-- The camera has a file of its own too: `...-camera.mp4`; not with `--camera-inset`, which
-  records it in the corner of the screens' files instead.
+- Each camera has a file of its own too: `...-camera.mp4`, then `...-camera2.mp4` and so on;
+  not the first with `--camera-inset`, which records it in the corner of the screens' files
+  instead.
 - Every start makes new files (`name-2-screen1.mp4`, ...). A change of streams while recording
   touches only the streams that changed; the recording carries on under the same name:
-  - switching the camera on adds `name-camera.mp4` (with its id, even when the recording had a
-    single stream until then); switching it off finishes that file; switching to another
-    camera, or switching it on again, carries on in its next file, `name-camera-part2.mp4`;
+  - switching a camera on adds `name-camera.mp4` (`name-camera2.mp4` for the second, and so on:
+    with its id, even when the recording had a single stream until then); switching it off, or
+    removing it, finishes that file; switching it to another camera, or switching it on again,
+    carries on in its next file, `name-camera-part2.mp4`; the other cameras' files carry on;
   - the screens' files carry on, untouched;
   - a layout change, or a change of the screens, finishes the old streams' files. A stream with
     the same id as one before (`screen1`, set up again) carries on in its next file; a new one
@@ -283,7 +300,7 @@ PCM of the mix is encoded as AAC-LC (96 kbit/s, the lowest rate the Microsoft AA
   [people file](#people-with-tokens-of-their-own) by name, `Alice Smith (a viewer at
   10.0.0.5:50123)`, and in `person` on its own): the file's beginning, with the redactions and pauses
   already in force; every pause and resume of the recording, with the reason; every redaction
-  added, changed or removed; a screen, the camera, the microphones or the speakers paused on
+  added, changed or removed; a screen, the cameras, the microphones or the speakers paused on
   their own; the sound muted or garbled; and markers. Once the file is finished, its length, size
   and SHA-256 are added, so that it can be checked against the file later. The log is written
   again whole at each event, so it is complete JSON even after a crash. Old recordings deleted by
@@ -387,7 +404,7 @@ The recording can be paused and resumed from:
 - a privacy rule, while a window is in front (see [Privacy rules](#privacy-rules)).
 
 Each pause and resume is written in the event logs, with its reason and who asked. One screen, the
-camera, the microphones or the speakers can also be paused on their own while the rest goes on:
+cameras, the microphones or the speakers can also be paused on their own while the rest goes on:
 see [Paused on their own](#paused-on-their-own).
 
 ### If capture is killed or crashes
@@ -552,7 +569,7 @@ rule. A window is covered only where it is on the screens being captured.
 
 ### Paused on their own
 
-One screen, the camera, the microphones or the speakers can be paused on their own, each for a
+One screen, the cameras, the microphones or the speakers can be paused on their own, each for a
 [reason](#pauses), from the viewer's Privacy panel or by any client (see
 [the protocol](docs/protocol.md)), while the rest goes on.
 
@@ -563,9 +580,11 @@ One screen, the camera, the microphones or the speakers can be paused on their o
   A region's or a window's stream is covered the same way where it shows a paused screen (a
   window's wherever it is now, at its scale), and shows the card when every screen it is cut from
   is paused (for a window, every screen).
-- **The camera paused on its own** shows the PAUSED card, and is closed: it is not read, and its
-  light goes off until it is resumed. (So does a camera while the recording is paused.) With
-  `--camera-inset`, the corner of the screens' streams shows that card too.
+- **The cameras paused on their own**: every camera together (there is one pause for all of
+  them, `camera` in the protocol and `pause-camera` in the event logs) shows the PAUSED card,
+  and is closed: it is not read, and its light goes off until it is resumed. (So does a camera
+  while the recording is paused.) With `--camera-inset`, the corner of the screens' streams shows
+  that card too.
 - **The microphones or the speakers paused on their own**: what the recording devices (or the
   playback devices, recorded as what they play) pick up is left out of the mix; the rest of the
   sound goes on. In split recordings (`--audio-channels split`), their side is silent.
@@ -650,7 +669,8 @@ capture --segment 600 --copy-to s3://recordings/%COMPUTERNAME%   # ... or to a b
   recording and streaming state, who is connected (`connected`: each client's `name` from the
   people file, null for a shared token, and its `role`, `view` or `control`), the free space, and
   what is wrong now (a stream that cannot be
-  captured, a recording that stopped by itself, a lost audio device, less than 1 GB free, a
+  captured, a camera that cannot be used or stopped, named by its stream (`camera2: ...`), a
+  recording that stopped by itself, a lost audio device, less than 1 GB free, a
   finished recording that has waited an hour or more for `--copy-to`), with
   status `200` when all is well and `503` when not. With `--copy-to` it also has `offload`:
   `destination`, `mode` (`move` or `copy`), `waiting` (finished files not yet moved there),
@@ -658,7 +678,7 @@ capture --segment 600 --copy-to s3://recordings/%COMPUTERNAME%   # ... or to a b
   (files moved or copied this run) and `lastError` (why the last try failed, while a file waits; otherwise
   null); without it, `offload` is null. `GET /metrics?token=...` gives the same and
   each stream's running totals (pictures taken, unchanged, encoded, dropped; bytes) in the
-  Prometheus text format, with `capture_offload_waiting`, `capture_offload_oldest_wait_seconds`
+  Prometheus text format, labelled with the stream's id (`stream="camera2"`), with `capture_offload_waiting`, `capture_offload_oldest_wait_seconds`
   and `capture_offloaded_total` for `--copy-to`. They only read, so they answer with `--no-remote-control` too, and to
   a token that may only watch (`--view-token`, or a person whose role is view) as well as one that
   may control; the address checks apply as for the page. A page from an origin given with `--allow-origin` may read them (the overview of
@@ -667,7 +687,7 @@ capture --segment 600 --copy-to s3://recordings/%COMPUTERNAME%   # ... or to a b
   full details. Output redirected to a file also gets dated lines.
 - In the capture client's console window, **R** starts or stops recording, **P** pauses or
   resumes it, **N** starts new files and **Q** quits. The window's title says whether it is
-  recording and how many viewers are watching.
+  recording, how many viewers are watching and how many cameras are on.
 - While recording, the PC does not go to sleep (the screens may still turn off).
 - An audio device named with `--audio-device` that is unplugged at startup is recorded once it is
   plugged in. A screen that is added, removed or changes resolution is picked up by itself.
@@ -687,7 +707,8 @@ matches the program, and nothing needs installing in the browser. (How the page 
 [docs/architecture.md](docs/architecture.md#the-viewer-page).)
 
 - **Screens**: one tile per stream, side by side in a grid in the order the screens run from left
-  to right on the desktop, the camera's last. Each tile shows its size, frame rate and bit rate.
+  to right on the desktop, the cameras' last, in order. Each tile shows its size, frame rate and
+  bit rate.
   A region or a window is one tile, named so under Watch; a window's says over its picture when no
   matching window can be seen.
 - **Watch**: tick the screens to show in this window. Screens nobody watches are not sent, and if
@@ -719,19 +740,21 @@ matches the program, and nothing needs installing in the browser. (How the page 
   the window moves and is scaled to fit, so a box drawn on it would not stay over what it covered.
   Redactions made otherwise (**Redact all**, `--redact`, privacy rules) cover it wherever it goes.
   With a region or a window the layout cannot be changed, and the list is greyed out.
-- **Privacy**: pause one screen, the camera, the microphones or the speakers on their own, for the
-  reason chosen there; **Redact all** hides a whole screen and **Redact everything** every screen,
-  as chosen above the screens (Blur with Garble sound is a pause that keeps going: a picture and a
-  voice, but nothing that can be read or understood); and the list of redactions, each with
-  **Remove** (not those set with `--redact`), and **Remove all**. A badge over the screens says
-  when the sound is muted or garbled, or something is paused.
+- **Privacy**: pause one screen, the cameras (all together), the microphones or the speakers on
+  their own, for the reason chosen there; **Redact all** hides a whole screen and **Redact
+  everything** every screen, as chosen above the screens (Blur with Garble sound is a pause that
+  keeps going: a picture and a voice, but nothing that can be read or understood); and the list of
+  redactions, each with **Remove** (not those set with `--redact`), and **Remove all**. A badge
+  over the screens says when the sound is muted or garbled, or something is paused.
 - **Recorded files**: under Recording, the files this run of the capture client has recorded,
   newest first, each finished one a link that downloads it. Only those files are listed, never
   anything else in the folder, and only to a window that may control the capture.
-- **Camera**: which camera to capture (or **Off**) and its frame rate, separate from the screens'.
-  The camera then appears under Watch and as a tile like a screen, and can be zoomed and popped out
-  the same way. Under the heading: the mode the camera runs in and how it is encoded, or why it
-  cannot be used.
+- **Camera** (**Cameras** once there are several): for each camera, which camera it captures (or
+  **Off**) and its frame rate, separate from the screens' and the other cameras'; a camera another
+  one captures is greyed out in the list. Each camera captured appears under Watch and as a tile
+  like a screen, and can be zoomed and popped out the same way. Under each: the mode the camera
+  runs in and how it is encoded, or why it cannot be used. **Add a camera** captures another one
+  as well, up to four; each camera after the first has a **Remove** button.
 - **Audio devices**: every recording device and every playback device of the capture client's PC,
   each with a tick box: ticked devices are mixed into the audio. Each group starts with **Default
   device**, which follows Windows' default. Under each device: whether it is live (and the format
@@ -921,13 +944,13 @@ A supervisor watching a team can see all their PCs on one page: every capture cl
 the overview, at `/overview` (`http://<any capture client>:8081/overview`). It has a tile for each
 PC listed: a small live picture (one picture a second), the PC's label, whether it is recording
 (with a red dot, as on the tray icon; when paused, the reason and how long the recording is so
-far), whether it is streaming, what is kept private there now (redactions and their kinds, screens,
-the camera, microphones or speakers paused on their own, the sound muted or garbled), how many other
-viewers are connected, the free space where the recordings go, and its problems in words (a
-stream that cannot be captured, a recording that stopped by itself, an audio device lost, little
-room left, recordings waiting long to be moved off the PC). **Open viewer** opens that PC's own
-viewer page, with its token, in a new tab. A line under the title counts the PCs recording, paused,
-with problems and not connected.
+far), whether it is streaming, what is kept private there now (redactions and their kinds,
+screens, the cameras, microphones or speakers paused on their own, the sound muted or garbled), how
+many other viewers are connected, the free space where the recordings go, and its problems in
+words (a stream that cannot be captured, a camera that cannot be used, a recording that stopped
+by itself, an audio device lost, little room left, recordings waiting long to be moved off the
+PC). **Open viewer** opens that PC's own viewer page, with its token, in a new tab. A line under
+the title counts the PCs recording, paused, with problems and not connected.
 
 **The list of PCs** comes from the overview's own address, one `pc=` for each PC:
 
@@ -979,7 +1002,7 @@ block it as mixed content): such a tile says so, and connects to nothing. Open t
 
 Each PC is asked for one stream, as JPEG pictures over its WebSocket at most once a second
 (`select` with `maxFps`, see [the protocol](docs/protocol.md)), and no sound: its region or window if it captures one,
-or the whole desktop, otherwise its primary screen (or the screen furthest left), the camera only
+or the whole desktop, otherwise its primary screen (or the screen furthest left), a camera only
 if there is nothing else. The overview counts as a viewer on each PC (its tray icon and console
 title say it is watched). In the browser console, `captureOverview.tiles` says what each tile shows.
 
@@ -1100,10 +1123,17 @@ title say it is watched). In the browser console, `captureOverview.tiles` says w
   only a few bytes anyway. A browser that does not take Opus gets G.711 µ-law at 8 kHz instead,
   cut down from the same mix (telephone quality, up to 3.5 kHz); every current browser takes
   Opus. JPEG mode sends 16-bit PCM at 8 kHz.
-- One camera at a time. Its picture is converted to RGB32 and back to NV12 on the CPU, like a
-  screen's: cheap at 720p, noticeable at 1080p and above on a machine without a hardware encoder.
-  With `--camera-inset`, each new camera picture is also copied once and scaled once for each
-  stream of the screens, on the CPU (a few milliseconds for a 1080p camera).
+- Up to four cameras at a time, each captured, encoded and recorded on its own. A camera's
+  picture is converted to RGB32 and back to NV12 on the CPU, like a screen's: cheap at 720p,
+  noticeable at 1080p and above on a machine without a hardware encoder, and each camera adds its
+  own share. A hardware encoder that takes only a few streams at once (as some graphics cards' do)
+  leaves the streams it refuses to the software encoder. Several cameras on one USB hub or
+  controller may not all get the bandwidth their modes need; the camera Windows will not open then
+  says so. Only the first camera can go in the corner (`--camera-inset`); each new picture of it
+  is also copied once and scaled once for each stream of the screens, on the CPU (a few
+  milliseconds for a 1080p camera). A camera captured as one of the cameras cannot be chosen for
+  another until it is switched off (or removed) where it is; one request can do both, and two
+  cameras cannot swap in one.
 - One region or one window at a time, in place of the screens' streams, not beside them: a screen
   can be duplicated only once at a time by one program. A window's stream is the desktop where the
   window is (what is in front of it shows too), not the window's own picture; and a window that

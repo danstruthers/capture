@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AUDIO_CONFIRM_MS, CAMERA_CONFIRM_MS, PendingRequests, SessionRequests } from '../../src/Capture/wwwroot/pending-requests.js';
+import { ADDED_CAMERA, AUDIO_CONFIRM_MS, CAMERA_CONFIRM_MS, PendingRequests, SessionRequests } from '../../src/Capture/wwwroot/pending-requests.js';
 
 /** A clock the test moves by hand. */
 function fakeClock() {
@@ -70,22 +70,40 @@ test('a request tracked without a value is still known by its id', () => {
 test('a refusal goes to the part of the page that sent the request', () => {
   const requests = new SessionRequests(fakeClock());
   assert.equal(requests.audio.confirmMs, AUDIO_CONFIRM_MS);
-  assert.equal(requests.camera.confirmMs, CAMERA_CONFIRM_MS);
+  assert.equal(requests.cameras.of('camera').confirmMs, CAMERA_CONFIRM_MS);
 
   requests.audio.ask(1, ['mic']);
-  requests.camera.ask(2, 'cam');
-  requests.camera.track(3);
+  requests.cameras.of('camera').ask(2, 'cam');
+  requests.cameras.of('camera').track(3);
 
   requests.refused(1, 'audio refused');
   requests.refused(3, 'rate refused');
   requests.refused(9, 'layout refused');
   assert.equal(requests.audio.error, 'audio refused');
   assert.equal(requests.audio.waiting, false);
-  assert.equal(requests.camera.error, 'rate refused');
-  assert.equal(requests.camera.waiting, false);
+  assert.equal(requests.cameras.of('camera').error, 'rate refused');
+  assert.equal(requests.cameras.of('camera').waiting, false);
   assert.equal(requests.control.error, 'layout refused');
 
   // Once the audio change is settled, a late refusal of it is the rest's.
   requests.refused(1, 'late');
   assert.equal(requests.control.error, 'late');
+});
+
+test('each camera has requests of its own, and so does a camera being added', () => {
+  const requests = new SessionRequests(fakeClock());
+  assert.equal(requests.cameras.of('camera2'), requests.cameras.of('camera2'), 'the same each time');
+  assert.notEqual(requests.cameras.of('camera2'), requests.cameras.of('camera'));
+
+  requests.cameras.of('camera').ask(1, 'webcam');
+  requests.cameras.of('camera2').ask(2, 'document');
+  requests.cameras.of(ADDED_CAMERA).ask(3, 'ceiling');
+  requests.refused(2, 'Document camera is in use');
+  requests.refused(3, 'At most 4 cameras');
+
+  assert.equal(requests.cameras.of('camera2').error, 'Document camera is in use');
+  assert.equal(requests.cameras.of(ADDED_CAMERA).error, 'At most 4 cameras');
+  assert.equal(requests.cameras.of('camera').error, null, 'the other cameras are not concerned');
+  assert.equal(requests.cameras.of('camera').value, 'webcam');
+  assert.equal(requests.control.error, null);
 });

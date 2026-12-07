@@ -7,13 +7,13 @@ namespace Capture.Video;
 /// </summary>
 internal interface IFrameSource : IDisposable
 {
-    /// <summary>The stream id: "screen1", "desktop", "camera".</summary>
+    /// <summary>The stream id: "screen1", "desktop", "camera", "camera2".</summary>
     string Id { get; }
 
-    /// <summary>Identifies the stream in binary messages (0-255): the screen number, 0 for the desktop, 100 for the camera.</summary>
+    /// <summary>Identifies the stream in binary messages (0-255): the screen number, 0 for the desktop, 100 for the first camera, 103 to 105 for the others.</summary>
     int Number { get; }
 
-    /// <summary>What the stream shows: a screen, the desktop, a region, a window or the camera.</summary>
+    /// <summary>What the stream shows: a screen, the desktop, a region, a window or a camera.</summary>
     SourceKind Kind { get; }
 
     /// <summary>For people: "Screen 1", or the camera's name.</summary>
@@ -119,7 +119,7 @@ internal enum SourceKind
     /// <summary>Every screen, composed into one picture as they are arranged.</summary>
     Desktop,
 
-    /// <summary>The camera.</summary>
+    /// <summary>A camera.</summary>
     Camera,
 
     /// <summary>A rectangle of the desktop (--region).</summary>

@@ -144,6 +144,7 @@
 
       <section id="camera-section" aria-labelledby="camera-title">
         <h2 id="camera-title">Camera</h2>
+        <div id="camera-head" class="control-head" hidden><span class="control-name">Camera 1</span></div>
         <p id="camera-note" class="note" role="status">Connect to see the cameras.</p>
         <div class="settings">
           <label for="camera">Capture</label>
@@ -157,6 +158,12 @@
             <span>fps</span>
           </span>
         </div>
+        <div id="more-cameras"></div>
+        <div id="camera-add-row" class="settings" hidden>
+          <label for="camera-add">Add a camera</label>
+          <select id="camera-add" title="Capture another camera as well, as a stream of its own" disabled></select>
+        </div>
+        <p id="camera-add-note" class="note" data-kind="error" role="status" hidden></p>
       </section>
 
       <section id="audio-devices" aria-labelledby="audio-devices-title">

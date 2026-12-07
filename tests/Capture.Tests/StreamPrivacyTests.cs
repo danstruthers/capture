@@ -51,6 +51,25 @@ public sealed unsafe class StreamPrivacyTests
         Assert.Null(cameraStream.Decide(_clock.Now, out _));
     }
 
+    [Fact]
+    public void Pausing_the_camera_pauses_every_camera_and_no_screen()
+    {
+        var privacy = new Privacy(_clock);
+        using var screen = new FakeScreen(CaptureArea.ForScreen(Screen1));
+        using var first = new FakeCamera(new CameraDevice("id-webcam", "Webcam", 1), (1280, 720));
+        using var second = new FakeCamera(new CameraDevice("id-document", "Document camera", 2), (1280, 720), new CameraSlot(1));
+        using var screenStream = new StreamPrivacy(screen, null, privacy);
+        using var firstStream = new StreamPrivacy(first, null, privacy);
+        using var secondStream = new StreamPrivacy(second, null, privacy);
+
+        privacy.PauseCamera(PauseReason.Pci);
+
+        Assert.Equal(PauseReason.Pci, firstStream.Decide(_clock.Now, out _));
+        Assert.Equal(PauseReason.Pci, secondStream.Decide(_clock.Now, out _));
+        Assert.True(firstStream.ShowingCard && secondStream.ShowingCard);
+        Assert.Null(screenStream.Decide(_clock.Now, out _));
+    }
+
     [FactNeeding(Needs.MediaFoundation)]
     public void Every_copy_of_a_picture_has_the_blur_over_it_and_nothing_else_changes()
     {

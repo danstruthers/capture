@@ -9,8 +9,8 @@ namespace Capture;
 /// <param name="Recording">Whether the recording runs, is paused or is stopped.</param>
 /// <param name="PauseReason">Why the recording is paused; null unless it is.</param>
 /// <param name="Viewers">How many viewers watch; null without the server.</param>
-/// <param name="CameraOn">Whether the camera is being captured.</param>
-internal readonly record struct PresenceState(RecordingState Recording, PauseReason? PauseReason, int? Viewers, bool CameraOn);
+/// <param name="CamerasOn">How many cameras are being captured.</param>
+internal readonly record struct PresenceState(RecordingState Recording, PauseReason? PauseReason, int? Viewers, int CamerasOn);
 
 /// <summary>The tray icon's picture: a red dot while recording, an amber one with two bars while paused, a grey ring otherwise.</summary>
 internal enum TrayLook
@@ -80,7 +80,7 @@ internal sealed record TrayView(TrayLook Look, bool Watched, string Tooltip, IRe
         return new TrayView(look, state.Viewers > 0, tooltip, menu);
     }
 
-    /// <summary>"capture: recording paused (PCI) · 2 watching · camera on", cut to <see cref="MaxTooltipLength"/>.</summary>
+    /// <summary>"capture: recording paused (PCI) · 2 watching · camera on" ("2 cameras on" for two), cut to <see cref="MaxTooltipLength"/>.</summary>
     public static string TooltipFor(PresenceState state)
     {
         var parts = new List<string>
@@ -98,9 +98,9 @@ internal sealed record TrayView(TrayLook Look, bool Watched, string Tooltip, IRe
             parts.Add(viewers == 0 ? "nobody watching" : $"{viewers} watching");
         }
 
-        if (state.CameraOn)
+        if (ConsolePresence.CamerasOn(state.CamerasOn) is { } cameras)
         {
-            parts.Add("camera on");
+            parts.Add(cameras);
         }
 
         string text = $"capture: {string.Join(" · ", parts)}";

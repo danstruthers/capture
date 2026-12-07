@@ -94,13 +94,13 @@ internal sealed class Options
         ]),
         ("Camera",
         [
-            Value("--camera", "<camera>", "Also capture this camera, as a stream of its own: part of its name, or a number from --list-devices; none for no camera (default). Viewers can switch it on or off and choose another.",
-                (o, name, value) => o.CameraSelector = ParseCamera(name, value)),
-            Value("--camera-fps", "<n>", $"The camera's frames per second, {VideoSettings.MinFps}-{VideoSettings.MaxFps}, separate from the screens' (default: {DefaultFps}). Viewers can change it.",
+            List("--camera", "<camera>", $"Also capture this camera, as a stream of its own: part of its name, or a number from --list-devices. Repeat it for up to {CameraSlot.MaxCameras} cameras, each once: the first is \"camera\", the next \"camera2\" and so on. none for no camera (default). Viewers can switch each one on or off, choose another, and add or remove cameras.",
+                (o, name, value) => o.AddCamera(name, value), o => o.CameraSelectors.Clear()),
+            Value("--camera-fps", "<n>", $"Each camera's frames per second, {VideoSettings.MinFps}-{VideoSettings.MaxFps}, separate from the screens' (default: {DefaultFps}). Viewers can change it for each camera.",
                 (o, name, value) => o.CameraFps = ParseInt(name, value, VideoSettings.MinFps, VideoSettings.MaxFps)),
-            Value("--camera-max-height", "<px>", $"The camera's video is at most this tall, its shape kept (default: {DefaultCameraMaxHeight}). The screens' --max-width and --max-height do not apply to it.",
+            Value("--camera-max-height", "<px>", $"Each camera's video is at most this tall, its shape kept (default: {DefaultCameraMaxHeight}). The screens' --max-width and --max-height do not apply to the cameras.",
                 (o, name, value) => o.CameraMaxHeight = ParseInt(name, value, VideoSize.MinSide, VideoSize.MaxEncodeHeight)),
-            Value("--camera-inset", "<corner>", $"Show the camera in a corner of the screens' streams, so that one file has both, instead of recording it on its own: top-left, top-right, bottom-left or bottom-right, then optionally /percent of the stream's width, {InsetPlacement.MinPercent}-{InsetPlacement.MaxPercent} (default {InsetPlacement.DefaultPercent}), e.g. bottom-right/25. Viewers can still watch the camera on its own. none for no inset (default).",
+            Value("--camera-inset", "<corner>", $"Show the first camera in a corner of the screens' streams, so that one file has both, instead of recording it on its own (the other cameras are recorded on their own all the same): top-left, top-right, bottom-left or bottom-right, then optionally /percent of the stream's width, {InsetPlacement.MinPercent}-{InsetPlacement.MaxPercent} (default {InsetPlacement.DefaultPercent}), e.g. bottom-right/25. Viewers can still watch the camera on its own. none for no inset (default).",
                 (o, name, value) => o.CameraInset = ParseCameraInset(name, value)),
         ]),
         ("Audio",
@@ -293,16 +293,16 @@ internal sealed class Options
     /// <summary>Whether the mouse pointer is drawn into the screens' video; off with --no-cursor.</summary>
     public bool DrawCursor { get; private set; } = true;
 
-    /// <summary>The camera to capture (--camera), as given: a number or part of a name; null for none. Looked up when capture starts.</summary>
-    public string? CameraSelector { get; private set; }
+    /// <summary>The cameras to capture (--camera), in order, as given: numbers or parts of names; none at all for no camera. Looked up when capture starts.</summary>
+    public List<string> CameraSelectors { get; } = [];
 
-    /// <summary>--camera-fps: the camera's frames per second, separate from the screens' <see cref="Fps"/>.</summary>
+    /// <summary>--camera-fps: each camera's frames per second to begin with, separate from the screens' <see cref="Fps"/>.</summary>
     public int CameraFps { get; private set; } = DefaultFps;
 
-    /// <summary>--camera-inset: where the camera goes in the streams of the screens, which then record it in place of a file of its own; null for no inset.</summary>
+    /// <summary>--camera-inset: where the first camera goes in the streams of the screens, which then record it in place of a file of its own; null for no inset.</summary>
     public InsetPlacement? CameraInset { get; private set; }
 
-    /// <summary>--camera-max-height: the tallest, in pixels, the camera's video is, its shape kept.</summary>
+    /// <summary>--camera-max-height: the tallest, in pixels, each camera's video is, its shape kept.</summary>
     public int CameraMaxHeight { get; private set; } = DefaultCameraMaxHeight;
 
     /// <summary>--audio-source: which of Windows' default devices are recorded: the microphone, what the PC plays, both, or none. An <see cref="AudioDeviceSelectors"/> device takes the place of the default of its kind.</summary>
@@ -820,13 +820,30 @@ internal sealed class Options
     };
 
     /// <summary>
-    /// A camera's number or name; "none" (or "off", or false in the configuration file) for no
-    /// camera, so that the command line can undo the configuration file.
+    /// Adds a camera's number or name to <see cref="CameraSelectors"/>; "none" (or "off", or false
+    /// in the configuration file) for no camera, which drops those given before it, so that the
+    /// command line can undo the configuration file. The same text twice, or more cameras than
+    /// can be captured, is refused; two names for the same camera are found out once they are looked up.
     /// </summary>
-    private static string? ParseCamera(string name, string text)
+    private void AddCamera(string name, string text)
     {
         string camera = ParseText(name, text);
-        return camera.ToLowerInvariant() is "none" or "off" or "false" ? null : camera;
+        if (IsNone(camera))
+        {
+            CameraSelectors.Clear();
+        }
+        else if (CameraSelectors.Contains(camera, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException($"{name} names {camera} twice: a camera is captured once at most.");
+        }
+        else if (CameraSelectors.Count == CameraSlot.MaxCameras)
+        {
+            throw new ArgumentException($"{name} can be given at most {CameraSlot.MaxCameras} times: that is the most cameras captured at once.");
+        }
+        else
+        {
+            CameraSelectors.Add(camera);
+        }
     }
 
     /// <summary>Whether a value says "none" for an option whose default is nothing (or false in the configuration file), so that the command line can undo the file.</summary>

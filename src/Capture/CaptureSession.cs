@@ -10,13 +10,15 @@ namespace Capture;
 /// Wires the pieces together and is what remote-control requests act on.
 /// <para>
 /// There is one video pipeline per stream: one per screen in the separate layout, or a single one
-/// for the whole desktop, the region (--region) or the window (--window), and one more for the
-/// camera when one is chosen. Each pipeline and the audio mixer feed both the MP4 recorder and the
-/// stream server, so a stream is encoded once however many outputs use it. With --camera-inset the
-/// camera's pictures go into a corner of the streams of the screens (<see cref="CameraInset"/>),
-/// and the recorder takes only those. Nothing is captured unless something needs it: whenever the
-/// recording state, the streaming state, the set of viewers or what they watch changes, the
-/// session works out which streams are in use and switches each one's capture on or off to match.
+/// for the whole desktop, the region (--region) or the window (--window), and one more for each
+/// camera chosen, up to four (<see cref="CameraStreams"/>). Each pipeline and the audio mixer feed
+/// both the MP4 recorder and the stream server, so a stream is encoded once however many outputs
+/// use it. With --camera-inset the first camera's pictures go into a corner of the streams of the
+/// screens (<see cref="CameraInset"/>), and the recorder takes those in place of a file of the
+/// first camera's own; the other cameras are recorded on their own all the same. Nothing is
+/// captured unless something needs it: whenever the recording state, the streaming state, the set
+/// of viewers or what they watch changes, the session works out which streams are in use and
+/// switches each one's capture on or off to match.
 /// </para>
 /// <para>
 /// Threads: requests arrive on the server's threads, and are carried out there (a layout change
@@ -26,7 +28,7 @@ namespace Capture;
 /// which then works out what has to run (<see cref="UpdateDemand"/>) and sends viewers the state,
 /// once for a burst of changes and at least once a second. So no class calls back into another
 /// while holding a lock of its own. <c>_layoutLock</c> serializes changes to the set of streams
-/// and their encoding: layout, frame rates, bit rate and JPEG quality, the camera, and shutdown.
+/// and their encoding: layout, frame rates, bit rate and JPEG quality, the cameras, and shutdown.
 /// </para>
 /// </summary>
 internal sealed class CaptureSession : IRemoteControl, IDisposable
@@ -56,18 +58,18 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private readonly PeopleFile? _people;   // --people: people with tokens of their own; the caller keeps it
     private readonly object _layoutLock = new();
     private readonly TimedList<AudioDeviceInfo> _audioDevices; // the devices connected, for the state
-    private readonly TimedList<CameraDevice> _cameras;         // likewise the cameras
+    private readonly TimedList<CameraDevice> _cameraList;      // likewise the cameras
     private readonly ConsolePresence _presence;                // the update thread's
-    private readonly CameraInset? _inset;                      // --camera-inset: the camera in a corner of each stream of the screens
+    private readonly CameraInset? _inset;                      // --camera-inset: the first camera in a corner of each stream of the screens
 
     // Not disposed: a late change notification may still signal it while the session shuts down.
     private readonly AutoResetEvent _changed = new(false);
     private readonly Thread _updateThread;
 
-    /// <summary>Every stream: the screens', then the camera's. Read without a lock; replaced as a whole under <c>_layoutLock</c>.</summary>
+    /// <summary>Every stream: the screens', then the cameras'. Read without a lock; replaced as a whole under <c>_layoutLock</c>.</summary>
     private volatile VideoPipeline[] _pipelines = [];
     private VideoPipeline[] _screens = [];
-    private readonly CameraStream _camera;
+    private readonly CameraStreams _cameras;
     private volatile int _frameRate;
     private ScreenLayout _layout;
     private IReadOnlyList<DisplayInfo> _displays;
@@ -82,13 +84,13 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
     /// <param name="screens">The screens to capture, as the options name them (<see cref="DisplayInfo.Select(IReadOnlyCollection{int})"/>).</param>
     /// <param name="audioSelection">What to record audio from (<see cref="AudioSelection"/>), when audio is on.</param>
-    /// <param name="camera">The camera to capture as well, if any. If it cannot be used, the capture starts without it and viewers are told why.</param>
+    /// <param name="cameras">The cameras to capture as well, if any (at most <see cref="CameraSlot.MaxCameras"/>, each once), in order: the first is "camera", the next "camera2" and so on. One that cannot be used keeps its place without a camera, and viewers are told why.</param>
     /// <param name="host">The machine's screens, cameras, audio devices and encoders: <see cref="SessionHost.Real"/>, unless a test puts stand-ins in their place.</param>
     /// <param name="certificate">The certificate the server serves HTTPS and WSS with (<see cref="ServerCertificate"/>), or null for HTTP and WS. The caller keeps it, and disposes of it after the session.</param>
     /// <param name="encryptTo">The certificate the recordings are encrypted to (--encrypt-to, <see cref="EncryptionRecipient"/>), or null to write them as they are. The caller keeps it, and disposes of it after the session.</param>
     /// <param name="people">The people file (--people, <see cref="PeopleFile"/>), or null for none. The caller keeps it, watches it and disposes of it after the session.</param>
     /// <param name="copyTo">Where --copy-to sends the finished recordings (<see cref="RecordingStores.Create"/>); null to make it from the options here. The session takes it over.</param>
-    public CaptureSession(Options options, IReadOnlyList<DisplayInfo> screens, IReadOnlyList<string> audioSelection, CameraDevice? camera = null, SessionHost? host = null, X509Certificate2? certificate = null, EncryptionRecipient? encryptTo = null, PeopleFile? people = null, IRecordingStore? copyTo = null)
+    public CaptureSession(Options options, IReadOnlyList<DisplayInfo> screens, IReadOnlyList<string> audioSelection, IReadOnlyList<CameraDevice>? cameras = null, SessionHost? host = null, X509Certificate2? certificate = null, EncryptionRecipient? encryptTo = null, PeopleFile? people = null, IRecordingStore? copyTo = null)
     {
         _options = options;
         _people = people;
@@ -97,10 +99,10 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         _privacy = new Privacy(_clock);
         _host = host ?? SessionHost.Real;
         _audioDevices = new TimedList<AudioDeviceInfo>(_host.AudioEndpoints.List, DeviceListAge, "audio devices");
-        _cameras = new TimedList<CameraDevice>(_host.ListCameras, DeviceListAge, "cameras");
+        _cameraList = new TimedList<CameraDevice>(_host.ListCameras, DeviceListAge, "cameras");
         _presence = new ConsolePresence(_host.KeepAwake, _host.ShowTitle);
         _frameRate = options.Fps;
-        _camera = new CameraStream(options.CameraFps, CreateCameraPipeline, () => _host.ListCameras(), Publish, () => _started);
+        _cameras = new CameraStreams(options.CameraFps, CreateCameraPipeline, () => _host.ListCameras(), Publish, () => _started);
         _layout = options.Layout;
         _updateThread = new Thread(UpdateLoop) { IsBackground = true, Name = "session-updates" };
         _videoSettings = options.ToVideoSettings();
@@ -171,11 +173,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             }
 
             _screens = pipelines;
-            if (camera is not null)
-            {
-                _camera.Open(camera);
-            }
-
+            _cameras.Open(cameras ?? []);
             Publish();
 
             (string rate, string? warning) = _recorder.DescribeCost(_pipelines.Select(pipeline => pipeline.Config.BitrateBps));
@@ -197,7 +195,11 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                 pipeline.Dispose();
             }
 
-            _camera.Pipeline?.Dispose();
+            foreach (VideoPipeline camera in _cameras.Pipelines)
+            {
+                camera.Dispose();
+            }
+
             _recorder?.Dispose();
             _offload?.Dispose();
             copyTo?.Dispose();
@@ -234,11 +236,11 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// </summary>
     public string? ViewerAddress => _server is null ? null : StartupNotices.ViewerAddress(_options, _viewerToken);
 
-    /// <summary>What the person at this PC is shown of the capture: whether it records, who watches, whether the camera is on.</summary>
+    /// <summary>What the person at this PC is shown of the capture: whether it records, who watches, how many cameras are on.</summary>
     public PresenceState GetPresence()
     {
         RecordingStatus status = _recorder.GetStatus();
-        return new PresenceState(status.State, status.PauseReason, _server?.ViewerCount, _camera.Pipeline is { IsCapturing: true });
+        return new PresenceState(status.State, status.PauseReason, _server?.ViewerCount, _cameras.Pipelines.Count(camera => camera.IsCapturing));
     }
 
     /// <summary>
@@ -294,8 +296,10 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     }
 
     /// <summary>The state viewers are sent: each part made by <see cref="SessionState"/> or the piece it is about.</summary>
-    public StateMessage GetState() =>
-        new(
+    public StateMessage GetState()
+    {
+        IReadOnlyList<CameraDevice> cameras = _cameraList.Get();
+        return new(
             RemoteControl: _options.RemoteControl,
             Layout: _layout,
             Recording: SessionState.Recording(_recorder.GetStatus(), _recorder.Folder, GetRecordings().Files),
@@ -303,12 +307,14 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             Video: new VideoInfo(_server?.Mode ?? _options.VideoMode, _frameRate, _videoSettings.JpegQuality, _videoSettings.BitrateBps / 1000),
             Sources: [.. _pipelines.Select(pipeline => SessionState.Source(pipeline, _server?.ViewersOf(pipeline.Id) ?? 0))],
             Audio: _audio is null ? AudioInfo.Off : SessionState.Audio(_audio.Devices, _audioDevices.Get(), _audio.Channels),
-            Camera: _camera.Describe(_cameras.Get()),
+            Camera: _cameras.First.Describe(cameras),
+            Cameras: _cameras.Describe(cameras),
             Privacy: _privacyControl.Describe());
+    }
 
     /// <summary>
     /// Starts, stops, pauses or resumes the recording or the streaming, puts a marker in the
-    /// recording, or pauses or resumes one screen, the camera or the audio devices of one kind, on the
+    /// recording, or pauses or resumes one screen, every camera or the audio devices of one kind, on the
     /// thread that asked. Throws <see cref="RefusedException"/>, with a message for the person who
     /// asked, if it cannot be done (also while the session shuts down).
     /// </summary>
@@ -355,10 +361,10 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// <summary>
     /// Applies the settings of a "configure" request. Their values were checked when it was read;
     /// here, before anything is applied, each is checked against what there is (audio on, the
-    /// devices and the camera connected, the screens there), so that a request that cannot be
+    /// devices and the cameras connected, the screens there), so that a request that cannot be
     /// carried out changes nothing. They are then applied in this order: frame rate, bit rate and
-    /// JPEG quality, camera, video mode, layout, audio. Only a device that fails as it is opened can still refuse a setting
-    /// after the ones before it have been applied.
+    /// JPEG quality, cameras, video mode, layout, audio. Only a device that fails as it is opened
+    /// can still refuse a setting after the ones before it have been applied.
     /// </summary>
     public void Configure(ConfigureRequest settings)
     {
@@ -383,15 +389,11 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                 SetEncoding(bitrate, settings.JpegQuality ?? _videoSettings.JpegQuality);
             }
 
-            // Together, so that a camera switched on with a rate opens at that rate, and the camera
-            // being switched from is not set up again for it first.
-            if (settings.Camera is { } camera)
+            // Each camera's device and rate together, so that a camera switched on with a rate opens
+            // at that rate, and the camera being switched from is not set up again for it first.
+            if (settings.CameraChanges is { Count: > 0 } changes)
             {
-                SetCamera(camera == ConfigureRequest.NoCamera ? null : camera, settings.CameraFrameRate);
-            }
-            else if (settings.CameraFrameRate is { } cameraFps)
-            {
-                SetCameraFrameRate(cameraFps);
+                SetCameras(changes);
             }
 
             if (settings.VideoMode is { } mode)
@@ -427,12 +429,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             throw new RefusedException("videoMode: the capture client was started without its server (--no-server).");
         }
 
-        if (settings.Camera is { } camera && camera != ConfigureRequest.NoCamera
-            && _camera.Device?.Id != camera
-            && !_host.ListCameras().Any(device => device.Id == camera))
-        {
-            throw new RefusedException("camera: that camera is not connected (any more).");
-        }
+        _cameras.Check(settings.CameraChanges);
 
         if (settings.Layout is not null)
         {
@@ -726,7 +723,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         });
         if (_inset is not null)
         {
-            Log.Info($"  With the camera in a corner of {(areas.Count > 1 ? "each" : "the")} stream (--camera-inset {_inset.Placement}), whenever a camera is captured; the camera is not recorded on its own.");
+            Log.Info($"  With the first camera in a corner of {(areas.Count > 1 ? "each" : "the")} stream (--camera-inset {_inset.Placement}), whenever it is captured; it is not recorded on its own.");
         }
 
         foreach (VideoPipeline pipeline in created)
@@ -738,17 +735,19 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     }
 
     /// <summary>
-    /// A pipeline for the camera, wired to the outputs (but not yet published or started). With
-    /// <paramref name="modes"/> (the camera's modes, known from its current pipeline) the camera is
-    /// not opened here, only once its pictures are wanted.
+    /// A pipeline for a camera in its place, wired to the outputs (but not yet published or
+    /// started). With <paramref name="modes"/> (the camera's modes, known from its current
+    /// pipeline) the camera is not opened here, only once its pictures are wanted.
     /// </summary>
-    private VideoPipeline CreateCameraPipeline(CameraDevice device, int fps, IReadOnlyList<CameraMode>? modes = null)
+    private VideoPipeline CreateCameraPipeline(CameraSlot slot, CameraDevice device, int fps, IReadOnlyList<CameraMode>? modes = null)
     {
-        // The camera has its own limit (--camera-max-height), not the screens'.
+        // The cameras have their own limit (--camera-max-height), not the screens'.
         VideoSettings settings = _videoSettings with { MaxWidth = null, MaxHeight = _options.CameraMaxHeight };
-        ICameraSource capturer = _host.OpenCamera(device, fps, VideoPipeline.MaxOutputSize(settings), modes);
-        var pipeline = new VideoPipeline(capturer, fps, settings, _clock, _host.CreateEncoder, _pauses, _privacy, _inset);
-        Log.Info("Video: the camera");
+        ICameraSource capturer = _host.OpenCamera(device, slot, fps, VideoPipeline.MaxOutputSize(settings), modes);
+
+        // Only the first camera goes in the corner of the screens' streams (--camera-inset).
+        var pipeline = new VideoPipeline(capturer, fps, settings, _clock, _host.CreateEncoder, _pauses, _privacy, slot == CameraSlot.First ? _inset : null);
+        Log.Info($"Video: {slot.Label} ({slot.StreamId})");
         LogPipeline(pipeline);
         if (!CameraDevices.Delivers(capturer.Mode.Fps, fps))
         {
@@ -760,8 +759,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     }
 
     /// <summary>
-    /// Sends a new pipeline's frames to the outputs. A screen that fails ends the capture; the
-    /// camera is extra, so when it fails the capture carries on without it.
+    /// Sends a new pipeline's frames to the outputs. A screen that fails ends the capture; a
+    /// camera is extra, so when one fails the capture carries on without it.
     /// </summary>
     private void Wire(VideoPipeline pipeline)
     {
@@ -779,7 +778,12 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         {
             pipeline.Faulted += exception =>
             {
-                _camera.OnFaulted(pipeline, exception);
+                // The camera in the place whose stream this is; if it has gone since, there is nothing to drop.
+                if (CameraSlot.FromStreamId(id) is { } slot)
+                {
+                    _cameras.Find(slot)?.OnFaulted(pipeline, exception);
+                }
+
                 OnStateChanged();
             };
         }
@@ -790,21 +794,24 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     }
 
     /// <summary>
-    /// Makes the screens and the camera the current streams and tells the outputs about them. Each
+    /// Makes the screens and the cameras the current streams and tells the outputs about them. Each
     /// output works out for itself which streams are new or put in place of others, and touches
     /// only those: a recording starts files for them, and the viewers watching them get a new
     /// WebRTC session.
     /// </summary>
     private void Publish()
     {
-        VideoPipeline[] pipelines = _camera.Pipeline is { } camera ? [.. _screens, camera] : _screens;
+        VideoPipeline[] pipelines = [.. _screens, .. _cameras.Pipelines];
         _pipelines = pipelines;
         EncodedStream[] streams = [.. pipelines.Select(pipeline => pipeline.Stream)];
 
-        // With the camera inset in the streams of the screens, it is recorded there, not on its own.
-        _recorder.SetSources(_inset is null ? streams : [.. _screens.Select(pipeline => pipeline.Stream)]);
+        // With the first camera inset in the streams of the screens, it is recorded there, not on its own.
+        _recorder.SetSources([.. pipelines.Where(pipeline => !IsInset(pipeline)).Select(pipeline => pipeline.Stream)]);
         _server?.SetSources(streams);
     }
+
+    /// <summary>Whether a stream is the first camera's with --camera-inset, which the streams of the screens record in their corner.</summary>
+    private bool IsInset(VideoPipeline pipeline) => _inset is not null && pipeline.Id == CameraSlot.First.StreamId;
 
     private void SetAudioSelection(IReadOnlyList<string> entries)
     {
@@ -862,31 +869,26 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         Log.Info($"Frame rate is now {fps} fps.");
     }
 
-    /// <summary>Changes the camera's frame rate (<see cref="CameraStream.SetFrameRate"/>).</summary>
-    private void SetCameraFrameRate(int fps)
-    {
-        lock (_layoutLock)
-        {
-            RefuseIfShuttingDown();
-            _camera.SetFrameRate(fps);
-        }
-    }
-
-    /// <summary>Captures the camera with this id as well, or (null) no camera; at <paramref name="fps"/>, when given (<see cref="CameraStream.Set"/>).</summary>
-    private void SetCamera(string? id, int? fps)
+    /// <summary>
+    /// Changes the cameras: switches one on or off, gives it another camera or frame rate, adds or
+    /// removes one (<see cref="CameraStreams.Apply"/>). Checked again under the lock, since another
+    /// request may have changed the cameras since the request was first checked.
+    /// </summary>
+    private void SetCameras(IReadOnlyList<CameraChange> changes)
     {
         lock (_layoutLock)
         {
             // Checked under the lock that Dispose takes to dispose the streams: streams built after that would never be disposed.
             RefuseIfShuttingDown();
-            _camera.Set(id, fps);
+            _cameras.Check(changes);
+            _cameras.Apply(changes);
         }
     }
 
-    /// <summary>Takes down the camera's stream if it failed; the screens carry on. Runs on the update thread only.</summary>
-    private void DropFailedCamera()
+    /// <summary>Takes down the stream of each camera that failed; the screens and the other cameras carry on. Runs on the update thread only.</summary>
+    private void DropFailedCameras()
     {
-        if (!_camera.HasFailed)
+        if (!_cameras.HasFailed)
         {
             return; // without taking the layout lock, which a change of streams can hold for seconds
         }
@@ -895,7 +897,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         {
             if (!_disposed)
             {
-                _camera.DropIfFailed();
+                _cameras.DropIfFailed();
             }
         }
     }
@@ -924,14 +926,14 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
                 try
                 {
-                    DropFailedCamera();
+                    DropFailedCameras();
                     CheckScreens();
                     CheckRecording();
                     UpdateDemand();
                     BroadcastState();
                     PresenceState presence = GetPresence();
                     _presence.KeepAwake(presence.Recording != RecordingState.Stopped);
-                    _presence.ShowTitle(ConsolePresence.Title(presence.Recording, presence.PauseReason, presence.Viewers, presence.CameraOn, _privacyControl.Describe()));
+                    _presence.ShowTitle(ConsolePresence.Title(presence.Recording, presence.PauseReason, presence.Viewers, presence.CamerasOn, _privacyControl.Describe()));
                     PresenceUpdated?.Invoke(presence);
                 }
                 catch (Exception ex)
@@ -1028,15 +1030,16 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             screensCaptured |= h264 || jpeg;
         }
 
-        // The camera: for its own stream, and (--camera-inset) for the insets of the screens'
-        // streams, which the recording has instead of a file of its own.
+        // Each camera: for its own stream, and the first (--camera-inset) for the insets of the
+        // screens' streams, which the recording has instead of a file of its own.
         foreach (VideoPipeline camera in pipelines.Where(pipeline => pipeline.Source.Kind == SourceKind.Camera))
         {
             string id = camera.Id;
+            bool inset = IsInset(camera);
             camera.SetDemand(
-                h264: (recording && _inset is null) || (_server?.WantsH264(id) ?? false),
+                h264: (recording && !inset) || (_server?.WantsH264(id) ?? false),
                 jpeg: _server?.WantsJpeg(id) ?? false,
-                inset: _inset is not null && screensCaptured);
+                inset: inset && screensCaptured);
         }
 
         _audio?.SetActive(_recorder.WantsAudio || (_server?.WantsAudio ?? false));

@@ -27,7 +27,7 @@ internal sealed class CaptureArea
     /// <summary>The stream id of a window.</summary>
     public const string WindowId = "window";
 
-    /// <summary>A region's number in binary messages: after the screens' (1-64) and the camera's (100).</summary>
+    /// <summary>A region's number in binary messages: after the screens' (1-64) and the first camera's (100); the other cameras' come after a window's (<see cref="CameraSlot.StreamNumber"/>).</summary>
     public const int RegionNumber = 101;
 
     /// <summary>A window's number in binary messages.</summary>

@@ -6,19 +6,20 @@ namespace Capture.Video;
 /// (<see cref="VideoPipeline.Stream"/>), so an output can tell, by reference, a stream it already
 /// has from another one put in its place with the same id (another camera, a screen set up again).
 /// </summary>
-/// <param name="id">"screen1", "desktop", "camera".</param>
+/// <param name="id">"screen1", "desktop", "camera", "camera2".</param>
 /// <param name="number">
 /// Identifies the stream in binary messages (0-255): the screen number, 0 for the desktop, 100 for
-/// the camera. Viewers treat it as a handle, looked up in the state's sources.
+/// the first camera (103 to 105 for the others). Viewers treat it as a handle, looked up in the
+/// state's sources.
 /// </param>
 /// <param name="liveConfig">The settings of the stream's live encoder for viewers on slow networks while one runs (<see cref="VideoPipeline.SetLiveTarget"/>); none if not given.</param>
 /// <param name="requestLiveKeyFrame">Asks that live encoder for a key frame; nothing if not given.</param>
 internal sealed class EncodedStream(string id, int number, Func<H264EncoderConfig> config, Action requestKeyFrame, Func<H264EncoderConfig?>? liveConfig = null, Action? requestLiveKeyFrame = null)
 {
-    /// <summary>The stream's name in the protocol and the recordings: "screen1", "desktop", "camera".</summary>
+    /// <summary>The stream's name in the protocol and the recordings: "screen1", "desktop", "camera", "camera2".</summary>
     public string Id { get; } = id;
 
-    /// <summary>The stream's number in binary messages (0-255): the screen number, 0 for the desktop, 100 for the camera.</summary>
+    /// <summary>The stream's number in binary messages (0-255): the screen number, 0 for the desktop, 100 for the first camera (103 to 105 for the others).</summary>
     public int Number { get; } = number;
 
     /// <summary>The configuration of the H.264 the stream is producing now.</summary>

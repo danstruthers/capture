@@ -46,19 +46,23 @@
 
   // A camera to capture as well, as a stream of its own: part of its name, or its number (see
   // "capture --list-devices"; numbers change as devices come and go, names do not), or "none"
-  // (or false) for none. No camera unless one is named; viewers can switch it on or off.
-  // "camera": "Webcam",
+  // (or false) for none. A list, as here, names up to 4 cameras, each a stream and a file of its
+  // own: the first is "camera", the next "camera2" and so on; the same camera twice is refused. No
+  // camera unless one is named; viewers can switch each on or off, choose another, add and
+  // remove cameras.
+  // "camera": ["Webcam", "Document camera"],
 
-  // The camera's frames per second (1-60), separate from the screens'.
+  // Each camera's frames per second (1-60), separate from the screens'.
   // "cameraFps": 30,
 
-  // Show the camera in a corner of the screens' streams, so that one file has both, instead of
-  // recording it on its own: "top-left", "top-right", "bottom-left" or "bottom-right", then
-  // optionally "/" and its width as a share of the stream's, 10-50 (25 unless set).
+  // Show the first camera in a corner of the screens' streams, so that one file has both, instead
+  // of recording it on its own (the other cameras are recorded on their own): "top-left",
+  // "top-right", "bottom-left" or "bottom-right", then optionally "/" and its width as a share of
+  // the stream's width, 10-50 (25 unless set).
   // "cameraInset": "bottom-right/25",
 
-  // The camera's video is at most this tall, its shape kept. The screens' "maxWidth" and
-  // "maxHeight" do not apply to it.
+  // Each camera's video is at most this tall, its shape kept. The screens' "maxWidth" and
+  // "maxHeight" do not apply to the cameras.
   // "cameraMaxHeight": 1080,
 
   // How viewers get video: "h264" (WebRTC) or "jpeg" (pictures over the WebSocket).

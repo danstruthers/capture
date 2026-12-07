@@ -130,7 +130,7 @@ internal enum CommandTarget
     /// <summary>One screen ("screen": its number), paused on its own.</summary>
     Screen,
 
-    /// <summary>The camera, paused on its own.</summary>
+    /// <summary>The cameras, every one of them together, paused on their own.</summary>
     Camera,
 
     /// <summary>Every recording device being recorded, paused on its own.</summary>
@@ -162,7 +162,7 @@ internal enum CommandAction
 /// <summary>
 /// {"type":"command","target":"recording","action":"start"}; pausing can say why:
 /// {"type":"command","target":"recording","action":"pause","reason":"pci"}. Besides the recording
-/// and streaming, one screen, the camera, the microphones or the speakers can be paused and resumed
+/// and streaming, one screen, the cameras, the microphones or the speakers can be paused and resumed
 /// on their own: {"type":"command","target":"screen","screen":2,"action":"pause","reason":"pci"},
 /// {"type":"command","target":"microphone","action":"pause"}.
 /// </summary>
@@ -355,20 +355,32 @@ internal sealed record RedactRequest(
 /// <summary>
 /// {"type":"configure", ...settings}: the settings to change; a setting that is null stays as it
 /// is. "audioSource" (microphone, desktop, both, none) is shorthand for <see cref="AudioDevices"/>.
+/// "camera" and "cameraFrameRate" are about the first camera, as they were when only one camera
+/// could be captured; "cameras" changes any camera, adds one or removes one (<see cref="CameraChange"/>).
 /// </summary>
 internal sealed record ConfigureRequest : ControlRequest
 {
-    /// <summary>The value of <see cref="Camera"/> that switches the camera off.</summary>
+    /// <summary>The value of <see cref="Camera"/> (and of <see cref="CameraChange.Device"/>) that switches the camera off.</summary>
     public const string NoCamera = "none";
 
     /// <summary>The screens' frame rate.</summary>
     public int? FrameRate { get; init; }
 
-    /// <summary>The id of the camera to capture (from the state's camera.devices), or <see cref="NoCamera"/>.</summary>
+    /// <summary>The id of the camera for the first camera to capture (from the state's camera.devices), or <see cref="NoCamera"/>.</summary>
     public string? Camera { get; init; }
 
-    /// <summary>The camera's frame rate, separate from the screens'.</summary>
+    /// <summary>The first camera's frame rate, separate from the screens'.</summary>
     public int? CameraFrameRate { get; init; }
+
+    /// <summary>Changes to the cameras, each about a camera of its own ("cameras").</summary>
+    public IReadOnlyList<CameraChange>? Cameras { get; init; }
+
+    /// <summary>
+    /// Every change to the cameras this request asks for: <see cref="Camera"/> and
+    /// <see cref="CameraFrameRate"/>, as a change to the first camera, then <see cref="Cameras"/>.
+    /// </summary>
+    public IReadOnlyList<CameraChange> CameraChanges =>
+        [.. Camera is not null || CameraFrameRate is not null ? [new CameraChange(CameraDevices.StreamId, Camera, CameraFrameRate)] : Array.Empty<CameraChange>(), .. Cameras ?? []];
 
     /// <summary>The capture client's video mode, which every viewer gets unless it chose its own.</summary>
     public VideoMode? VideoMode { get; init; }
@@ -412,6 +424,7 @@ internal sealed record ConfigureRequest : ControlRequest
                     Camera = value.ValueKind is JsonValueKind.False or JsonValueKind.Null ? NoCamera
                         : JsonFields.Text(value, "camera has to be the id of one of the state's camera.devices, or \"none\"."),
                 },
+                "cameras" => request with { Cameras = CameraChange.ParseList(value) },
                 "videoMode" => request with { VideoMode = JsonFields.Name<VideoMode>(value, $"The video mode has to be {EnumNames.List<VideoMode>()}.") },
                 "layout" => request with { Layout = JsonFields.Name<ScreenLayout>(value, $"The layout has to be {EnumNames.List<ScreenLayout>()}.") },
                 "audioSource" => request with
@@ -434,6 +447,11 @@ internal sealed record ConfigureRequest : ControlRequest
             };
         }
 
+        if ((request.Camera is not null || request.CameraFrameRate is not null) && request.Cameras?.Any(change => change.Stream == CameraDevices.StreamId) == true)
+        {
+            throw new RefusedException("camera and cameraFrameRate are about the first camera, which cameras changes too: give it in one place only.");
+        }
+
         return request;
     }
 
@@ -445,6 +463,7 @@ internal sealed record ConfigureRequest : ControlRequest
             ("frameRate", FrameRate),
             ("camera", Camera),
             ("cameraFrameRate", CameraFrameRate),
+            ("cameras", Cameras is null ? null : $"[{string.Join(", ", Cameras)}]"),
             ("videoMode", VideoMode),
             ("layout", Layout),
             ("audioDevices", AudioDevices is null ? null : $"[{string.Join(", ", AudioDevices)}]"),
@@ -464,5 +483,115 @@ internal sealed record ConfigureRequest : ControlRequest
         string refusal = $"bitrateKbps has to be a whole number from {VideoSettings.MinBitrateKbps} to {VideoSettings.MaxBitrateKbps}, or {AutomaticBitrate} for automatic.";
         int? kbps = JsonFields.Int(value, refusal, AutomaticBitrate, VideoSettings.MaxBitrateKbps);
         return kbps is > AutomaticBitrate and < VideoSettings.MinBitrateKbps ? throw new RefusedException(refusal) : kbps;
+    }
+}
+
+/// <summary>
+/// One camera's part of a configure request's "cameras". {"id":"camera2","device":"&lt;id&gt;"}
+/// captures that camera as camera2, adding camera2 if it is not there; "device":"none" switches it
+/// off, and it stays to be switched on again; {"id":"camera2","frameRate":15} changes its frame
+/// rate; {"id":"camera2","remove":true} takes it away. Without an id, {"device":"&lt;id&gt;"} adds a
+/// camera as the first stream id that is free.
+/// </summary>
+/// <param name="Stream">The camera's stream id ("camera", "camera2", ...: <see cref="CameraSlot"/>); null to add a camera.</param>
+/// <param name="Device">The id of the camera to capture (from the state's cameras.devices), or <see cref="ConfigureRequest.NoCamera"/> for none; null to leave it as it is.</param>
+/// <param name="FrameRate">Its frame rate; null to leave it as it is.</param>
+/// <param name="Remove">Whether to take the camera away. The first camera is always there, so removing it switches it off.</param>
+internal sealed record CameraChange(string? Stream, string? Device, int? FrameRate, bool Remove = false)
+{
+    /// <summary>Whether it adds a camera, as the first stream id that is free.</summary>
+    public bool Adds => Stream is null;
+
+    /// <summary>Whether it leaves the camera captured as it was, or switches it to another, rather than off.</summary>
+    public bool KeepsOn => !Remove && Device != ConfigureRequest.NoCamera;
+
+    /// <summary>
+    /// Reads "cameras": a list of changes, each about a camera of its own. Throws
+    /// <see cref="RefusedException"/>, saying what is wrong, if one is not valid.
+    /// </summary>
+    public static IReadOnlyList<CameraChange> ParseList(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Array)
+        {
+            throw new RefusedException("cameras has to be a list of changes to the cameras, such as {\"id\":\"camera2\",\"device\":\"<id from cameras.devices>\"}.");
+        }
+
+        var changes = new List<CameraChange>();
+        foreach (JsonElement item in value.EnumerateArray())
+        {
+            CameraChange change = Parse(item);
+            if (change.Stream is not null && changes.Any(other => other.Stream == change.Stream))
+            {
+                throw new RefusedException($"cameras: {change.Stream} is given more than once.");
+            }
+
+            changes.Add(change);
+        }
+
+        return changes;
+    }
+
+    /// <summary>For the log: "camera2 &lt;id&gt; 15 fps", "add &lt;id&gt;", "remove camera3".</summary>
+    public override string ToString()
+    {
+        if (Remove)
+        {
+            return $"remove {Stream}";
+        }
+
+        string device = Device is null ? string.Empty : $" {Device}";
+        string fps = FrameRate is { } rate ? $" {rate} fps" : string.Empty;
+        return $"{Stream ?? "add"}{device}{fps}";
+    }
+
+    private static CameraChange Parse(JsonElement item)
+    {
+        if (item.ValueKind != JsonValueKind.Object)
+        {
+            throw new RefusedException("cameras: each change has to be an object, such as {\"id\":\"camera2\",\"device\":\"<id from cameras.devices>\"}.");
+        }
+
+        foreach (JsonProperty property in item.EnumerateObject())
+        {
+            if (property.Name is not ("id" or "device" or "frameRate" or "remove"))
+            {
+                throw new RefusedException($"cameras: '{property.Name}' is not something a camera has; give id, device, frameRate or remove.");
+            }
+        }
+
+        string idRefusal = $"cameras: id has to be {CameraSlot.ListIds()}.";
+        string? stream = JsonFields.Text(JsonFields.Get(item, "id"), idRefusal);
+        if (stream is not null && CameraSlot.FromStreamId(stream) is null)
+        {
+            throw new RefusedException(idRefusal);
+        }
+
+        // An id, or "none" (also false or null) for no camera, as "camera" takes it.
+        string? device = !item.TryGetProperty("device", out JsonElement given) ? null
+            : given.ValueKind is JsonValueKind.False or JsonValueKind.Null ? ConfigureRequest.NoCamera
+            : JsonFields.Text(given, "cameras: device has to be the id of one of the state's cameras.devices, or \"none\".");
+        int? fps = JsonFields.Int(
+            JsonFields.Get(item, "frameRate"),
+            $"cameras: a camera's frame rate has to be a whole number from {VideoSettings.MinFps} to {VideoSettings.MaxFps}.",
+            VideoSettings.MinFps,
+            VideoSettings.MaxFps);
+        bool remove = JsonFields.Bool(JsonFields.Get(item, "remove"), "cameras: remove has to be true or false.") ?? false;
+
+        if (remove && (stream is null || device is not null || fps is not null))
+        {
+            throw new RefusedException("cameras: remove takes the id of the camera to remove, and nothing else.");
+        }
+
+        if (stream is null && (device is null || device == ConfigureRequest.NoCamera))
+        {
+            throw new RefusedException("cameras: a change without an id adds a camera, and needs the device to capture: the id of one of the state's cameras.devices.");
+        }
+
+        if (!remove && device is null && fps is null)
+        {
+            throw new RefusedException($"cameras: nothing to change for {stream}; give device, frameRate or remove.");
+        }
+
+        return new CameraChange(stream, device, fps, remove);
     }
 }

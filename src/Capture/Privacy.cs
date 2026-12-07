@@ -185,7 +185,7 @@ internal sealed record ScreenPrivacy(int Version, IReadOnlyList<Redaction> Redac
 
 /// <summary>
 /// What is kept out of the capture apart from pausing the recording: areas of the screens hidden
-/// (redactions), whole screens and the camera paused on their own, and the microphones and the
+/// (redactions), whole screens and the cameras (every one together) paused on their own, and the microphones and the
 /// speakers paused on their own. Everything captured while one of these is on is affected,
 /// recordings and viewers alike: each screen's stream paints the redactions, and shows PAUSED (the
 /// card, or a box over it in the whole-desktop stream) in place of a paused screen; the audio mixer
@@ -224,7 +224,7 @@ internal sealed class Privacy
     /// <summary>The redactions and the paused screens, now.</summary>
     public ScreenPrivacy Screens => _screens;
 
-    /// <summary>Why the camera is paused on its own; null if it is not.</summary>
+    /// <summary>Why the cameras are paused on their own, every one of them together; null if they are not.</summary>
     public PauseReason? Camera => _camera?.Value;
 
     /// <summary>When the recording devices (microphones) were paused; <see cref="PauseAudio"/> is what pauses and resumes them.</summary>
@@ -432,7 +432,7 @@ internal sealed class Privacy
         }
     }
 
-    /// <summary>Pauses the camera, for a reason, or (null) resumes it. Returns whether anything changed.</summary>
+    /// <summary>Pauses every camera, for a reason, or (null) resumes them. Returns whether anything changed.</summary>
     public bool PauseCamera(PauseReason? reason)
     {
         lock (_lock)

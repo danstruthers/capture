@@ -10,6 +10,8 @@ namespace Capture.Output;
 
 /// <summary>What the capture client is doing and what it offers.</summary>
 /// <param name="RemoteControl">Whether this client may control the capture: false with --no-remote-control, and for a token that may only watch.</param>
+/// <param name="Camera">The first camera, as it was when only one camera could be captured: what a page or script made for one camera reads.</param>
+/// <param name="Cameras">Every camera, the first included (<see cref="CamerasState"/>).</param>
 /// <param name="You">Who this client is, by its token (<see cref="YouInfo"/>); filled in for each client as it is sent.</param>
 /// <param name="WebRtc">
 /// How each stream this client receives over WebRTC reaches it (<see cref="WebRtcStreamInfo"/>):
@@ -26,6 +28,7 @@ internal sealed record StateMessage(
     IReadOnlyList<SourceInfo> Sources,
     AudioInfo Audio,
     CameraState Camera,
+    CamerasState Cameras,
     PrivacyInfo Privacy,
     YouInfo? You = null,
     IReadOnlyList<WebRtcStreamInfo>? WebRtc = null)
@@ -70,9 +73,9 @@ internal sealed record YouInfo(string? Name, PersonRole Role);
 /// <param name="BitrateKbps">The H.264 bit rate set for every stream; null when each stream's is worked out from its size and frame rate (each source says what it is).</param>
 internal sealed record VideoInfo(VideoMode Mode, int FrameRate, int JpegQuality, int? BitrateKbps = null);
 
-/// <summary>One video stream: a screen, the whole desktop, or the camera.</summary>
-/// <param name="Id">"screen1", "screen2", ..., "desktop" or "camera".</param>
-/// <param name="Number">Identifies the stream in binary messages: the screen number, 0 for the desktop, 100 for the camera.</param>
+/// <summary>One video stream: a screen, the whole desktop, or a camera.</summary>
+/// <param name="Id">"screen1", "screen2", ..., "desktop", or "camera", "camera2" and so on.</param>
+/// <param name="Number">Identifies the stream in binary messages: the screen number, 0 for the desktop, 100 for the first camera (103 to 105 for the others).</param>
 /// <param name="Name">"Screen 1", "Desktop", or the camera's name.</param>
 /// <param name="Screens">The numbers of the screens it shows (none for the camera).</param>
 /// <param name="Left">Position and size on the desktop, in pixels; for the camera, 0, 0 and its picture size.</param>
@@ -124,20 +127,47 @@ internal sealed record AudioInfo(bool Enabled, string Source, IReadOnlyList<stri
     public static AudioInfo Off { get; } = new(false, "none", [], StreamFormat.SampleRate, AudioChannels.Mono, []);
 }
 
-/// <summary>The camera: which one is captured, if any, and which ones there are.</summary>
+/// <summary>The first camera ("camera"): which one it captures, if any, and which cameras there are.</summary>
 /// <param name="Selected">The id of the camera being captured; null when none is.</param>
 /// <param name="FrameRate">The camera's frame rate, separate from the screens'.</param>
 /// <param name="Mode">How the camera runs, for display: "NV12 1920x1080 at 30 fps".</param>
 /// <param name="Problem">Why the camera is not delivering pictures, or why the last one asked for could not be used.</param>
+/// <param name="Devices">The cameras connected, and the one captured even once unplugged; <see cref="CameraEntry.Selected"/> is about the first camera only.</param>
 internal sealed record CameraState(string? Selected, int FrameRate, string? Mode, string? Problem, IReadOnlyList<CameraEntry> Devices);
 
 /// <param name="Id">What to send as "camera" in a configure request to capture it.</param>
 internal sealed record CameraEntry(string Id, string Name, bool Selected);
 
+/// <summary>
+/// Every camera (<see cref="CameraSlot"/>): each one's stream, and the cameras there are to choose
+/// from. Each camera is a stream of its own, captured, recorded and switched on or off apart from
+/// the others.
+/// </summary>
+/// <param name="Max">The most cameras captured at once.</param>
+/// <param name="Streams">
+/// Each camera, in order: the first ("camera") always, switched off or not; the others ("camera2"
+/// and so on) from when they are added until they are removed, also while switched off or while
+/// the camera chosen for them cannot be used.
+/// </param>
+/// <param name="Devices">The cameras connected, and those captured even once unplugged, each with the stream it is captured as.</param>
+internal sealed record CamerasState(int Max, IReadOnlyList<CameraStreamState> Streams, IReadOnlyList<CameraDeviceEntry> Devices);
+
+/// <summary>One camera's stream, captured or not.</summary>
+/// <param name="Id">Its stream id: "camera", "camera2", ...; the stream's id in the sources too, while it is captured.</param>
+/// <param name="Selected">The id of the camera it captures; null when it is switched off, or the camera chosen could not be used.</param>
+/// <param name="FrameRate">Its frame rate, separate from the screens' and the other cameras'.</param>
+/// <param name="Mode">How the camera runs, for display: "NV12 1920x1080 at 30 fps".</param>
+/// <param name="Problem">Why the camera is not delivering pictures, or why the last one asked for could not be used.</param>
+internal sealed record CameraStreamState(string Id, string? Selected, int FrameRate, string? Mode, string? Problem);
+
+/// <param name="Id">What to send as a camera's "device" in a configure request to capture it.</param>
+/// <param name="Stream">The id of the stream that captures it ("camera2"); null when none does.</param>
+internal sealed record CameraDeviceEntry(string Id, string Name, string? Stream);
+
 /// <summary>What is kept out of the capture apart from pausing the recording (see <see cref="Capture.Privacy"/>).</summary>
 /// <param name="Redactions">The areas of the screens hidden, in desktop pixels (as the sources' left, top, width and height are): those set in the options (--redact) first, then the others, oldest first. They are painted in this order.</param>
 /// <param name="Screens">The screens paused on their own, by number.</param>
-/// <param name="Camera">Why the camera is paused on its own; null if it is not.</param>
+/// <param name="Camera">Why the cameras are paused on their own, every one of them together; null if they are not.</param>
 /// <param name="Microphone">Why the recording devices are paused on their own; null if they are not.</param>
 /// <param name="Speakers">Why the playback devices are paused on their own; null if they are not.</param>
 /// <param name="Audio">What the redactions do to the sound now: "none", "mute" or "garble" (muting wins over garbling).</param>

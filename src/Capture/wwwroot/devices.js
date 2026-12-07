@@ -1,97 +1,230 @@
-// The Camera and Audio devices sections: which camera is captured (as a stream of its own) and at
-// what frame rate, and a tick box for each audio device the capture client can record.
+// The Cameras and Audio devices sections: which cameras are captured (each as a stream of its
+// own) and at what frame rate, and a tick box for each audio device the capture client can record.
 
+import {
+  addCameraSettings, cameraChoices, cameraLabel, cameraName, cameraRateSettings, camerasOf, camerasToAdd, chooseCameraSettings, FIRST_CAMERA,
+  removeCameraSettings,
+} from './cameras.js';
 import { el, log } from './dom.js';
 import { sentence } from './format.js';
-import { configureMessage, DEVICE_KIND, DEVICE_STATUS, isDefaultDeviceEntry, NO_CAMERA, SOURCE_KIND } from './protocol.js';
+import { configureMessage, DEVICE_KIND, DEVICE_STATUS, isDefaultDeviceEntry, NO_CAMERA } from './protocol.js';
 import { REMOTE_CONTROL_OFF } from './controls.js';
+import { ADDED_CAMERA } from './pending-requests.js';
 import { invalidate } from './render-scheduler.js';
 import { sendRequest, session } from './session.js';
 
-/** The keys of what the two lists show, so that each is rebuilt only when it would look different. */
-let cameraListKey = '';
+/** The keys of what the lists show, so that each is rebuilt only when it would look different. */
+const cameraListKeys = new Map(); // by camera stream id
+let moreCamerasKey = '';
+let addListKey = '';
 let audioListKey = '';
 
+/** Each camera's controls, by its stream id: the first camera's are in the page, the others' are made for them. */
+const cameraViews = new Map();
+
 // ---------------------------------------------------------------------------------------------
-// Camera: which one is captured, as a stream of its own, and at what frame rate
+// Cameras: which ones are captured, each as a stream of its own, and at what frame rate
 // ---------------------------------------------------------------------------------------------
 
-export function cameraName(state, id) {
-  return state?.camera?.devices.find((device) => device.id === id)?.name ?? 'a camera';
+/** The camera <id> captures as far as this page knows: a change it asked for counts before the capture client confirms it. */
+function cameraChoice(s, stream) {
+  return s?.requests.cameras.of(stream.id).value ?? stream.selected ?? NO_CAMERA;
 }
 
-/** The camera chosen as far as this page knows: a change it asked for counts before the capture client confirms it. */
-function cameraChoice(s) {
-  return s?.requests.camera.value ?? s?.state?.camera?.selected ?? NO_CAMERA;
-}
-
-/** The line under the Camera heading, and its kind: how the camera is doing, or why it is not. */
-function describeCamera(state, s) {
-  const camera = state.camera;
-  const source = state.sources.find((candidate) => candidate.kind === SOURCE_KIND.camera);
-  const requests = s.requests.camera;
+/** The line under a camera, and its kind: how it is doing, or why it is not. */
+function describeCamera(state, s, stream, cameras) {
+  const source = state.sources.find((candidate) => candidate.id === stream.id);
+  const requests = s.requests.cameras.of(stream.id);
   if (requests.error) {
     return [requests.error, 'error'];
   }
   if (requests.waiting) {
     return [requests.value === NO_CAMERA ? 'Switching the camera off…' : `Opening ${cameraName(state, requests.value)}…`, 'info'];
   }
-  if (camera.problem) {
-    return [sentence(camera.problem), 'error'];
+  if (stream.problem) {
+    return [sentence(stream.problem), 'error'];
   }
   if (source) {
     const encoded = `H.264 ${source.videoWidth} × ${source.videoHeight} at ${source.frameRate} fps, ${source.hardware ? 'hardware' : 'software'} encoder`;
-    return [`${camera.mode} · ${source.capturing ? encoded : 'idle: nothing is recorded or watched'}`, 'info'];
+    return [`${stream.mode} · ${source.capturing ? encoded : 'idle: nothing is recorded or watched'}`, 'info'];
   }
-  if (camera.devices.length === 0) {
+  if (cameras.devices.length === 0) {
     return ['The capture client has no camera.', 'info'];
   }
   return [state.remoteControl ? 'Choose a camera to capture it as well.' : `${REMOTE_CONTROL_OFF}, so this cannot be changed here.`, 'info'];
 }
 
-export function renderCamera(state) {
-  const s = session;
-  const devices = state?.camera?.devices ?? [];
-  const choice = cameraChoice(s);
-  const canChange = Boolean(state?.remoteControl && state.camera);
+/** The controls of a camera other than the first: its name and Remove button, the line under it, its list and its frame rate. */
+function cameraView(id) {
+  const box = document.createElement('div');
+  box.className = 'camera-more';
+  box.dataset.camera = id;
 
-  const key = JSON.stringify([devices.map((device) => [device.id, device.name]), choice]);
-  if (key !== cameraListKey) {
-    cameraListKey = key;
-    el.camera.replaceChildren(new Option('Off', NO_CAMERA), ...devices.map((device) => new Option(device.name, device.id)));
-    el.camera.value = choice;
-  }
-  el.camera.disabled = !canChange || (devices.length === 0 && choice === NO_CAMERA);
-  el.cameraRate.disabled = !canChange;
-  if (state?.camera && document.activeElement !== el.cameraRate && String(el.cameraRate.value) !== String(state.camera.frameRate)) {
-    el.cameraRate.value = state.camera.frameRate;
-  }
+  const head = document.createElement('div');
+  head.className = 'control-head';
+  const name = document.createElement('span');
+  name.className = 'control-name';
+  name.textContent = cameraLabel(id);
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.textContent = 'Remove';
+  remove.title = `Stop capturing ${cameraLabel(id).toLowerCase()} and take it away`;
+  remove.setAttribute('aria-label', `Remove ${cameraLabel(id).toLowerCase()}`);
+  remove.addEventListener('click', () => removeCamera(id));
+  head.append(name, remove);
 
-  const [note, kind] = !state ? ['Connect to see the cameras.', 'info']
-    : !state.camera ? ['This capture client cannot capture a camera.', 'info']
-    : describeCamera(state, s);
-  el.cameraNote.textContent = note;
-  el.cameraNote.dataset.kind = kind;
+  const note = document.createElement('p');
+  note.className = 'note';
+  note.setAttribute('role', 'status');
+  note.id = `${id}-note`;
+
+  const settings = document.createElement('div');
+  settings.className = 'settings';
+  const selectLabel = document.createElement('label');
+  selectLabel.htmlFor = id;
+  selectLabel.textContent = 'Capture';
+  const select = document.createElement('select');
+  select.id = id;
+  select.addEventListener('change', () => chooseCamera(id, select.value));
+  const rateLabel = document.createElement('label');
+  rateLabel.htmlFor = `${id}-rate`;
+  rateLabel.textContent = 'Frame rate';
+  const withUnit = document.createElement('span');
+  withUnit.className = 'with-unit';
+  const rate = el.cameraRate.cloneNode(false);
+  rate.id = `${id}-rate`;
+  rate.addEventListener('change', () => setCameraRate(id, Number(rate.value)));
+  const unit = document.createElement('span');
+  unit.textContent = 'fps';
+  withUnit.append(rate, unit);
+  settings.append(selectLabel, select, rateLabel, withUnit);
+
+  box.append(head, note, settings);
+  return { box, select, rate, note, remove };
 }
 
-function chooseCamera(value) {
+/** Shows one camera: its list (rebuilt only when it would look different), its frame rate, and the line under it. */
+function renderCameraView(view, state, s, stream, cameras, canChange) {
+  const choice = cameraChoice(s, stream);
+  const choices = cameraChoices(cameras, stream.id);
+  const key = JSON.stringify([choices, choice]);
+  if (key !== cameraListKeys.get(stream.id)) {
+    cameraListKeys.set(stream.id, key);
+    view.select.replaceChildren(...choices.map(({ value, label, disabled }) => {
+      const option = new Option(label, value);
+      option.disabled = disabled;
+      return option;
+    }));
+    view.select.value = choice;
+  }
+  view.select.disabled = !canChange || (cameras.devices.length === 0 && choice === NO_CAMERA);
+  view.rate.disabled = !canChange;
+  if (document.activeElement !== view.rate && String(view.rate.value) !== String(stream.frameRate)) {
+    view.rate.value = stream.frameRate;
+  }
+  if (view.remove) {
+    view.remove.disabled = !canChange;
+  }
+
+  const [note, kind] = describeCamera(state, s, stream, cameras);
+  view.note.textContent = note;
+  view.note.dataset.kind = kind;
+}
+
+export function renderCamera(state) {
+  const s = session;
+  const cameras = camerasOf(state);
+  const canChange = Boolean(state?.remoteControl && state.camera);
+  const several = cameras.streams.length > 1;
+  el.cameraTitle.textContent = several ? 'Cameras' : 'Camera';
+  el.cameraHead.hidden = !several;
+
+  // The first camera's controls are in the page; the others' are made when they come.
+  const first = cameras.streams.find((stream) => stream.id === FIRST_CAMERA);
+  cameraViews.set(FIRST_CAMERA, { select: el.camera, rate: el.cameraRate, note: el.cameraNote, remove: null });
+  const others = cameras.streams.filter((stream) => stream.id !== FIRST_CAMERA);
+  const key = JSON.stringify(others.map((stream) => stream.id));
+  if (key !== moreCamerasKey) {
+    moreCamerasKey = key;
+    for (const id of [...cameraViews.keys()].filter((id) => id !== FIRST_CAMERA)) {
+      cameraViews.delete(id);
+      cameraListKeys.delete(id);
+    }
+    el.moreCameras.replaceChildren(...others.map((stream) => {
+      const view = cameraView(stream.id);
+      cameraViews.set(stream.id, view);
+      return view.box;
+    }));
+  }
+
+  if (!first) {
+    if (cameraListKeys.get(FIRST_CAMERA) !== '') {
+      cameraListKeys.set(FIRST_CAMERA, '');
+      el.camera.replaceChildren(new Option('Off', NO_CAMERA));
+    }
+    el.camera.disabled = true;
+    el.cameraRate.disabled = true;
+    el.cameraNote.textContent = !state ? 'Connect to see the cameras.' : 'This capture client cannot capture a camera.';
+    el.cameraNote.dataset.kind = 'info';
+  }
+  for (const stream of cameras.streams) {
+    renderCameraView(cameraViews.get(stream.id), state, s, stream, cameras, canChange);
+  }
+
+  // Adding a camera: one no camera captures, while there is room for one more.
+  const adding = s?.requests.cameras.of(ADDED_CAMERA);
+  const toAdd = camerasToAdd(cameras);
+  el.cameraAddRow.hidden = !state || cameras.max <= 1 || (toAdd.length === 0 && !adding?.error && !adding?.waiting);
+  el.cameraAdd.disabled = !canChange || toAdd.length === 0 || Boolean(adding?.waiting);
+  const addKey = JSON.stringify([toAdd, adding?.waiting ?? false]);
+  if (addKey !== addListKey) {
+    addListKey = addKey;
+    const prompt = adding?.waiting ? `Adding ${cameraName(state, adding.value)}…` : toAdd.length > 0 ? 'Choose a camera…' : 'No other camera';
+    el.cameraAdd.replaceChildren(new Option(prompt, ''), ...toAdd.map((device) => new Option(device.name, device.id)));
+    el.cameraAdd.value = '';
+  }
+  el.cameraAddNote.hidden = !adding?.error;
+  el.cameraAddNote.textContent = adding?.error ?? '';
+}
+
+function chooseCamera(id, value) {
   const s = session;
   if (!s?.state) {
     return;
   }
-  log(`Request: camera ${value === NO_CAMERA ? 'off' : cameraName(s.state, value)}`);
-  s.requests.camera.ask(sendRequest(configureMessage({ camera: value })), value);
+  log(`Request: ${cameraLabel(id, camerasOf(s.state).streams.length > 1).toLowerCase()} ${value === NO_CAMERA ? 'off' : cameraName(s.state, value)}`);
+  s.requests.cameras.of(id).ask(sendRequest(configureMessage(chooseCameraSettings(id, value))), value);
   invalidate();
 }
 
-function setCameraRate(value) {
+function setCameraRate(id, value) {
   const s = session;
   if (!s?.state) {
     return;
   }
   // The capture client checks the rate; a refusal says what it has to be (see handleMessage).
-  log(`Request: camera frame rate = ${value}`);
-  s.requests.camera.track(sendRequest(configureMessage({ cameraFrameRate: value })));
+  log(`Request: ${cameraLabel(id, camerasOf(s.state).streams.length > 1).toLowerCase()} frame rate = ${value}`);
+  s.requests.cameras.of(id).track(sendRequest(configureMessage(cameraRateSettings(id, value))));
+  invalidate();
+}
+
+function addCamera(device) {
+  const s = session;
+  if (!s?.state || !device) {
+    return;
+  }
+  log(`Request: add ${cameraName(s.state, device)}`);
+  s.requests.cameras.of(ADDED_CAMERA).ask(sendRequest(configureMessage(addCameraSettings(device))), device);
+  invalidate();
+}
+
+function removeCamera(id) {
+  const s = session;
+  if (!s?.state) {
+    return;
+  }
+  log(`Request: remove ${cameraLabel(id).toLowerCase()}`);
+  s.requests.cameras.of(id).track(sendRequest(configureMessage(removeCameraSettings(id))));
   invalidate();
 }
 
@@ -238,6 +371,7 @@ function chooseAudioDevice(device, record) {
 }
 
 export function wireDevices() {
-  el.camera.addEventListener('change', () => chooseCamera(el.camera.value));
-  el.cameraRate.addEventListener('change', () => setCameraRate(Number(el.cameraRate.value)));
+  el.camera.addEventListener('change', () => chooseCamera(FIRST_CAMERA, el.camera.value));
+  el.cameraRate.addEventListener('change', () => setCameraRate(FIRST_CAMERA, Number(el.cameraRate.value)));
+  el.cameraAdd.addEventListener('change', () => addCamera(el.cameraAdd.value));
 }

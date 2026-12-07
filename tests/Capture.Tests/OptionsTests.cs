@@ -390,25 +390,43 @@ public sealed class OptionsTests : IDisposable
     [Fact]
     public void The_camera_is_off_unless_named_and_has_its_own_frame_rate()
     {
-        Assert.Null(Load().CameraSelector);
+        Assert.Empty(Load().CameraSelectors);
         Assert.Equal(30, Load().CameraFps);
 
         Options options = Load("--camera", "Live Camera", "--camera-fps", "15", "--fps", "10");
-        Assert.Equal("Live Camera", options.CameraSelector);
+        Assert.Equal(["Live Camera"], options.CameraSelectors);
         Assert.Equal(15, options.CameraFps);
         Assert.Equal(10, options.Fps);
 
         // The command line can switch off a camera the configuration file names.
-        Assert.Null(Options.Load(["--config", Config("""{ "camera": "1" }"""), "--camera", "none"]).CameraSelector);
+        Assert.Empty(Options.Load(["--config", Config("""{ "camera": "1" }"""), "--camera", "none"]).CameraSelectors);
 
         // In the file, false means no camera, as it does in a viewer's request.
-        Assert.Null(Options.Load(["--config", Config("""{ "camera": false }""")]).CameraSelector);
+        Assert.Empty(Options.Load(["--config", Config("""{ "camera": false }""")]).CameraSelectors);
         Assert.Throws<ArgumentException>(() => Load("--camera-fps", "61"));
 
         // Its own size limit, 1080 tall unless set: the screens' does not apply to it.
         Assert.Equal(1080, Load("--max-height", "720").CameraMaxHeight);
         Assert.Equal(720, Options.Load(["--config", Config("""{ "cameraMaxHeight": 720 }""")]).CameraMaxHeight);
         Assert.Throws<ArgumentException>(() => Load("--camera-max-height", "5000"));
+    }
+
+    [Fact]
+    public void Several_cameras_can_be_named_up_to_the_most_there_can_be_each_once()
+    {
+        Assert.Equal(["1", "Document"], Load("--camera", "1", "--camera", "Document").CameraSelectors);
+
+        // The configuration file takes a string or a list; the command line replaces the list, and none empties it.
+        Assert.Equal(["Webcam"], Options.Load(["--config", Config("""{ "camera": "Webcam" }""")]).CameraSelectors);
+        Assert.Equal(["Webcam", "2"], Options.Load(["--config", Config("""{ "camera": ["Webcam", "2"] }""")]).CameraSelectors);
+        Assert.Equal(["3"], Options.Load(["--config", Config("""{ "camera": ["Webcam", "2"] }"""), "--camera", "3"]).CameraSelectors);
+        Assert.Empty(Options.Load(["--config", Config("""{ "camera": ["Webcam", "2"] }"""), "--camera", "none"]).CameraSelectors);
+        Assert.Equal(["2"], Load("--camera", "1", "--camera", "none", "--camera", "2").CameraSelectors);
+
+        Assert.Equal(CameraSlot.MaxCameras, Load([.. Enumerable.Range(1, CameraSlot.MaxCameras).SelectMany(n => new[] { "--camera", $"{n}" })]).CameraSelectors.Count);
+        Assert.Contains($"at most {CameraSlot.MaxCameras} times", Assert.Throws<ArgumentException>(() => Load([.. Enumerable.Range(1, CameraSlot.MaxCameras + 1).SelectMany(n => new[] { "--camera", $"{n}" })])).Message);
+        Assert.Contains("names webcam twice", Assert.Throws<ArgumentException>(() => Load("--camera", "Webcam", "--camera", "webcam")).Message);
+        Assert.Contains("at most", Assert.Throws<ArgumentException>(() => Options.Load(["--config", Config("""{ "camera": ["1", "2", "3", "4", "5"] }""")])).Message);
     }
 
     [Fact]

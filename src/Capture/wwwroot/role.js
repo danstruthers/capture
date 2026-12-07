@@ -22,10 +22,10 @@ function mainRole() {
     hasControls: true,
     playsAudio: true,
     socketAddress: (url) => url,
-    /** The streams to show: the screens in the order they are arranged, then the camera. */
+    /** The streams to show: the screens in the order they are arranged, then the cameras in order. */
     wantedSources: (sources) => sources
       .filter((source) => !deselected.has(source.id) && !popouts.has(source.id))
-      .sort((a, b) => (a.kind === SOURCE_KIND.camera) - (b.kind === SOURCE_KIND.camera) || a.left - b.left || a.top - b.top),
+      .sort((a, b) => (a.kind === SOURCE_KIND.camera) - (b.kind === SOURCE_KIND.camera) || a.left - b.left || a.top - b.top || a.number - b.number),
     /** Title and text for the stage while streaming is on but no stream is shown. */
     describeNothingShown(state) {
       if (state.sources.length === 0) {

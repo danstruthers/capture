@@ -1,0 +1,276 @@
+using Capture.Output;
+using Capture.Video;
+
+namespace Capture;
+
+/// <summary>
+/// The cameras' side of a <see cref="CaptureSession"/>: up to <see cref="CameraSlot.MaxCameras"/>
+/// cameras, each a <see cref="CameraStream"/> of its own in its place (<see cref="CameraSlot"/>),
+/// with a stream, a pipeline and recording files of its own. The first ("camera") is always there,
+/// captured or switched off; the others are there from when they are wanted (--camera given again,
+/// or a viewer adds one) until a viewer removes them, also while the camera chosen for them
+/// cannot be used. One camera failing, being unplugged or being refused leaves the others alone.
+/// <para>
+/// A camera is captured in one place at a time: a request that would capture it in a second place
+/// is refused, and so is one that moves it to another place without switching it off (or
+/// removing it) where it is.
+/// </para>
+/// <para>
+/// Threads: everything that changes the cameras runs under the session's layout lock, but
+/// <see cref="CameraStream.OnFaulted"/>, which a failed pipeline calls on its own thread.
+/// <see cref="Streams"/>, <see cref="Pipelines"/> and <see cref="Describe"/> can be read from any thread.
+/// </para>
+/// </summary>
+internal sealed class CameraStreams
+{
+    private readonly int _frameRate;
+    private readonly Func<CameraSlot, CameraDevice, int, IReadOnlyList<CameraMode>?, VideoPipeline> _createPipeline;
+    private readonly Func<IReadOnlyList<CameraDevice>> _listCameras;
+    private readonly Action _publish;
+    private readonly Func<bool> _started;
+
+    // In the order of their places, the first always first. Replaced as a whole under the layout lock.
+    private volatile CameraStream[] _streams;
+
+    /// <param name="frameRate">Each camera's frame rate to begin with (--camera-fps).</param>
+    /// <param name="createPipeline">Makes a pipeline for a camera in a place (as <see cref="CameraStream"/> takes it, for that place).</param>
+    /// <param name="listCameras">The cameras connected now.</param>
+    /// <param name="publish">Makes the current pipelines, the cameras' included, the streams the outputs see.</param>
+    /// <param name="started">Whether the session has started, so that a new pipeline starts at once.</param>
+    public CameraStreams(
+        int frameRate,
+        Func<CameraSlot, CameraDevice, int, IReadOnlyList<CameraMode>?, VideoPipeline> createPipeline,
+        Func<IReadOnlyList<CameraDevice>> listCameras,
+        Action publish,
+        Func<bool> started)
+    {
+        _frameRate = frameRate;
+        _createPipeline = createPipeline;
+        _listCameras = listCameras;
+        _publish = publish;
+        _started = started;
+        _streams = [Create(CameraSlot.First)];
+    }
+
+    /// <summary>Every camera there is, captured or not, in the order of their places; the first is always there.</summary>
+    public IReadOnlyList<CameraStream> Streams => _streams;
+
+    /// <summary>The first camera ("camera"), which the state's "camera" and --camera-inset are about.</summary>
+    public CameraStream First => _streams[0];
+
+    /// <summary>The pipelines of the cameras being captured, in the order of their places.</summary>
+    public IReadOnlyList<VideoPipeline> Pipelines => [.. _streams.Select(stream => stream.Pipeline).OfType<VideoPipeline>()];
+
+    /// <summary>Whether a camera's failure is waiting for <see cref="DropIfFailed"/>; read without the layout lock.</summary>
+    public bool HasFailed => _streams.Any(stream => stream.HasFailed);
+
+    /// <summary>
+    /// Captures <paramref name="devices"/> from the start, the first as "camera", the next as
+    /// "camera2" and so on. One that cannot be used stays in its place without a camera, and
+    /// viewers are told why. Before the session is shared with other threads.
+    /// </summary>
+    public void Open(IReadOnlyList<CameraDevice> devices)
+    {
+        if (devices.Count > CameraSlot.MaxCameras)
+        {
+            throw new ArgumentException($"At most {CameraSlot.MaxCameras} cameras can be captured at once.", nameof(devices));
+        }
+
+        if (devices.Count > 1)
+        {
+            _streams = [_streams[0], .. Enumerable.Range(1, devices.Count - 1).Select(index => Create(new CameraSlot(index)))];
+        }
+
+        for (int i = 0; i < devices.Count; i++)
+        {
+            _streams[i].Open(devices[i]);
+        }
+    }
+
+    /// <summary>
+    /// Refuses changes to the cameras (<see cref="ConfigureRequest.CameraChanges"/>) that could not
+    /// be carried out, before any is applied, naming the camera: a camera to change that is not
+    /// there, a camera to capture that is not connected, or that is captured, or chosen, for
+    /// another camera too, or more cameras than there can be. They are looked at in the order
+    /// <see cref="Apply"/> takes them. Changes nothing.
+    /// </summary>
+    public void Check(IReadOnlyList<CameraChange> changes)
+    {
+        if (changes.Count == 0)
+        {
+            return;
+        }
+
+        CameraStream[] streams = _streams;
+        IReadOnlyList<CameraDevice>? connected = null;
+        HashSet<CameraSlot> places = [.. streams.Select(stream => stream.Slot)];
+        HashSet<CameraSlot> freed = [.. changes.Where(change => !change.KeepsOn).Select(change => SlotOf(change))];
+        var chosen = new Dictionary<string, CameraSlot>(); // device id -> where this request captures it
+        foreach (CameraChange change in InOrder(changes))
+        {
+            CameraSlot slot;
+            if (change.Adds)
+            {
+                slot = FreeSlot(places) ?? throw new RefusedException($"cameras: {CameraSlot.MaxCameras} cameras are there already, the most there can be.");
+            }
+            else
+            {
+                slot = SlotOf(change);
+                if (change.Remove)
+                {
+                    if (slot != CameraSlot.First)
+                    {
+                        places.Remove(slot); // the first stays, switched off
+                    }
+
+                    continue;
+                }
+
+                if (!places.Contains(slot) && (change.Device is null || change.Device == ConfigureRequest.NoCamera))
+                {
+                    throw new RefusedException($"{slot}: there is no such camera; give it a device to add it.");
+                }
+            }
+
+            places.Add(slot);
+            if (change.Device is not { } device || device == ConfigureRequest.NoCamera)
+            {
+                continue;
+            }
+
+            if (streams.FirstOrDefault(stream => stream.Slot == slot)?.Device?.Id != device && !(connected ??= _listCameras()).Any(camera => camera.Id == device))
+            {
+                throw new RefusedException($"{slot}: that camera is not connected (any more).");
+            }
+
+            if (chosen.TryGetValue(device, out CameraSlot other))
+            {
+                throw new RefusedException($"{slot}: {NameOf(device, connected)} is chosen for {other} too; a camera can be captured in one place only.");
+            }
+
+            chosen[device] = slot;
+            if (streams.FirstOrDefault(stream => stream.Slot != slot && stream.Device?.Id == device) is { } holder && !freed.Contains(holder.Slot))
+            {
+                throw new RefusedException($"{slot}: {holder.Device!.Name} is captured as {holder.Slot} already; switch it off there first.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Applies changes to the cameras, checked with <see cref="Check"/>: first those that switch a
+    /// camera off or remove it, which lets go of their cameras, then the others in order. Only a
+    /// camera that fails as it is opened can still refuse a change after the ones before it have
+    /// been applied; a camera being added that fails is not added.
+    /// </summary>
+    public void Apply(IReadOnlyList<CameraChange> changes)
+    {
+        foreach (CameraChange change in InOrder(changes))
+        {
+            CameraSlot slot = change.Adds ? FreeSlot(_streams.Select(stream => stream.Slot).ToHashSet())!.Value : SlotOf(change);
+            CameraStream? stream = Find(slot);
+            if (change.Remove)
+            {
+                if (stream is not null)
+                {
+                    stream.Set(null, null);
+                    if (slot != CameraSlot.First)
+                    {
+                        _streams = [.. _streams.Where(other => other != stream)];
+                        Log.Info($"{slot.LabelAtStart} is removed.");
+                    }
+                }
+            }
+            else if (stream is null)
+            {
+                Add(slot, change.Device!, change.FrameRate);
+            }
+            else if (change.Device is { } device)
+            {
+                stream.Set(device == ConfigureRequest.NoCamera ? null : device, change.FrameRate);
+            }
+            else if (change.FrameRate is { } fps)
+            {
+                stream.SetFrameRate(fps);
+            }
+        }
+    }
+
+    /// <summary>Takes down the pipeline of each camera that failed, saying why; the others carry on.</summary>
+    public void DropIfFailed()
+    {
+        foreach (CameraStream stream in _streams)
+        {
+            stream.DropIfFailed();
+        }
+    }
+
+    /// <summary>The camera in this place, if it is there.</summary>
+    public CameraStream? Find(CameraSlot slot) => _streams.FirstOrDefault(stream => stream.Slot == slot);
+
+    /// <summary>
+    /// The "cameras" part of the state, given the cameras connected now: each camera's stream, and
+    /// each camera there is with the stream that captures it (listed even once unplugged, since it
+    /// is still the one chosen there).
+    /// </summary>
+    public CamerasState Describe(IReadOnlyList<CameraDevice> connected)
+    {
+        CameraStream[] streams = _streams;
+        var captured = new List<(CameraDevice Device, CameraSlot Slot)>();
+        foreach (CameraStream stream in streams)
+        {
+            if (stream.Device is { } device)
+            {
+                captured.Add((device, stream.Slot));
+            }
+        }
+
+        string? StreamOf(string id) => captured.Where(entry => entry.Device.Id == id).Select(entry => entry.Slot.StreamId).FirstOrDefault();
+        var devices = connected.Select(camera => new CameraDeviceEntry(camera.Id, camera.Name, StreamOf(camera.Id))).ToList();
+        devices.AddRange(captured
+            .Where(entry => !connected.Any(camera => camera.Id == entry.Device.Id))
+            .Select(entry => new CameraDeviceEntry(entry.Device.Id, entry.Device.Name, entry.Slot.StreamId)));
+        return new CamerasState(CameraSlot.MaxCameras, [.. streams.Select(stream => stream.DescribeStream())], devices);
+    }
+
+    /// <summary>The changes in the order they are applied: those that let go of a camera first.</summary>
+    private static IEnumerable<CameraChange> InOrder(IReadOnlyList<CameraChange> changes) =>
+        changes.Where(change => !change.KeepsOn).Concat(changes.Where(change => change.KeepsOn));
+
+    /// <summary>The place a change names; not for one that adds a camera.</summary>
+    private static CameraSlot SlotOf(CameraChange change) =>
+        CameraSlot.FromStreamId(change.Stream) ?? throw new RefusedException($"cameras: id has to be {CameraSlot.ListIds()}.");
+
+    /// <summary>The first place no camera is in; null when every place has one.</summary>
+    private static CameraSlot? FreeSlot(IReadOnlySet<CameraSlot> taken) =>
+        CameraSlot.All.Where(slot => !taken.Contains(slot)).Select(slot => (CameraSlot?)slot).FirstOrDefault();
+
+    /// <summary>A camera's name, for a refusal; its id when it is not connected.</summary>
+    private static string NameOf(string device, IReadOnlyList<CameraDevice>? connected) =>
+        connected?.FirstOrDefault(camera => camera.Id == device)?.Name ?? device;
+
+    /// <summary>
+    /// Adds a camera in its place among the others, capturing <paramref name="device"/>. It is
+    /// there while it opens, so that its stream is published with the others; if the camera cannot
+    /// be used, it is taken out again and the request refused.
+    /// </summary>
+    private void Add(CameraSlot slot, string device, int? fps)
+    {
+        CameraStream added = Create(slot);
+        CameraStream[] before = _streams;
+        _streams = [.. before.Append(added).OrderBy(stream => stream.Slot.Index)];
+        try
+        {
+            added.Set(device, fps);
+        }
+        catch
+        {
+            _streams = before;
+            throw;
+        }
+
+        Log.Info($"{slot.LabelAtStart} is added.");
+    }
+
+    private CameraStream Create(CameraSlot slot) =>
+        new(slot, _frameRate, (device, fps, modes) => _createPipeline(slot, device, fps, modes), _listCameras, _publish, _started);
+}

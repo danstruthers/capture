@@ -226,7 +226,7 @@ async function handleMessage(s, data) {
       log(message.message, 'error');
       if (message.request !== null && message.request !== undefined) {
         // A request was refused: the part of the page that sent it says why (the audio devices,
-        // the camera, or Remote control), and shows what there is again.
+        // a camera, or Remote control), and shows what there is again.
         s.requests.refused(message.request, message.message);
       } else if (message.code === ERROR_CODE.webrtc) {
         webrtcFailed(s, message.message, s.rtc.session);

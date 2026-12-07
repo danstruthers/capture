@@ -26,7 +26,8 @@
 //   watch.js             which streams this window shows, and how; telling the capture client
 //   playback.js          muting and full screen
 //   controls.js          the Remote control panel, and the files recorded
-//   devices.js           the camera and the audio devices
+//   devices.js           the cameras and the audio devices
+//   cameras.js           the cameras as the page shows them, and the requests that change them
 //   privacy.js           redactions, and things paused on their own
 
 import { connect, renderConnection, wireConnection } from './connection.js';

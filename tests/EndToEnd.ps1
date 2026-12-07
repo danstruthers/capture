@@ -244,6 +244,14 @@ function Test-MissingDevices {
         $message = (Get-Content "$log.err" -Raw) -replace '\s+', ' '
         Assert-That "$($option -join ' ') is refused as a mistake in the options" ($run.ExitCode -eq 2 -and $message -match '--list-devices') "exit code $($run.ExitCode): $message"
     }
+
+    # The same camera twice, or more cameras than there can be, whether this PC has them or not.
+    foreach ($option in @(@('--camera', 'SameCamera', '--camera', 'samecamera'), @('--camera', '1', '--camera', '2', '--camera', '3', '--camera', '4', '--camera', '5'))) {
+        $log = Join-Path $work 'bad-option.log'
+        $run = Start-Capture (@('--config', $config, '--output-dir', $work) + $option) $log -Wait
+        $message = (Get-Content "$log.err" -Raw) -replace '\s+', ' '
+        Assert-That "$($option -join ' ') is refused as a mistake in the options" ($run.ExitCode -eq 2 -and $message -match 'twice|at most 4 times') "exit code $($run.ExitCode): $message"
+    }
 }
 
 # Checks that --help and --list-devices print what they are for.
@@ -940,10 +948,14 @@ function Test-Camera {
     $first = $script:first
     Write-Host 'The camera'
     $cameras = [int](Get-Js "$state.camera.devices.length")
+    Assert-That 'the state lists every camera, the first always there and off, and how many there can be' ((Get-Js "$state.cameras.max === 4 && $state.cameras.streams.length === 1 && $state.cameras.streams[0].id === 'camera' && $state.cameras.streams[0].selected === null && $state.cameras.devices.length === $cameras && $state.cameras.devices.every(d => d.stream === null)") -eq $true) (Get-Js "JSON.stringify($state.cameras)")
     if ($cameras -eq 0) {
         Write-Skipped 'the camera checks: this machine has no camera'
         return
     }
+
+    # Several cameras can only be checked on a machine that has several; a camera can be added here all the same.
+    Assert-That 'every camera can be added as another while none is captured' ((Get-Js "!document.getElementById('camera-add-row').hidden && document.getElementById('camera-add').options.length === $cameras + 1") -eq $true)
 
     Assert-That 'the camera is off at first, and every camera can be chosen' ((Get-Js "$state.camera.selected === null && document.getElementById('camera').options.length === $cameras + 1") -eq $true)
     Set-Field 'camera-rate' '15'

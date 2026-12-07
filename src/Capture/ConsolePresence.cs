@@ -30,7 +30,8 @@ internal sealed class ConsolePresence(Action<bool>? keepAwake, Action<string>? s
 
     /// <summary>The title for what the capture client is doing now.</summary>
     /// <param name="viewers">How many viewers watch; null without a server.</param>
-    public static string Title(RecordingState recording, PauseReason? pauseReason, int? viewers, bool cameraOn, PrivacyInfo privacy)
+    /// <param name="camerasOn">How many cameras are being captured.</param>
+    public static string Title(RecordingState recording, PauseReason? pauseReason, int? viewers, int camerasOn, PrivacyInfo privacy)
     {
         var parts = new List<string>
         {
@@ -47,9 +48,9 @@ internal sealed class ConsolePresence(Action<bool>? keepAwake, Action<string>? s
             parts.Add($"{watching} watching");
         }
 
-        if (cameraOn)
+        if (CamerasOn(camerasOn) is { } cameras)
         {
-            parts.Add("camera on");
+            parts.Add(cameras);
         }
 
         if (privacy.Redactions.Count is > 0 and int redacted)
@@ -58,7 +59,7 @@ internal sealed class ConsolePresence(Action<bool>? keepAwake, Action<string>? s
         }
 
         parts.AddRange(privacy.Screens.Select(paused => $"screen {paused.Screen} paused"));
-        foreach ((PauseReason? reason, string what) in new[] { (privacy.Camera, "camera"), (privacy.Microphone, "microphones"), (privacy.Speakers, "speakers") })
+        foreach ((PauseReason? reason, string what) in new[] { (privacy.Camera, camerasOn > 1 ? "cameras" : "camera"), (privacy.Microphone, "microphones"), (privacy.Speakers, "speakers") })
         {
             if (reason is not null)
             {
@@ -68,6 +69,14 @@ internal sealed class ConsolePresence(Action<bool>? keepAwake, Action<string>? s
 
         return $"capture: {string.Join(" · ", parts)}";
     }
+
+    /// <summary>"camera on", or "2 cameras on" and so on; null when none is.</summary>
+    public static string? CamerasOn(int count) => count switch
+    {
+        <= 0 => null,
+        1 => "camera on",
+        _ => $"{count} cameras on",
+    };
 
     /// <summary>Keeps Windows awake (while recording), or lets it sleep again; asks only when that changes.</summary>
     public void KeepAwake(bool awake)

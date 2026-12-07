@@ -5,7 +5,7 @@ using Capture.Video;
 namespace Capture;
 
 /// <summary>
-/// Carries out the privacy requests: redactions, and screens, the camera, the microphones or the
+/// Carries out the privacy requests: redactions, and screens, the cameras, the microphones or the
 /// speakers paused on their own. Each change is checked against the screens being captured, made
 /// in <see cref="Privacy"/> (which the streams and the audio follow), logged, and written in the
 /// event log of every file being recorded; <see cref="Changed"/> then tells the session, which sends
@@ -149,13 +149,13 @@ internal sealed class PrivacyControl
         }
     }
 
-    /// <summary>Pauses the camera on its own (it shows the PAUSED card), or with a null reason captures it again.</summary>
+    /// <summary>Pauses the cameras on their own, every one of them together (each shows the PAUSED card), or with a null reason captures them again.</summary>
     public void PauseCamera(PauseReason? reason)
     {
         if (_privacy.PauseCamera(reason))
         {
-            Log.Info(reason is { } r ? $"The camera is paused ({r.Label()}): it shows the PAUSED card and is not captured." : "The camera is captured again.");
-            Note(reason is null ? "resume-camera" : "pause-camera", reason is { } why ? $"the camera paused for {why.Label()}" : "the camera resumed", reason);
+            Log.Info(reason is { } r ? $"The cameras are paused ({r.Label()}): every camera shows the PAUSED card and is not captured." : "The cameras are captured again.");
+            Note(reason is null ? "resume-camera" : "pause-camera", reason is { } why ? $"the cameras paused for {why.Label()}" : "the cameras resumed", reason);
             Changed?.Invoke();
         }
     }
@@ -236,7 +236,7 @@ internal sealed class PrivacyControl
 
         if (now.Camera is { } camera)
         {
-            yield return new RecordingEvent(0, default, "pause-camera", $"the camera paused for {camera.Label()}") { Reason = camera };
+            yield return new RecordingEvent(0, default, "pause-camera", $"the cameras paused for {camera.Label()}") { Reason = camera };
         }
 
         foreach ((string devices, PauseReason? reason) in new[] { ("microphones", now.Microphone), ("speakers", now.Speakers) })

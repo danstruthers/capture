@@ -7,7 +7,8 @@ namespace Capture;
 /// <summary>
 /// The parts of the state viewers are sent (<see cref="StateMessage"/>), each made from what one
 /// piece of the session reports; <see cref="CaptureSession.GetState"/> puts them together. The
-/// camera's part is <see cref="CameraStream.Describe(ICameraSource?, int, string?, IReadOnlyList{CameraDevice})"/>,
+/// first camera's part is <see cref="CameraStream.Describe(ICameraSource?, int, string?, IReadOnlyList{CameraDevice})"/>,
+/// every camera's <see cref="CameraStreams.Describe"/>,
 /// the audio devices' list <see cref="AudioDeviceList.Build"/>.
 /// </summary>
 internal static class SessionState

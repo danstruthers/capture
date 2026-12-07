@@ -9,7 +9,7 @@ namespace Capture.Output;
 /// <item>a recording: take.mp4 (--output), then take-2.mp4, take-3.mp4, ... for the next ones;
 /// without --output, capture-&lt;date&gt;-&lt;time&gt;.mp4;</item>
 /// <item>a stream's file, with several streams: take-screen1.mp4, take-screen2.mp4; a stream that joins
-/// the recording later (the camera, switched on) always has its id: take-camera.mp4;</item>
+/// the recording later (a camera, switched on) always has its id: take-camera.mp4, take-camera2.mp4;</item>
 /// <item>a stream's n-th file: take-001.mp4, take-002.mp4, ... with a segment length; otherwise
 /// take.mp4, then take-part2.mp4, ... if the encoder configuration changes, or another stream
 /// takes the place of this one (another camera);</item>
@@ -135,7 +135,7 @@ internal sealed class RecordingNames(string directory, string? output, bool segm
         string extension = Regex.Escape(_output is null ? ".mp4" : Path.GetExtension(_output));
         return Regex.IsMatch(
             Path.GetFileName(path),
-            $@"^{stem}(-\d+)?(-(screen\d+|desktop|camera))?(-part\d+|-\d{{3}})?{extension}({Regex.Escape(EncryptedFile.Extension)})?$",
+            $@"^{stem}(-\d+)?(-(screen\d+|desktop|region|window|camera\d?))?(-part\d+|-\d{{3}})?{extension}({Regex.Escape(EncryptedFile.Extension)})?$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 

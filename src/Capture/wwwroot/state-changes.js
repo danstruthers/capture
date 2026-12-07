@@ -4,9 +4,11 @@
 // from the new state.
 
 import { refreshRecordings } from './controls.js';
-import { cameraName, describeAudioSelection, sameMembers } from './devices.js';
+import { camerasOf, describeCameraChanges } from './cameras.js';
+import { describeAudioSelection, sameMembers } from './devices.js';
 import { log } from './dom.js';
 import { LAYOUT, NO_CAMERA, REDACTION_AUDIO, STOPPED, VIDEO_MODE } from './protocol.js';
+import { ADDED_CAMERA } from './pending-requests.js';
 import { describeSoundPrivacy } from './privacy.js';
 import { invalidate } from './render-scheduler.js';
 import { role } from './role.js';
@@ -89,12 +91,8 @@ function logChanges(previous, state) {
   if ((!previous || !sameMembers(previous.audio.selected, state.audio.selected)) && state.audio.enabled) {
     log(`Audio from: ${describeAudioSelection(state.audio)}`);
   }
-  const camera = state.camera?.selected ?? NO_CAMERA;
-  if ((previous?.camera?.selected ?? NO_CAMERA) !== camera) {
-    log(camera === NO_CAMERA ? 'Camera: off' : `Camera: ${cameraName(state, camera)}`);
-  }
-  if (previous && previous.camera?.frameRate !== state.camera?.frameRate) {
-    log(`Camera frame rate is ${state.camera.frameRate} fps`);
+  for (const line of describeCameraChanges(previous, state)) {
+    log(line);
   }
   const redactions = state.privacy?.redactions.length ?? 0;
   if (previous && (previous.privacy?.redactions.length ?? 0) !== redactions) {
@@ -107,21 +105,32 @@ function logChanges(previous, state) {
 }
 
 /**
- * The audio devices and the camera asked for are shown as asked until the state has them (or the
+ * The audio devices and the cameras asked for are shown as asked until the state has them (or the
  * page has waited long enough); a refusal is forgotten once what it was about has changed.
  */
 function settleRequests(s, previous, state) {
-  const { audio, camera } = s.requests;
+  const { audio, cameras } = s.requests;
   if (!previous || !sameMembers(previous.audio.selected, state.audio.selected)) {
     audio.forgetError(); // a refusal is about a selection that has since changed
   }
   audio.settle((ids) => sameMembers(ids, state.audio.selected));
 
-  const selected = state.camera?.selected ?? NO_CAMERA;
-  if ((previous?.camera?.selected ?? NO_CAMERA) !== selected) {
-    camera.forgetError(); // a refusal is about a camera that has since changed
+  const before = camerasOf(previous).streams;
+  for (const stream of camerasOf(state).streams) {
+    const camera = cameras.of(stream.id);
+    const selected = stream.selected ?? NO_CAMERA;
+    if ((before.find((other) => other.id === stream.id)?.selected ?? NO_CAMERA) !== selected) {
+      camera.forgetError(); // a refusal is about a camera that has since changed
+    }
+    camera.settle((value) => value === selected);
   }
-  camera.settle((value) => value === selected);
+
+  // A camera being added is there once some camera captures it.
+  const adding = cameras.of(ADDED_CAMERA);
+  if (before.length !== camerasOf(state).streams.length) {
+    adding.forgetError(); // the cameras have changed since
+  }
+  adding.settle((device) => camerasOf(state).streams.some((stream) => stream.selected === device));
 }
 
 /** Forgets choices about streams that no longer exist, and closes their windows. */

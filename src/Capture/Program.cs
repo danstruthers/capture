@@ -198,7 +198,7 @@ internal static class Program
             // is not there is reported like any other mistake in the options.
             IReadOnlyList<DisplayInfo> screens;
             string[] audioSelection;
-            CameraDevice? camera;
+            CameraDevice[] cameras;
             try
             {
                 screens = DisplayInfo.Select(options.Screens);
@@ -209,7 +209,7 @@ internal static class Program
                 }
 
                 audioSelection = options.Audio ? AudioSelection.FromOptions(options.AudioSource, named) : [];
-                camera = options.CameraSelector is { } selector ? CameraDevices.Find(selector) : null;
+                cameras = CameraDevices.FindAll(options.CameraSelectors);
             }
             catch (ArgumentException ex)
             {
@@ -220,7 +220,7 @@ internal static class Program
                 return 2;
             }
 
-            return Run(options, certificate, encryptTo, people, screens, audioSelection, camera, copyTo);
+            return Run(options, certificate, encryptTo, people, screens, audioSelection, cameras, copyTo);
         }
         catch (ListenFailedException ex)
         {
@@ -238,7 +238,7 @@ internal static class Program
         }
     }
 
-    private static int Run(Options options, X509Certificate2? certificate, EncryptionRecipient? encryptTo, PeopleFile? people, IReadOnlyList<DisplayInfo> screens, string[] audioSelection, CameraDevice? camera, IRecordingStore? copyTo)
+    private static int Run(Options options, X509Certificate2? certificate, EncryptionRecipient? encryptTo, PeopleFile? people, IReadOnlyList<DisplayInfo> screens, string[] audioSelection, IReadOnlyList<CameraDevice> cameras, IRecordingStore? copyTo)
     {
         using var stopRequested = new ManualResetEventSlim(false);
         using var finished = new ManualResetEventSlim(false);
@@ -280,7 +280,7 @@ internal static class Program
 
         try
         {
-            using var session = new CaptureSession(options, screens, audioSelection, camera, certificate: certificate, encryptTo: encryptTo, people: people, copyTo: copyTo);
+            using var session = new CaptureSession(options, screens, audioSelection, cameras, certificate: certificate, encryptTo: encryptTo, people: people, copyTo: copyTo);
             session.Faulted += _ => stopRequested.Set();
             session.Start();
 

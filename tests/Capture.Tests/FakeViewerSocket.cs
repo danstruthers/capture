@@ -150,6 +150,7 @@ internal sealed class FakeRemoteControl : IRemoteControl
         [],
         AudioInfo.Off,
         new CameraState(null, 30, null, null, []),
+        new CamerasState(CameraSlot.MaxCameras, [new CameraStreamState(CameraDevices.StreamId, null, 30, null, null)], []),
         PrivacyInfo.None);
 
     public StateMessage GetState() => State;

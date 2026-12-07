@@ -85,11 +85,16 @@ receiver report from the browser counts as saying half the video was lost), and 
 is switched to a smaller stream and goes on decoding it, and that the recording has the stream at
 its full size.
 
-The capture session is tested on a stand-in machine (`FakeSessionHost`: screens and a camera that
-exist only in the test, with the real encoder and recorder): a layout change, and the recording
-carrying on in new files; a layout that cannot be set up being refused with nothing changed; a
-camera that fails being dropped while the screens carry on; screens that fail ending the capture,
-said once; and shutting down saving playable files and letting go of every source.
+The capture session is tested on a stand-in machine (`FakeSessionHost`: screens and cameras that
+exist only in the test, with the real encoder and recorder; a test can make a camera one that
+cannot be opened): a layout change, and the recording carrying on in new files; a layout that
+cannot be set up being refused with nothing changed; a camera that fails being dropped while the
+screens and the other cameras carry on; several cameras, each a stream with files of its own,
+added, switched off and on, removed, and the changes that are refused (the same camera in two
+places, more than four, a camera not connected or that cannot be used) changing nothing; screens
+that fail ending the capture, said once; and shutting down saving playable files and letting go
+of every source. The end-to-end test cannot capture several cameras without a machine that has
+several: there is no stand-in camera in `capture.exe`.
 
 Camera modes are chosen, cameras found by number and name, and a camera's picture copied out of
 Media Foundation's buffers (top-down, bottom-up, padded rows, buffers too small to hold it), in
@@ -192,6 +197,7 @@ src/Capture/              the capture client
   Program.cs              startup: the options, the one-shot commands (--stop, --pause, ...), the exit codes
   Options.cs              the option table behind the parser, the help text and capture.json
   CaptureSession.cs       wires everything together and applies what viewers ask; SessionHost.cs is its seam
+  CameraStreams.cs        the cameras: each in its place (CameraStream.cs), switched on, off, added and removed
   SessionState.cs         the state viewers are sent
   PrivacyControl.cs       redactions and things paused on their own; Privacy.cs, PrivacyRules.cs,
                           PrivacyRuleWatcher.cs and PauseTimeline.cs beside it
@@ -232,7 +238,7 @@ src/Capture/              the capture client
                           (StoreAddress.cs), RecordingStores.cs, which makes the store
   Interop/                helpers over TerraFX's declarations: COM, Media Foundation, Direct3D, Core Audio
                           (Wasapi.cs), display configuration, Win32, HRESULTs
-  wwwroot/                the viewer page (index.html, viewer.js and its modules, protocol.js) and the
+  wwwroot/                the viewer page (index.html, viewer.js and its modules, protocol.js, cameras.js) and the
                           overview of several PCs (overview.html, overview.js), built into capture.exe
 tests/Capture.Tests/      unit and round-trip tests, with their stand-ins (Fake*.cs) and helpers
 tests/web/                tests of the page's modules that need no page (node --test)

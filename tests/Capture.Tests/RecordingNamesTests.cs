@@ -81,6 +81,18 @@ public sealed class RecordingNamesTests
     }
 
     [Fact]
+    public void Retention_knows_the_files_of_every_stream_each_camera_a_region_and_a_window_included()
+    {
+        var names = new RecordingNames(Folder, "take.mp4", segmented: false, overwrite: false);
+
+        Assert.All(
+            ["take-camera.mp4", "take-camera2.mp4", "take-camera4-part2.mp4", "take-region.mp4", "take-window.mp4", "take-2-desktop.mp4"],
+            name => Assert.True(names.Makes(In(name)), name));
+        Assert.False(names.Makes(In("take-cameras.mp4")));
+        Assert.False(names.Makes(In("take-microphone.mp4")));
+    }
+
+    [Fact]
     public void Encrypted_files_have_the_extension_added_and_taken_names_are_judged_by_it()
     {
         var names = new RecordingNames(Folder, "take.mp4", segmented: true, overwrite: false, encrypted: true);

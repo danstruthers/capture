@@ -14,7 +14,7 @@ for each stream (each screen, or the whole desktop):
                   │                                                                    └─► WebRTC track
                   └─► JPEG encoder ────────────────────────────────────────────────────► WebSocket
 
-the camera, if one is chosen:
+each camera chosen (up to four, each a stream of its own):
   camera ──► MF source reader (decodes MJPG, converts NV12/YUY2 to RGB32) ──► newest picture ──► BGRX frame,
              read at the camera's frame rate and from there handled like a screen's
 
@@ -55,12 +55,13 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   screen. Redactions and paused screens are placed on each picture where it shows them, so they
   follow the window and its scale. True capture of a window on its own (Windows.Graphics.Capture,
   which leaves out what is in front of it) is not used.
-- **The camera inset** (`--camera-inset`): each new camera picture (or the camera's PAUSED card)
-  is copied once for the screens' streams; each stream scales it once to its own corner, on the
+- **The camera inset** (`--camera-inset`): each new picture of the first camera (or its PAUSED
+  card) is copied once for the screens' streams; each stream scales it once to its own corner, on the
   CPU, and copies that into every picture it sends, after the redactions. A screen that has not
   changed is sent again when the camera's picture has. With the inset the camera is captured
   whenever a stream of the screens is (it is no longer recorded on its own), and only the
-  viewers that watch the camera's own stream make it be encoded.
+  viewers that watch the camera's own stream make it be encoded. The other cameras are never in
+  the corner: they are recorded on their own as usual.
 - **HDR screens.** In HDR mode Windows composes the desktop in 16-bit floating point (scRGB), with
   SDR content scaled up to the *SDR content brightness* setting. The 8-bit picture desktop
   duplication normally hands over makes no allowance for that and looks far too bright and pale.
@@ -83,7 +84,7 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
 - **Layout changes** set the streams up again from scratch: viewers get a new WebRTC session with
   the new set of tracks, and a recording in progress carries on with the new streams (see
   [Recording](../README.md#recording)). Setting the layout also looks the screens up again, so it picks up
-  screens that were added, removed or rearranged. The camera's stream is not touched. With a
+  screens that were added, removed or rearranged. The cameras' streams are not touched. With a
   region or a window there is no layout to change, but a change of the screens sets the stream up
   again the same way: the region is cut again (one given on a screen follows it), and a window's
   stream takes the size the window has then.
@@ -108,6 +109,19 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   capture carries on without it and the viewer says why; a screen's failure still ends the
   capture. Its sound is not part of the stream: a camera's microphone is one more recording device
   under Audio devices.
+- **Several cameras** (`CameraStreams`): up to four, each a `CameraStream` of its own in its place
+  (`CameraSlot`), which gives its stream id and number: the first is `camera` (100), as when only
+  one camera could be captured, then `camera2` to `camera4` (103 to 105, since 101 and 102 are a
+  region's and a window's). Everything above is per camera: each has its own pipeline, frame rate,
+  recording files, problem and failure, so one camera refused, unplugged or failing leaves the
+  others and the screens alone. The first camera is always there, captured or off; the others
+  from when they are wanted until a viewer removes them, keeping their place (and their problem)
+  while off. A camera is captured in one place at a time: a change that would capture it in a
+  second place, or move it without switching it off where it is, is refused before anything is
+  applied; in one request, switching off (or removing) comes first, so a camera can be moved by
+  switching it off in one place and choosing it in another. `--camera-fps` and
+  `--camera-max-height` apply to each; only the first goes in the corner (`--camera-inset`). The
+  cameras' pause (privacy) is one for all of them: every camera's stream shows the card.
 
 ## WebRTC viewers on slow networks
 

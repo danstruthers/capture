@@ -78,10 +78,11 @@ internal static class HealthEndpoint
         }
 
         problems.AddRange(state.Sources.Where(source => source.Problem is not null).Select(source => $"{source.Id}: {source.Problem}"));
-        if (state.Camera.Problem is { } camera)
-        {
-            problems.Add($"camera: {camera}");
-        }
+
+        // Each camera's problem, or why there is none, unless its stream has said it already.
+        problems.AddRange(state.Cameras.Streams
+            .Where(camera => camera.Problem is not null && !state.Sources.Any(source => source.Id == camera.Id && source.Problem == camera.Problem))
+            .Select(camera => $"{camera.Id}: {camera.Problem}"));
 
         problems.AddRange(state.Audio.Devices
             .Where(device => device.Selected && device.Status == AudioDeviceStatus.Unavailable)

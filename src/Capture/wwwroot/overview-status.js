@@ -4,6 +4,7 @@
 // from the PC's state, its last answer to GET /health and how the connection stands; nothing here
 // touches the page, so it can be tested without one.
 
+import { cameraProblems } from './cameras.js';
 import { formatBytes, formatDuration, sentence } from './format.js';
 import { DEVICE_STATUS, PAUSE_REASON_LABEL, PAUSED, REDACTION_AUDIO, REDACTION_KIND_LABEL, SOURCE_KIND, STOPPED } from './protocol.js';
 
@@ -187,9 +188,7 @@ function describeProblems(state, health) {
       problems.push(`${source.name}: ${source.problem}`);
     }
   }
-  if (state.camera?.problem) {
-    problems.push(`Camera: ${state.camera.problem}`);
-  }
+  problems.push(...cameraProblems(state));
   for (const device of state.audio?.devices ?? []) {
     if (device.selected && device.status === DEVICE_STATUS.unavailable) {
       problems.push(`${device.name}: ${device.problem ?? 'unavailable'}`);
