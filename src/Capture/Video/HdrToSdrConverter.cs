@@ -322,7 +322,8 @@ internal sealed unsafe class HdrToSdrConverter : IDisposable
 
             D3D11_TEXTURE2D_DESC picture = desktop;
             picture.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-            picture.BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_UNORDERED_ACCESS;
+            // Read by a shader too, where a stream composes its picture on the GPU (GpuComposer).
+            picture.BindFlags = (uint)(D3D11_BIND_FLAG.D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE);
             ID3D11Texture2D* pictureTexture = null;
             HResults.Check(device->CreateTexture2D(&picture, null, &pictureTexture), "create the SDR texture");
             _picture = pictureTexture;

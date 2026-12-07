@@ -143,7 +143,8 @@ internal static unsafe class H264Encoders
             {
                 // The self-test runs on a throwaway instance so the live stream starts from a clean encoder.
                 // Both are made from the same activation object, each holding a reference of its own.
-                using (var probe = new H264Encoder(Activate(activation), activation, Name, isHardware: true, config))
+                // The test's pictures are in memory, so the throwaway one is not offered the GPU path's device.
+                using (var probe = new H264Encoder(Activate(activation), activation, Name, isHardware: true, config with { Surfaces = null }))
                 {
                     probe.SelfTest();
                     probe.Close(drain: false);

@@ -105,7 +105,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         _cameras = new CameraStreams(options.CameraFps, CreateCameraPipeline, () => _host.ListCameras(), Publish, () => _started);
         _layout = options.Layout;
         _updateThread = new Thread(UpdateLoop) { IsBackground = true, Name = "session-updates" };
-        _videoSettings = options.ToVideoSettings();
+        _videoSettings = options.ToVideoSettings() with { GpuPath = GpuPathFor(options, _host) };
         _inset = options.CameraInset is { } placement ? new CameraInset(placement) : null;
 
         _displays = screens;
@@ -609,6 +609,34 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private static string DescribeChannels(AudioChannels channels) =>
         channels == AudioChannels.Split ? "stereo, split: recording devices left, playback devices right" : "mono";
 
+    /// <summary>
+    /// What --gpu-path means for this session (<see cref="GpuPathRules.ForSession"/>), said in the
+    /// log. A host with encoders of its own (a test's) counts as having hardware encoders.
+    /// </summary>
+    private static GpuPath GpuPathFor(Options options, SessionHost host)
+    {
+        if (options.GpuPath == GpuPath.Off)
+        {
+            return GpuPath.Off;
+        }
+
+        bool hardware = host.CreateEncoder is not null || (options.Encoder != EncoderPreference.Software && H264Encoders.ListHardware().Count > 0);
+        GpuPath gpuPath = GpuPathRules.ForSession(options.GpuPath, options.Encoder, hardware);
+        if (gpuPath == GpuPath.Off)
+        {
+            // The default on a PC without a hardware encoder: nothing changes, so nothing is said but with --verbose.
+            Log.Debug("GPU path (--gpu-path auto): off, as no hardware H.264 encoder can be used here; the screens' pictures are read back and converted on the CPU.");
+        }
+        else
+        {
+            Log.Info(gpuPath == GpuPath.Auto
+                ? "GPU path (--gpu-path auto): each screen stream's pictures stay on the GPU while its hardware encoder takes Direct3D 11 surfaces."
+                : "GPU path (--gpu-path on): each screen stream's pictures stay on the GPU on their way to the H.264 encoder, the software encoder included.");
+        }
+
+        return gpuPath;
+    }
+
     private static void LogPipeline(VideoPipeline pipeline)
     {
         IFrameSource source = pipeline.Source;
@@ -697,7 +725,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         {
             foreach (CaptureArea area in areas)
             {
-                IScreenSource capturer = _host.OpenScreen(area, _options.DrawCursor, _options.Capture, _options.HdrHighlights);
+                IScreenSource capturer = _host.OpenScreen(area, _options.DrawCursor, _options.Capture, _options.HdrHighlights, _videoSettings.GpuPath != GpuPath.Off);
                 created.Add(new VideoPipeline(capturer, _frameRate, _videoSettings, _clock, _host.CreateEncoder, _pauses, _privacy, _inset));
             }
         }

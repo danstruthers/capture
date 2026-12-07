@@ -94,6 +94,28 @@ internal interface IScreenSource : IFrameSource
     DesktopRect? Limit { get; set; }
 }
 
+/// <summary>
+/// A screen, the desktop or a region whose pictures can stay on the GPU (--gpu-path):
+/// <see cref="ScreenCapturer"/>, or a stand-in in tests. Its pictures are put together on the GPU
+/// when it is asked to and can; <see cref="IFrameSource.Pixels"/> gives each of them all the same,
+/// read back from the GPU when it is asked for.
+/// </summary>
+internal interface IGpuScreenSource : IScreenSource
+{
+    /// <summary>The device its pictures are put together on; null when there is none (now). Any thread.</summary>
+    GpuDevice? Device { get; }
+
+    /// <summary>Whether captures from now on should put the picture together on the GPU when they can, rather than in <see cref="IFrameSource.Pixels"/>. The pipeline says, before each capture.</summary>
+    bool ComposeOnGpu { get; set; }
+
+    /// <summary>
+    /// The picture the last <see cref="IFrameSource.Capture"/> left, on the GPU (B8G8R8A8, the
+    /// source's size, on <see cref="Device"/>), when it is there; null when it is only in
+    /// <see cref="IFrameSource.Pixels"/>. Valid until the next capture.
+    /// </summary>
+    GpuImage? GpuPicture { get; }
+}
+
 /// <summary>A camera: <see cref="CameraCapturer"/>, or a stand-in in tests.</summary>
 internal interface ICameraSource : IFrameSource
 {

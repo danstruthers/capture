@@ -255,7 +255,7 @@ public sealed class ViewerProtocolTests
         Assert.Equal("h264", json.GetProperty("video").GetProperty("mode").GetString());
         Assert.Equal(["bitrateKbps", "frameRate", "jpegQuality", "mode"], json.GetProperty("video").EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal(
-            ["bitrateKbps", "capture", "capturing", "encoder", "frameRate", "hardware", "height", "id", "kind", "left", "monitor", "name", "number", "primary", "problem", "screens", "top", "videoHeight", "videoWidth", "viewers", "width"],
+            ["bitrateKbps", "capture", "capturing", "encoder", "frameRate", "gpuPath", "hardware", "height", "id", "kind", "left", "monitor", "name", "number", "primary", "problem", "screens", "top", "videoHeight", "videoWidth", "viewers", "width"],
             json.GetProperty("sources")[0].EnumerateObject().Select(p => p.Name).Order());
 
         JsonElement audio = json.GetProperty("audio");

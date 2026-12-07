@@ -115,6 +115,7 @@ change one; `capture --help` lists every option, those that only make sense on t
   "cameraInset": "bottom-right/25", // the first camera in a corner of the screens' streams instead of a file of its own
   "videoMode": "h264",           // "h264" (WebRTC) or "jpeg" (pictures over the WebSocket)
   "hdrHighlights": "compress",   // on an HDR screen, "compress" (tone map) or "clip" what is brighter than SDR white
+  "gpuPath": "auto",             // keep the screens' pictures on the GPU on their way to the encoder: "auto", "on" or "off"; see Notes and limits
   "audioSource": "microphone",   // Windows' default devices: "microphone", "desktop", "both" or "none"
   "audioDevice": ["Headset"],    // particular devices, by part of the name or number (see below)
   "audioChannels": "mono",       // "mono", or "split": recording devices left, playback devices right
@@ -678,7 +679,7 @@ capture --segment 600 --copy-to s3://recordings/%COMPUTERNAME%   # ... or to a b
   `oldestWaitSeconds` (how long the one waiting longest has waited, in this run), `offloaded`
   (files moved or copied this run) and `lastError` (why the last try failed, while a file waits; otherwise
   null); without it, `offload` is null. `GET /metrics?token=...` gives the same and
-  each stream's running totals (pictures taken, unchanged, encoded, dropped; bytes) in the
+  each stream's running totals (pictures taken, unchanged, encoded, dropped, sent on the GPU path; bytes), and whether its pictures go the GPU path now (`capture_gpu_path`), in the
   Prometheus text format, labelled with the stream's id (`stream="camera2"`), with `capture_offload_waiting`, `capture_offload_oldest_wait_seconds`
   and `capture_offloaded_total` for `--copy-to`. They only read, so they answer with `--no-remote-control` too, and to
   a token that may only watch (`--view-token`, or a person whose role is view) as well as one that
@@ -1110,7 +1111,32 @@ title say it is watched). In the browser console, `captureOverview.tiles` says w
 - Changes to the screens (a screen added or removed, moved, rotated or set to another resolution)
   are picked up within about two seconds: the streams are set up again, so a recording continues
   in new files and viewers get a new WebRTC session.
-- Hardware encoders are fed system-memory NV12 frames; there is no Direct3D zero-copy path.
+- **The GPU path** (`--gpu-path`, `"gpuPath"`; default `auto`): a screen stream's pictures can stay
+  on the GPU from desktop duplication to the H.264 encoder: put together there, with the blank
+  redactions, the PAUSED box of a screen paused on its own and the camera inset painted there
+  (byte for byte what the CPU paints), and converted to NV12 by the graphics card's video processor
+  (within one level of the CPU's conversion; see [How it works](docs/architecture.md#the-gpu-path---gpu-path)).
+  `auto` does so while the stream's encoder is a hardware one that takes Direct3D 11 surfaces, and
+  changes nothing on a PC without a hardware encoder or with `--encoder software`; `on` does so with
+  the software encoder too, which Media Foundation then reads each NV12 picture back for (a third
+  of the bytes of the screen's picture); `off` never. A picture with anything the GPU does not
+  paint (a blurred redaction, the PAUSED card) goes the CPU path, as do a window's stream, the
+  cameras, and screens that are not all on one graphics adapter; JPEG viewers, the PAUSED card and
+  the encoder for slow networks get the pictures read back while they need them. If the GPU path
+  fails it says so once and the stream goes on, on the CPU path. `--stats` says `GPU path ... fps`
+  for a stream whose pictures take it, the state says it for each source (`gpuPath`), and
+  `/metrics` has `capture_gpu_path` and `capture_frames_gpu_path_total`. **It has not run against a
+  real hardware encoder**: the PC it was developed on has none, so the hardware route (handing the
+  encoder the device, and then only surfaces) is tested with a simulated encoder only, and end to
+  end with the software encoder (`on`). Measured on the development PC (Ryzen 7 3700X, GeForce GT
+  1030, a 2560×1440 picture, software encoder, debug build): a picture that changed costs about
+  55 ms of CPU time on the CPU path (reading it back 15 ms, converting it 19 ms, encoding 7 ms,
+  the rest Media Foundation's own threads) and about 20-25 ms on the GPU path, where the GPU spends
+  about 2 ms putting it together, painting and converting it (against 9 ms copying it for the CPU
+  path) and the encoder's reading back of the NV12 takes the place of the CPU path's reading back
+  and converting. On mostly still screens the two cost about the same, as a picture that has not
+  changed costs little either way. With a hardware encoder that takes surfaces nothing is read back
+  at all, but that has not been measured.
 - Every audio device is reduced to mono, and the devices are added together (on their side, with
   `--audio-channels split`). A limiter keeps the sum from clipping, so several loud devices at once
   are turned down together rather than distorted; one device that is itself clipping stays so.

@@ -18,6 +18,11 @@ namespace Capture.Tests;
 /// unlocked, asks for each input with an event, announces each output with an event), allocates
 /// its own output samples, and ends its event stream when shut down.
 /// <para>
+/// It can also say it takes Direct3D 11 surfaces (<see cref="D3D11Aware"/>), as hardware encoders
+/// do: it then takes the device manager it is given (MFT_MESSAGE_SET_D3D_MANAGER), and counts the
+/// surfaces and the pictures in memory it is handed; the software encoder inside reads surfaces back.
+/// </para>
+/// <para>
 /// The encoder takes a native IMFTransform, so this object is made into a COM object with
 /// <see cref="ComWrappers"/>: <see cref="AsTransform"/> hands out an IMFTransform pointer that also
 /// answers for IMFMediaEventGenerator, IMFShutdown and ICodecAPI. The vtables are TerraFX's
@@ -40,6 +45,8 @@ internal sealed unsafe class AsyncTransformSimulator
     private int _outputsGiven;
     private bool _streamChangePending;
     private bool _errorSent;
+    private int _surfaceInputs;
+    private int _memoryInputs;
 
     public AsyncTransformSimulator()
     {
@@ -88,6 +95,28 @@ internal sealed unsafe class AsyncTransformSimulator
     public int OutputTypeChanges { get; private set; }
 
     public int InputsAccepted { get; private set; }
+
+    /// <summary>
+    /// Whether it says it takes Direct3D 11 surfaces (MF_SA_D3D11_AWARE), and so takes a device
+    /// manager; set before the encoder is made around it.
+    /// </summary>
+    public bool D3D11Aware
+    {
+        get => Mf.GetUInt32(_attributes, MF_SA_D3D11_AWARE, out uint aware).SUCCEEDED && aware != 0;
+        set => Mf.SetUInt32(_attributes, MF_SA_D3D11_AWARE, value ? 1u : 0u);
+    }
+
+    /// <summary>The device manager it was given (MFT_MESSAGE_SET_D3D_MANAGER), as a number to compare; 0 for none.</summary>
+    public nuint DeviceManager { get; private set; }
+
+    /// <summary>What it asks the surfaces it is given to be bound as (MF_SA_D3D11_BINDFLAGS on its input); 0 to say nothing.</summary>
+    public uint RequestedBindFlags { get; set; }
+
+    /// <summary>Inputs that were Direct3D surfaces.</summary>
+    public int SurfaceInputs => Volatile.Read(ref _surfaceInputs);
+
+    /// <summary>Inputs that were pictures in memory.</summary>
+    public int MemoryInputs => Volatile.Read(ref _memoryInputs);
 
     public int KeyFrameRequests { get; private set; }
 
@@ -151,6 +180,18 @@ internal sealed unsafe class AsyncTransformSimulator
 
     private HRESULT ProcessMessage(MFT_MESSAGE_TYPE message, nuint parameter)
     {
+        if (message == MFT_MESSAGE_SET_D3D_MANAGER)
+        {
+            // Taken by one that takes surfaces; the software encoder inside never sees it.
+            if (!D3D11Aware)
+            {
+                return E.E_NOTIMPL;
+            }
+
+            DeviceManager = parameter;
+            return S_OK;
+        }
+
         HRESULT hr = _inner->ProcessMessage(message, parameter);
 
         if (message == MFT_MESSAGE_NOTIFY_START_OF_STREAM)
@@ -186,6 +227,8 @@ internal sealed unsafe class AsyncTransformSimulator
             _inputRequests--;
             InputsAccepted++;
         }
+
+        Interlocked.Increment(ref Mf.IsSurface(sample) ? ref _surfaceInputs : ref _memoryInputs);
 
         if (InputsAccepted >= ErrorEventAfter && !_errorSent)
         {
@@ -334,6 +377,23 @@ internal sealed unsafe class AsyncTransformSimulator
         Instance(self)._inner->GetInputStreamInfo(stream, info);
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+    private static int GetInputStreamAttributes(IMFTransform* self, uint stream, IMFAttributes** attributes)
+    {
+        AsyncTransformSimulator simulator = Instance(self);
+        *attributes = null;
+        if (simulator.RequestedBindFlags == 0)
+        {
+            return E.E_NOTIMPL;
+        }
+
+        // A new store each time, which the caller releases.
+        IMFAttributes* input = Mf.CreateAttributes(1);
+        Mf.SetUInt32(input, MF_SA_D3D11_BINDFLAGS, simulator.RequestedBindFlags);
+        *attributes = input;
+        return S_OK;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
     private static int GetOutputStreamInfo(IMFTransform* self, uint stream, MFT_OUTPUT_STREAM_INFO* info) =>
         Instance(self).GetOutputStreamInfo(stream, info);
 
@@ -424,6 +484,7 @@ internal sealed unsafe class AsyncTransformSimulator
             transform->SetInputType = &SetInputType;
             transform->SetOutputType = &SetOutputType;
             transform->GetInputStreamInfo = &GetInputStreamInfo;
+            transform->GetInputStreamAttributes = &GetInputStreamAttributes;
             transform->GetOutputStreamInfo = &GetOutputStreamInfo;
             transform->GetInputAvailableType = &GetInputAvailableType;
             transform->GetOutputAvailableType = &GetOutputAvailableType;

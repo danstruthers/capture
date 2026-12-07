@@ -5,6 +5,31 @@ using TerraFX.Interop.Windows;
 namespace Capture.Video;
 
 /// <summary>
+/// Everything <see cref="StreamPrivacy"/> does to a picture, each kind on its own: what a picture
+/// needs painted (<see cref="StreamPrivacy.PaintFor"/>). Where it can be painted is decided from
+/// this, for each kind (<see cref="GpuPathRules"/>), so every way StreamPrivacy changes a picture
+/// has to be a value here; a picture that needs none of them is sent as it was read.
+/// </summary>
+[Flags]
+internal enum PrivacyPaint
+{
+    /// <summary>Nothing: the picture as it was read.</summary>
+    None = 0,
+
+    /// <summary>The PAUSED card, in place of the picture.</summary>
+    Card = 1,
+
+    /// <summary>Boxes of one colour over it: blank redactions, and the PAUSED box over a screen paused on its own.</summary>
+    BlankBoxes = 2,
+
+    /// <summary>Redactions that blur what is under them.</summary>
+    BlurredBoxes = 4,
+
+    /// <summary>The first camera's inset, over the boxes (--camera-inset).</summary>
+    Inset = 8,
+}
+
+/// <summary>
 /// What one stream may show: its picture with the redactions over it, or the PAUSED card. It owns
 /// the stream's redaction mask (a screen stream's; a camera has none) and its card, and keeps the
 /// rules between them in one place:
@@ -101,6 +126,25 @@ internal sealed unsafe class StreamPrivacy : IDisposable
     }
 
     /// <summary>
+    /// What the stream paints over the picture just read (or shows in its place): the card, or the
+    /// boxes, placed where this picture shows their part of the desktop, and the inset. Every copy
+    /// of the picture (<see cref="Copy"/>), and the GPU path's (<see cref="GpuPrivacyPainter"/>),
+    /// paints what this says, and only that.
+    /// </summary>
+    public PrivacyPaint PaintFor()
+    {
+        if (_card.Showing is not null)
+        {
+            return PrivacyPaint.Card;
+        }
+
+        // A window's picture shows another part of the desktop each time it moves: the boxes follow it.
+        _mask?.Place(_screen!.View);
+        PrivacyPaint paints = _mask?.Paints ?? PrivacyPaint.None;
+        return _insetPainter is { Showing: true } ? paints | PrivacyPaint.Inset : paints;
+    }
+
+    /// <summary>
     /// A sample with a copy of what the stream shows now: the card, or the picture just read with
     /// the boxes (and the camera's inset) painted over it. The caller owns it; the source reuses its
     /// buffer for the next picture.
@@ -109,24 +153,18 @@ internal sealed unsafe class StreamPrivacy : IDisposable
     public IMFSample* Copy(long timestamp, long duration)
     {
         int size = _source.SizeInBytes;
-        if (_card.Showing is not null)
+        PrivacyPaint paint = PaintFor();
+        if (paint.HasFlag(PrivacyPaint.Card))
         {
             return Mf.CreateSample(new ReadOnlySpan<byte>((void*)_card.Pixels, size), timestamp, duration);
         }
 
-        // A window's picture shows another part of the desktop each time it moves: the boxes follow it.
-        if (_mask is not null)
-        {
-            _mask.Place(_screen!.View);
-        }
-
-        bool masked = _mask is { IsEmpty: false };
-        if (!masked && _insetPainter is not { Showing: true })
+        if (paint == PrivacyPaint.None)
         {
             return Mf.CreateSample(new ReadOnlySpan<byte>((void*)_source.Pixels, size), timestamp, duration);
         }
 
-        if (!masked || !_mask!.HasBlur)
+        if (!paint.HasFlag(PrivacyPaint.BlurredBoxes))
         {
             // Blank boxes and the inset are copied in: as quick as copying the picture, so done for each copy.
             return Mf.CreateSample(new ReadOnlySpan<byte>((void*)_source.Pixels, size), timestamp, duration, _paint);

@@ -98,7 +98,7 @@ internal sealed class FakeSessionHost
     /// stand-in of the whole desktop (which is what <see cref="Screens"/> lists), following
     /// <see cref="Windows"/>.
     /// </summary>
-    private IScreenSource OpenScreen(CaptureArea area, bool drawCursor, CaptureMethod method, HdrHighlights highlights) =>
+    private IScreenSource OpenScreen(CaptureArea area, bool drawCursor, CaptureMethod method, HdrHighlights highlights, bool gpu) =>
         area.Kind == SourceKind.Window
             ? new WindowCapturer(area, Keep(new FakeScreen(CaptureArea.ForDesktop(area.Displays))), Windows, new WindowFollower(Windows, area.Window!, TimeSpan.Zero))
             : Keep(new FakeScreen(area));

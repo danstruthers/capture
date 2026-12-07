@@ -49,6 +49,44 @@ public class ScreenCaptureTests
         }
     }
 
+    [FactNeeding(Needs.DesktopDuplication)]
+    public unsafe void A_picture_put_together_on_the_GPU_reads_back_byte_for_byte_and_shows_what_GDI_sees()
+    {
+        // The whole desktop where there are several screens (on this PC's one graphics card), with the pointer.
+        CaptureArea area = Machine.Displays.Count > 1 ? CaptureArea.ForDesktop(Machine.Displays) : CaptureArea.ForScreen(Machine.Displays.First(display => display.IsPrimary));
+        using var capturer = new ScreenCapturer(area, drawCursor: true, CaptureMethod.Dxgi, gpu: true);
+        Assert.NotNull(capturer.Device);
+        capturer.ComposeOnGpu = true;
+
+        // The first image of a screen can take a moment to come.
+        GpuImage? picture = null;
+        for (int attempt = 0; attempt < 40 && picture is null; attempt++)
+        {
+            Assert.True(capturer.Capture(out _));
+            picture = capturer.GpuPicture;
+            Thread.Sleep(picture is null ? 50 : 0);
+        }
+
+        Assert.True(picture is not null, $"the picture of {area} was not put together on the GPU (its screens on more than one graphics adapter?)");
+        byte[] onGpu = TestGpu.Read(capturer.Device!, picture.Value.Texture);
+        byte[] readBack = new ReadOnlySpan<byte>((void*)capturer.Pixels, capturer.SizeInBytes).ToArray();
+        Assert.True(TestGpu.FirstDifference(onGpu, readBack, capturer.Width) is null, TestGpu.FirstDifference(onGpu, readBack, capturer.Width));
+
+        // And it is the desktop as GDI copies it: coarsely, with a few tries, as the desktop may change
+        // between the two grabs (as for CompareMethods).
+        using var gdi = new ScreenCapturer(area, drawCursor: true, CaptureMethod.Gdi);
+        double difference = double.MaxValue;
+        for (int attempt = 0; attempt < 10 && difference > 6; attempt++)
+        {
+            Assert.True(capturer.Capture(out _));
+            Assert.True(gdi.Capture(out _));
+            difference = MeanDifference(CellAverages(capturer), CellAverages(gdi));
+        }
+
+        Assert.True(capturer.GpuPicture is not null, "the picture was no longer put together on the GPU");
+        Assert.True(difference <= 6, $"the picture put together on the GPU differs from GDI's copy by {difference:0.0} levels on average");
+    }
+
     [FactNeeding(Needs.DesktopWithGaps)]
     public unsafe void Parts_of_the_desktop_no_screen_covers_stay_black()
     {

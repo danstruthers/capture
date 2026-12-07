@@ -50,6 +50,13 @@
   // on its own keeps exactly the colours it was drawn with either way.
   // "hdrHighlights": "compress",
 
+  // Whether each screen stream's pictures stay on the GPU from desktop duplication to the H.264
+  // encoder, with redactions and the camera inset painted there: "auto" while the stream's encoder
+  // is a hardware one that takes Direct3D 11 surfaces, "on" with the software encoder too, "off"
+  // never. A picture with something the GPU does not paint (a blurred redaction, the PAUSED card)
+  // goes the CPU path all the same.
+  // "gpuPath": "auto",
+
   // A camera to capture as well, as a stream of its own: part of its name, or its number (see
   // "capture --list-devices"; numbers change as devices come and go, names do not), or "none"
   // (or false) for none. A list, as here, names up to 4 cameras, each a stream and a file of its

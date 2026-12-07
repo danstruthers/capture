@@ -162,7 +162,9 @@ internal sealed class StatusLine : IDisposable
     /// "screen1 29.8 fps, capture 7.1 ms, copy 1.2 ms, H.264 2400 kbit/s (convert 3.0 ms, encode
     /// 9.2 ms, deliver 0.4 ms, 45 ms behind)", or null if it captured nothing. Every time is an
     /// average per frame over the interval; "behind" is how long after its capture a frame came
-    /// out of the encoder. A stream with a live encoder for viewers on slow networks says so at the end.
+    /// out of the encoder. Pictures that went to the encoder on the GPU path (--gpu-path) are counted
+    /// as "GPU path ... fps" (their painting and converting is in "copy"; "convert" is the CPU path's).
+    /// A stream with a live encoder for viewers on slow networks says so at the end.
     /// </summary>
     internal static string? DescribeStream(string id, VideoStats stats, VideoStats last, double seconds)
     {
@@ -196,6 +198,12 @@ internal sealed class StatusLine : IDisposable
         if (dropped > 0)
         {
             line += $", dropped {dropped}";
+        }
+
+        long onGpu = stats.GpuFrames - last.GpuFrames;
+        if (onGpu > 0)
+        {
+            line += $", GPU path {onGpu / seconds:0.0} fps";
         }
 
         if (stats.LiveEncoding)

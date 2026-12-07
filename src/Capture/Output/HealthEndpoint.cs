@@ -168,6 +168,8 @@ internal static class HealthEndpoint
         Counter("capture_jpeg_frames_total", "JPEG pictures encoded.", stats => stats.JpegFrames);
         Counter("capture_jpeg_bytes_total", "JPEG bytes encoded.", stats => stats.JpegBytes);
         Metric("capture_live_encoder", "gauge", "1 while a second encoder runs for the stream, for WebRTC viewers on slow networks.", streams.Select(stream => ($"stream=\"{stream.Id}\"", stream.Stats.LiveEncoding ? 1.0 : 0.0)));
+        Counter("capture_frames_gpu_path_total", "Pictures that went to the H.264 encoder on the GPU path (--gpu-path).", stats => stats.GpuFrames);
+        Metric("capture_gpu_path", "gauge", "1 while the stream's pictures go to the H.264 encoder on the GPU path (--gpu-path).", streams.Select(stream => ($"stream=\"{stream.Id}\"", stream.Stats.GpuPath ? 1.0 : 0.0)));
         return text.ToString();
     }
 

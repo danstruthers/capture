@@ -23,6 +23,11 @@ namespace Capture.Video;
 /// (<see cref="Failed"/>): its viewers stay on the stream as it is.</item>
 /// </list>
 /// <para>
+/// A picture the stream's encoder was handed as a Direct3D surface (--gpu-path) is read back on
+/// the live encoder's own thread before it is scaled or encoded, so the GPU path's pictures are
+/// read back only while a live encoder runs.
+/// </para>
+/// <para>
 /// Threads: <see cref="Offer"/> from the pipeline's H.264 thread; <see cref="SetTarget"/>,
 /// <see cref="RequestKeyFrame"/> and the properties from any thread. It encodes on a thread of its
 /// own, and its frames come out there or on a hardware encoder's event thread.
@@ -201,6 +206,15 @@ internal sealed unsafe class LiveEncoder : IDisposable
                 if (Unwanted())
                 {
                     return;
+                }
+
+                // A picture of the GPU path is read back here, for the live encoder only: its own
+                // encoder and scaler take pictures in memory, whichever they are.
+                if (Mf.IsSurface(sample.Get()))
+                {
+                    using ComPtr<IMFSample> inMemory = Com.Own(Mf.CopyToMemory(sample.Get()));
+                    Encode(inMemory.Get(), item.Timestamp);
+                    continue;
                 }
 
                 Encode(sample.Get(), item.Timestamp);

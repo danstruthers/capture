@@ -92,6 +92,8 @@ internal sealed class Options
                 (o, name, value) => o.Capture = ParseEnum<CaptureMethod>(name, value)),
             Value("--hdr-highlights", "<mode>", "compress or clip (default: compress): what becomes, on a screen in HDR mode, of light brighter than SDR white (HDR video, games, HDR photos), in every recording and for every viewer. compress tones it down so that highlights keep their detail, dimming the brightest SDR content a little while any are on the screen; clip makes it all plain white. Either way, SDR content on its own keeps exactly the colours it was drawn with.",
                 (o, name, value) => o.HdrHighlights = ParseEnum<HdrHighlights>(name, value)),
+            Value("--gpu-path", "<mode>", "auto, on or off (default: auto): keep each screen stream's pictures on the GPU from desktop duplication to the H.264 encoder (redactions and the camera inset painted there, converted to NV12 there), instead of reading each back for the CPU. auto does so while the stream's encoder is a hardware one that takes Direct3D 11 surfaces; on also with the software encoder; off never. A picture with something the GPU does not paint (a blurred redaction, the PAUSED card) goes the CPU path, as do screens that are not all duplicated on one graphics adapter.",
+                (o, name, value) => o.GpuPath = ParseEnum<GpuPath>(name, value)),
             Switch("--cursor", "Leave the mouse pointer out of the video", (o, on) => o.DrawCursor = on, shownOff: true),
         ]),
         ("Camera",
@@ -294,6 +296,9 @@ internal sealed class Options
 
     /// <summary>--hdr-highlights: whether light brighter than SDR white on a screen in HDR mode is toned down to keep its detail, or clipped to white.</summary>
     public HdrHighlights HdrHighlights { get; private set; } = HdrHighlights.Compress;
+
+    /// <summary>--gpu-path: whether the screens' pictures stay on the GPU on their way to the H.264 encoder (see <see cref="GpuPathRules.ForSession"/> for what auto means).</summary>
+    public GpuPath GpuPath { get; private set; } = GpuPath.Auto;
 
     /// <summary>Whether the mouse pointer is drawn into the screens' video; off with --no-cursor.</summary>
     public bool DrawCursor { get; private set; } = true;

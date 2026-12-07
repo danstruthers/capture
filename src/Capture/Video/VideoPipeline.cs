@@ -19,6 +19,10 @@ namespace Capture.Video;
 /// <param name="MaxWidth">The largest video width; null for no limit beyond the encoders'.</param>
 /// <param name="MaxHeight">The largest video height; null for no limit beyond the encoders'.</param>
 /// <param name="JpegQuality">The JPEG quality to begin with, 1-100.</param>
+/// <param name="GpuPath">
+/// Whether a screen stream's pictures may go to its H.264 encoder on the GPU (--gpu-path, as
+/// <see cref="GpuPathRules.ForSession"/> makes it for the session); off for every other stream.
+/// </param>
 internal sealed record VideoSettings(
     int? BitrateBps,
     double GopSeconds,
@@ -26,7 +30,8 @@ internal sealed record VideoSettings(
     EncoderPreference Encoder,
     int? MaxWidth,
     int? MaxHeight,
-    int JpegQuality)
+    int JpegQuality,
+    GpuPath GpuPath = GpuPath.Off)
 {
     /// <summary>The lowest frame rate, for --fps, --camera-fps and viewers alike.</summary>
     public const int MinFps = 1;
@@ -68,6 +73,8 @@ internal sealed record VideoSettings(
 /// <param name="JpegReplaced">JPEG pictures replaced by a newer one before the encoder took them.</param>
 /// <param name="FramesUnchanged">Captures that the source said were the same picture as the one before.</param>
 /// <param name="LiveEncoding">Whether a live encoder for viewers on slow networks runs for the stream now (<see cref="VideoPipeline.SetLiveTarget"/>); its frames are not counted above.</param>
+/// <param name="GpuFrames">Pictures that went to the H.264 encoder on the GPU path (--gpu-path); <see cref="ConvertMs"/> counts converting only the rest.</param>
+/// <param name="GpuPath">Whether the stream's H.264 pictures go the GPU path now: the last one did.</param>
 internal readonly record struct VideoStats(
     long FramesCaptured,
     long FramesEncoded,
@@ -85,7 +92,9 @@ internal readonly record struct VideoStats(
     double LatencyMs,
     long JpegReplaced,
     long FramesUnchanged,
-    bool LiveEncoding = false);
+    bool LiveEncoding = false,
+    long GpuFrames = 0,
+    bool GpuPath = false);
 
 /// <summary>
 /// One video stream: a frame source (a screen, the whole desktop or a camera) → BGRX frame → H.264 and/or JPEG.
@@ -113,6 +122,16 @@ internal readonly record struct VideoStats(
 /// </list>
 /// <see cref="FrameEncoded"/> is raised on whichever thread the encoder delivers on: the H.264
 /// thread, a hardware encoder's event thread, or the thread disposing an encoder that is drained.
+/// </para>
+/// <para>
+/// With --gpu-path, a screen stream's H.264 pictures can stay on the GPU (<see cref="GpuFrames"/>):
+/// the capture thread asks the source to put the picture together on the GPU, paints the privacy
+/// over it there, converts it to NV12 and queues it as a surface, which the H.264 thread hands the
+/// encoder as it is. Whether a picture goes that way or the CPU way is decided for each picture,
+/// in one place (<see cref="GpuPathRules.TakesGpuPath"/>); an encoder that takes surfaces is handed
+/// the CPU path's pictures as surfaces too (<see cref="GpuFrames.Upload"/>), so the stream goes on
+/// whichever way each picture takes. If the GPU path fails, it says so once and the stream's
+/// pictures go the CPU path from then on.
 /// </para>
 /// </summary>
 internal sealed unsafe class VideoPipeline : IDisposable
@@ -159,7 +178,9 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private readonly VideoConverter _converter;
     private readonly H264EncoderSlot _h264;
     private readonly Counters _counts = new();
-    private readonly BlockingCollection<(ComPtr<IMFSample> Sample, long Timestamp)> _h264Queue = new(boundedCapacity: 2);
+
+    // A picture for the H.264 thread: in memory (BGRX, to convert), or already NV12 (the GPU path's); none to repeat the last.
+    private readonly BlockingCollection<(ComPtr<IMFSample> Sample, long Timestamp, bool Nv12)> _h264Queue = new(boundedCapacity: 2);
     private readonly ManualResetEventSlim _demand = new(false);
     private readonly AutoResetEvent _jpegSignal = new(false);
     private readonly HandlerGuard _jpegHandlers = new("The JPEG picture handler");
@@ -177,6 +198,19 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private readonly TimeProvider _time;
     private volatile LiveEncoder? _live;
     private bool _liveFailed; // under _liveLock: once one has failed, the stream gets no other
+
+    // The GPU path (--gpu-path): a screen source that can put its pictures together on the GPU, and
+    // what takes them on from there; none for a camera, a window, or with the GPU path off.
+    private readonly GpuPath _gpuPath;
+    private readonly IGpuScreenSource? _gpuSource;
+    private readonly GpuFrames? _gpuFrames;
+    private volatile GpuDevice? _surfaces;  // offered to the encoder; null once the GPU path failed
+    private volatile bool _gpuFailed;
+    private int _gpuFailureLogged;
+    private volatile bool _onGpu;           // whether the last H.264 picture took the GPU path
+    private volatile bool _h264Lost;        // the H.264 thread dropped a picture: the capture thread sends the next in full
+    private bool _gpuSaid;                  // the capture thread's: whether the log said the GPU path is in use
+    private bool _surfacesStopped;          // the H.264 thread's: whether the encoder was told to stop taking surfaces
 
     private PendingFrame? _jpegPending;
     private volatile string? _captureProblem;
@@ -232,6 +266,9 @@ internal sealed unsafe class VideoPipeline : IDisposable
         {
             (_width, _height) = ChooseOutputSize(source.Width, source.Height, source.Name, settings);
             _privacy = new StreamPrivacy(source, pauses, privacy, inset);
+            _gpuSource = settings.GpuPath != GpuPath.Off ? source as IGpuScreenSource : null;
+            _gpuPath = _gpuSource is null ? GpuPath.Off : settings.GpuPath;
+            _gpuFrames = StartGpuPath();
             var request = new EncodingRequest(fps, settings.BitrateBps);
             _converter = VideoConverter.ToNv12(_capturer.Width, _capturer.Height, _width, _height, ConfigFor(request).Bt709);
             _h264 = new H264EncoderSlot(request, ConfigFor, settings.Encoder, source.Name, OnFrameEncoded, createEncoder);
@@ -239,6 +276,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
         catch
         {
             _converter?.Dispose();
+            _gpuFrames?.Dispose();
             _privacy?.Dispose();
             _capturer.Dispose();
             throw;
@@ -300,6 +338,12 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
     /// <summary>Pictures the live encoder running now had no room for, being behind.</summary>
     internal long LiveFramesDropped => _live?.FramesDropped ?? 0;
+
+    /// <summary>Whether the stream's H.264 pictures go the GPU path now (--gpu-path): the last one did.</summary>
+    public bool IsOnGpuPath => _onGpu;
+
+    /// <summary>The GPU path's parts, for tests; null when the stream has none.</summary>
+    internal GpuFrames? GpuFrames => _gpuFrames;
 
     /// <summary>The time between frames at the frame rate asked for, in 100-ns ticks.</summary>
     private long FrameInterval => MediaClock.TicksPerSecond / FrameRate;
@@ -431,7 +475,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
     public void RequestKeyFrame() => _h264.RequestKeyFrame();
 
     /// <summary>The running totals so far. Any thread.</summary>
-    public VideoStats GetStats() => _counts.Snapshot(_h264.DroppedInputs) with { LiveEncoding = IsLiveEncoding };
+    public VideoStats GetStats() => _counts.Snapshot(_h264.DroppedInputs) with { LiveEncoding = IsLiveEncoding, GpuPath = _onGpu };
 
     /// <summary>
     /// Stops the threads and disposes the encoders and the source. Blocks while each thread stops,
@@ -464,7 +508,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
             }
         }
 
-        while (_h264Queue.TryTake(out (ComPtr<IMFSample> Sample, long Timestamp) item))
+        while (_h264Queue.TryTake(out (ComPtr<IMFSample> Sample, long Timestamp, bool Nv12) item))
         {
             item.Sample.Dispose();
         }
@@ -485,6 +529,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
         Com.Release(_lastConverted);
         _lastConverted = null;
         _converter.Dispose();
+        _gpuFrames?.Dispose();
         _capturer.Dispose();
         _privacy.Dispose();
         _h264Queue.Dispose();
@@ -530,7 +575,123 @@ internal sealed unsafe class VideoPipeline : IDisposable
         int fps = request.Fps;
         int bitrate = request.BitrateBps ?? (int)Math.Clamp((double)_width * _height * fps * DefaultBitsPerPixel, MinDefaultBitrateBps, MaxDefaultBitrateBps);
         int gopFrames = Math.Max(1, (int)Math.Round(_settings.GopSeconds * fps));
-        return new H264EncoderConfig(_width, _height, fps, bitrate, gopFrames, _settings.Profile);
+        return new H264EncoderConfig(_width, _height, fps, bitrate, gopFrames, _settings.Profile, _surfaces);
+    }
+
+    /// <summary>
+    /// Sets up the GPU path of a screen stream that may have one (--gpu-path); null, saying why
+    /// once, when it cannot be had: the stream's pictures then go the CPU path.
+    /// </summary>
+    private GpuFrames? StartGpuPath()
+    {
+        if (_gpuSource is null)
+        {
+            return null;
+        }
+
+        GpuDevice? device = _gpuSource.Device;
+        string? why = device is null ? "its screens have no graphics device to share"
+            : !device.HasVideo ? "the graphics device has no video processor"
+            : null;
+        if (device is not null && why is null)
+        {
+            try
+            {
+                GpuFrames frames = new(device, _capturer.Width, _capturer.Height, _width, _height, bt709: H264EncoderConfig.IsBt709(_height));
+                _surfaces = device;
+                return frames;
+            }
+            catch (Exception ex)
+            {
+                why = ex.Message;
+            }
+        }
+
+        FailGpu($"{_capturer.Name}: the GPU path cannot be used ({why}); its pictures go the CPU path.", failure: false);
+        return null;
+    }
+
+    /// <summary>
+    /// The GPU path failed, or cannot be had: from now on every picture goes the CPU path, and the
+    /// encoder is no longer offered the device (one that takes its surfaces is replaced). Says so once:
+    /// as a warning for a <paramref name="failure"/>, otherwise (no device or video processor to be had) as news. Any thread.
+    /// </summary>
+    private void FailGpu(string message, bool failure = true)
+    {
+        _gpuFailed = true;
+        _surfaces = null;
+        _onGpu = false;
+        if (Interlocked.Exchange(ref _gpuFailureLogged, 1) == 0)
+        {
+            if (failure)
+            {
+                Log.Warn(message);
+            }
+            else
+            {
+                Log.Info(message);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A picture for the H.264 thread, of what the stream shows now: on the GPU path when
+    /// <see cref="GpuPathRules.TakesGpuPath"/> says so (<paramref name="nv12"/>: NV12, a surface),
+    /// otherwise in memory (<see cref="CopyFrame"/>). Null when the GPU path has no texture free (the
+    /// encoder is behind): the picture is dropped. The capture thread only.
+    /// </summary>
+    private IMFSample* CopyForH264(long timestamp, long duration, bool encoderTakesSurfaces, out bool nv12)
+    {
+        nv12 = false;
+        if (_gpuFrames is { } frames && !_gpuFailed)
+        {
+            PrivacyPaint paint = _privacy.PaintFor();
+            GpuImage? picture = _gpuSource!.GpuPicture;
+            bool onGpu = picture is { } image && image.Device == frames.Device;
+            if (GpuPathRules.TakesGpuPath(_gpuPath, encoderTakesSurfaces, _gpuFailed, onGpu, paint))
+            {
+                try
+                {
+                    nv12 = true;
+                    return frames.Picture(picture!.Value.Texture, paint, _privacy.Mask, _privacy.Inset, timestamp, duration);
+                }
+                catch (Exception ex)
+                {
+                    FailGpu($"{_capturer.Name}: the GPU path failed ({ex.Message}); its pictures go the CPU path from now on.");
+                    nv12 = false;
+                }
+            }
+        }
+
+        return CopyFrame(timestamp, duration);
+    }
+
+    /// <summary>
+    /// Before a capture: whether the source is to put the picture together on the GPU, and whether
+    /// the encoder takes the GPU path's surfaces. Notices a device that was replaced (the one the
+    /// GPU path was made on was lost). The capture thread only.
+    /// </summary>
+    private bool PrepareGpuCapture(bool wantH264)
+    {
+        if (_gpuSource is null)
+        {
+            return false;
+        }
+
+        GpuFrames? frames = _gpuFrames;
+        if (frames is not null && !_gpuFailed && _gpuSource.Device != frames.Device)
+        {
+            FailGpu($"{_capturer.Name}: the GPU path failed (the graphics device was lost); its pictures go the CPU path from now on.");
+        }
+
+        bool encoderTakesSurfaces = frames is not null && _h264.SurfaceDevice == frames.Device;
+        _gpuSource.ComposeOnGpu = frames is not null && wantH264 && GpuPathRules.WantsPictures(_gpuPath, encoderTakesSurfaces, _gpuFailed);
+        if (encoderTakesSurfaces && !_gpuFailed)
+        {
+            frames!.Require(_h264.SurfaceBindFlags);
+        }
+
+        return encoderTakesSurfaces;
     }
 
     /// <summary>Opens or closes the source (a camera's light goes on or off), when that changes. The capture thread only.</summary>
@@ -612,6 +773,13 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 long started = Stopwatch.GetTimestamp();
                 bool hasPicture;
                 bool changed;
+                bool encoderTakesSurfaces = false;
+                if (_h264Lost)
+                {
+                    // The H.264 thread dropped a picture it was sent: the next has to be sent in full.
+                    _h264Lost = false;
+                    h264HasPicture = false;
+                }
 
                 // What the stream may show now (StreamPrivacy): while paused, the card, never the
                 // picture; a change of either means the picture has to be sent again.
@@ -624,6 +792,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 else
                 {
                     SetSourceActive(true);
+                    encoderTakesSurfaces = PrepareGpuCapture(wantH264);
                     bool captured = _capturer.Capture(out string? problem);
                     hasPicture = _capturer.HasPicture;
                     changed |= _capturer.Changed;
@@ -677,21 +846,32 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 else if (!changed && h264HasPicture)
                 {
                     // No sample: the H.264 thread encodes the last picture again, at this time.
-                    if (!_h264Queue.TryAdd((default, now)))
+                    if (!_h264Queue.TryAdd((default, now, false)))
                     {
                         Interlocked.Increment(ref _counts.FramesDropped);
                     }
                 }
                 else
                 {
-                    ComPtr<IMFSample> sample = Com.Own(CopyFrame(now, interval));
-                    h264HasPicture = _h264Queue.TryAdd((sample, now));
+                    ComPtr<IMFSample> sample = Com.Own(CopyForH264(now, interval, encoderTakesSurfaces, out bool nv12));
+                    h264HasPicture = sample.Get() is not null && _h264Queue.TryAdd((sample, now, nv12));
                     if (!h264HasPicture)
                     {
                         // Dropped: the next picture has to be sent in full, even if it is the same.
                         sample.Dispose();
                         Interlocked.Increment(ref _counts.FramesDropped);
                     }
+                    else if (nv12)
+                    {
+                        Interlocked.Increment(ref _counts.GpuFrames);
+                        if (!_gpuSaid)
+                        {
+                            _gpuSaid = true;
+                            Log.Info($"{_capturer.Name}: its pictures go to the H.264 encoder on the GPU (--gpu-path {_gpuPath.ToString().ToLowerInvariant()}), painted and converted there.");
+                        }
+                    }
+
+                    _onGpu = h264HasPicture && nv12;
                 }
 
                 if (!wantJpeg)
@@ -749,16 +929,115 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// </summary>
     private IMFSample* CopyFrame(long timestamp, long duration) => _privacy.Copy(timestamp, duration);
 
+    /// <summary>
+    /// For an encoder that takes surfaces (<see cref="H264EncoderSlot.SurfaceDevice"/>), the CPU
+    /// path's NV12 picture (released here) in a surface of the GPU path's, so that it is handed
+    /// surfaces only; null when every surface is held. Otherwise, and if putting it there fails (the
+    /// GPU path then fails for good), the picture as it is. The H.264 thread only.
+    /// </summary>
+    private IMFSample* ToSurfaceIfTaken(IMFSample* converted)
+    {
+        if (_gpuFrames is not { } frames || _gpuFailed || _h264.SurfaceDevice != frames.Device)
+        {
+            return converted;
+        }
+
+        try
+        {
+            IMFSample* surface = frames.Upload(converted);
+            Com.Release(converted);
+            return surface;
+        }
+        catch (Exception ex)
+        {
+            FailGpu($"{_capturer.Name}: the GPU path failed ({ex.Message}); its pictures go the CPU path from now on.");
+            return converted;
+        }
+    }
+
+    /// <summary>
+    /// The picture as the encoder running now takes it: a surface is read back for a hardware
+    /// encoder that does not take surfaces (the software encoder reads them itself). Takes the
+    /// caller's sample, and returns one for the encoder; null if it could not be read back (the
+    /// GPU path then fails). The H.264 thread only.
+    /// </summary>
+    private IMFSample* ForEncoder(IMFSample* converted)
+    {
+        if (!_h264.IsHardware || _h264.SurfaceDevice is not null || !Mf.IsSurface(converted))
+        {
+            return converted;
+        }
+
+        try
+        {
+            return ReadBack(converted);
+        }
+        finally
+        {
+            Com.Release(converted);
+        }
+    }
+
+    /// <summary>
+    /// A copy in memory of a surface (the caller keeps it); null if it cannot be read back (the
+    /// device was lost): the GPU path then fails, and the next picture is sent in full. The H.264 thread only.
+    /// </summary>
+    private IMFSample* ReadBack(IMFSample* surface)
+    {
+        try
+        {
+            return Mf.CopyToMemory(surface);
+        }
+        catch (Exception ex)
+        {
+            FailGpu($"{_capturer.Name}: the GPU path failed ({ex.Message}); its pictures go the CPU path from now on.");
+            _h264Lost = true;
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// A sample of its own for the live encoder, of the picture the stream's encoder is about to
+    /// take: around the same buffer, or for a surface, a buffer of its own around the same texture
+    /// (the live encoder reads it back on its own thread while the stream's encoder may lock this
+    /// one). Null if none can be made (the GPU path then fails). The H.264 thread only.
+    /// </summary>
+    private nint? ForLive(IMFSample* converted, long timestamp)
+    {
+        long duration = _h264.Config.FrameDuration;
+        if (!Mf.IsSurface(converted))
+        {
+            return (nint)Repeat(converted, timestamp, duration);
+        }
+
+        try
+        {
+            return (nint)Mf.ShareSurface(converted, timestamp, duration);
+        }
+        catch (Exception ex)
+        {
+            FailGpu($"{_capturer.Name}: the GPU path failed ({ex.Message}); its pictures go the CPU path from now on.");
+            return null;
+        }
+    }
+
     private void H264Loop()
     {
         try
         {
-            foreach ((ComPtr<IMFSample> sample, long timestamp) in _h264Queue.GetConsumingEnumerable())
+            foreach ((ComPtr<IMFSample> sample, long timestamp, bool nv12) in _h264Queue.GetConsumingEnumerable())
             {
                 IMFSample* converted;
                 long started;
                 try
                 {
+                    if (_gpuFailed && !_surfacesStopped)
+                    {
+                        // The GPU path failed: an encoder that takes its surfaces is replaced by one that does not.
+                        _surfacesStopped = true;
+                        _h264.Reconfigure();
+                    }
+
                     _h264.Follow(); // not timed: setting up an encoder is not converting
                     started = Stopwatch.GetTimestamp();
                     if (sample.Get() is null)
@@ -769,12 +1048,38 @@ internal sealed unsafe class VideoPipeline : IDisposable
                             continue;
                         }
 
+                        if (_h264.SurfaceDevice is null && Mf.IsSurface(_lastConverted))
+                        {
+                            // An encoder that reads surfaces back would read this one back for every
+                            // repeat of a still screen: it is read back once, and the repeats share that.
+                            IMFSample* inMemory = ReadBack(_lastConverted);
+                            Com.Release(_lastConverted);
+                            _lastConverted = inMemory;
+                            if (inMemory is null)
+                            {
+                                continue;
+                            }
+                        }
+
                         converted = Repeat(_lastConverted, timestamp, _h264.Config.FrameDuration);
                     }
                     else
                     {
-                        converted = _converter.Convert(sample.Get(), timestamp, _h264.Config.FrameDuration);
+                        // The GPU path's picture is NV12 already; the CPU path's is converted here,
+                        // and put on the GPU for an encoder that takes surfaces.
+                        converted = nv12 ? sample.Detach() : ToSurfaceIfTaken(_converter.Convert(sample.Get(), timestamp, _h264.Config.FrameDuration));
                         Com.Release(_lastConverted);
+                        _lastConverted = null;
+                        if (converted is null)
+                        {
+                            // No texture free for it: dropped, and the next one is sent in full.
+                            _h264Lost = true;
+                            Interlocked.Increment(ref _counts.FramesDropped);
+                            continue;
+                        }
+
+                        converted->SetSampleTime(timestamp);
+                        converted->SetSampleDuration(_h264.Config.FrameDuration);
                         ((IUnknown*)converted)->AddRef(); // one reference kept here, one handed to the encoder
                         _lastConverted = converted;
                     }
@@ -784,15 +1089,23 @@ internal sealed unsafe class VideoPipeline : IDisposable
                     sample.Dispose();
                 }
 
+                converted = ForEncoder(converted);
+                if (converted is null)
+                {
+                    continue;
+                }
+
                 long convertedAt = Stopwatch.GetTimestamp();
 
                 // The live encoder, if one runs, gets the same picture, in a sample of its own around
-                // the same buffer, before the stream's encoder takes this one; it never waits.
+                // the same buffer (a surface's own buffer around the same texture, as it reads it back
+                // on its own thread while the stream's encoder may lock this one), before the
+                // stream's encoder takes this one; it never waits.
                 if (_live is { Finished: false } live)
                 {
-                    if (live.WantsFrame)
+                    if (live.WantsFrame && ForLive(converted, timestamp) is { } offered)
                     {
-                        live.Offer(Repeat(converted, timestamp, _h264.Config.FrameDuration), timestamp);
+                        live.Offer((IMFSample*)offered, timestamp);
                     }
                     else
                     {
@@ -800,7 +1113,18 @@ internal sealed unsafe class VideoPipeline : IDisposable
                     }
                 }
 
-                _h264.Encode(converted);
+                bool surface = Mf.IsSurface(converted);
+                try
+                {
+                    _h264.Encode(converted);
+                }
+                catch (Exception ex) when (surface && !_h264.IsHardware)
+                {
+                    // The software encoder could not read the surface back (the device was lost):
+                    // the GPU path fails, and the next encoder is one that is not offered the device.
+                    FailGpu($"{_capturer.Name}: the GPU path failed ({ex.Message}); its pictures go the CPU path from now on.");
+                    _h264Lost = true;
+                }
 
                 Interlocked.Add(ref _counts.ConvertTicks, convertedAt - started);
                 Interlocked.Add(ref _counts.EncodeTicks, Stopwatch.GetTimestamp() - convertedAt);
@@ -986,6 +1310,9 @@ internal sealed unsafe class VideoPipeline : IDisposable
         /// <summary>See <see cref="VideoStats.FramesUnchanged"/>.</summary>
         public long FramesUnchanged;
 
+        /// <summary>See <see cref="VideoStats.GpuFrames"/>.</summary>
+        public long GpuFrames;
+
         /// <param name="encoderDrops">Frames the H.264 encoders were not ready for (<see cref="H264EncoderSlot.DroppedInputs"/>).</param>
         public VideoStats Snapshot(long encoderDrops)
         {
@@ -1006,7 +1333,8 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 Interlocked.Read(ref DeliverTicks) * toMs,
                 MediaClock.ToMilliseconds(Interlocked.Read(ref LatencyTicks)),
                 Interlocked.Read(ref JpegReplaced),
-                Interlocked.Read(ref FramesUnchanged));
+                Interlocked.Read(ref FramesUnchanged),
+                GpuFrames: Interlocked.Read(ref GpuFrames));
         }
     }
 

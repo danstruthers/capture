@@ -44,6 +44,9 @@ public enum Needs
 
     /// <summary>A Google Cloud Storage bucket to test against, named in CAPTURE_TEST_GCS (gs://bucket/prefix), with Application Default Credentials.</summary>
     GoogleCloudStorage = 1024,
+
+    /// <summary>A Direct3D 11 video processor that converts BGRA to NV12 on the default graphics adapter: a GPU's (WARP, and a runner's basic display adapter, have none), for the GPU path (--gpu-path).</summary>
+    VideoProcessor = 2048,
 }
 
 /// <summary>A test that is skipped, saying why, on a machine without what it <see cref="Needs"/>.</summary>
@@ -173,6 +176,25 @@ internal static unsafe class Machine
 
     public static bool HasMediaFoundation => s_mediaFoundation.Value;
 
+    private static readonly Lazy<bool> s_videoProcessor = new(() =>
+    {
+        try
+        {
+            using GpuDevice? device = GpuDevice.TryCreate(null, out _);
+            if (device is not { HasVideo: true })
+            {
+                return false;
+            }
+
+            using var converter = new GpuNv12Converter(device, 64, 64, 64, 64, bt709: false);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    });
+
     /// <summary>
     /// What this machine must have, from CAPTURE_TEST_REQUIRE (names of <see cref="Needs"/>, separated
     /// by commas: "Camera,DesktopDuplication,TwoScreens"). On a machine that is meant to have them, a
@@ -230,6 +252,11 @@ internal static unsafe class Machine
         if (needs.HasFlag(Needs.HardwareEncoder) && HardwareEncoders.Count == 0)
         {
             return "needs a hardware H.264 encoder";
+        }
+
+        if (needs.HasFlag(Needs.VideoProcessor) && !s_videoProcessor.Value)
+        {
+            return "needs a Direct3D 11 video processor (a GPU's) on the default graphics adapter";
         }
 
         foreach ((Needs need, string variable) in new[] { (Needs.S3, "CAPTURE_TEST_S3"), (Needs.AzureBlobStorage, "CAPTURE_TEST_AZURE"), (Needs.GoogleCloudStorage, "CAPTURE_TEST_GCS") })

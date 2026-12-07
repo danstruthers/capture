@@ -433,6 +433,133 @@ internal static unsafe class Mf
         }
     }
 
+    /// <summary>
+    /// A sample holding a Direct3D 11 texture (a DXGI surface buffer), for the caller to release: it
+    /// holds a reference to the texture for as long as it, or anything that took its buffer, lasts.
+    /// Whoever cannot read a surface locks the buffer as any other, and Media Foundation copies the
+    /// texture back for them.
+    /// </summary>
+    public static IMFSample* CreateSurfaceSample(TerraFX.Interop.DirectX.ID3D11Texture2D* texture, long time, long duration)
+    {
+        IMFMediaBuffer* buffer = null;
+        Check(MFCreateDXGISurfaceBuffer(__uuidof<TerraFX.Interop.DirectX.ID3D11Texture2D>(), (IUnknown*)texture, 0, false, &buffer), "MFCreateDXGISurfaceBuffer");
+        try
+        {
+            // Its length is the picture's, laid out without padding, as a buffer in memory would be.
+            IMF2DBuffer* twoD = Com.QueryInterface<IMF2DBuffer>((IUnknown*)buffer);
+            uint length = 0;
+            try
+            {
+                Check(twoD is null ? E.E_NOINTERFACE : twoD->GetContiguousLength(&length), "IMF2DBuffer.GetContiguousLength");
+            }
+            finally
+            {
+                Com.Release(twoD);
+            }
+
+            Check(buffer->SetCurrentLength(length), "IMFMediaBuffer.SetCurrentLength");
+            IMFSample* sample = CreateSample(buffer);
+            sample->SetSampleTime(time);
+            sample->SetSampleDuration(duration);
+            return sample;
+        }
+        finally
+        {
+            Com.Release(buffer);
+        }
+    }
+
+    /// <summary>
+    /// A new sample around the texture of a surface sample (<see cref="CreateSurfaceSample"/>), with
+    /// a time of its own and a buffer of its own: for a reader on another thread. Media Foundation
+    /// refuses to lock one surface buffer from two threads at once, so readers that may lock it at
+    /// the same time (two encoders) each need their own. The caller owns the new sample.
+    /// </summary>
+    public static IMFSample* ShareSurface(IMFSample* earlier, long time, long duration)
+    {
+        IMFMediaBuffer* buffer = null;
+        IMFDXGIBuffer* surface = null;
+        TerraFX.Interop.DirectX.ID3D11Texture2D* texture = null;
+        try
+        {
+            Check(earlier->GetBufferByIndex(0, &buffer), "IMFSample.GetBufferByIndex");
+            surface = Com.QueryInterface<IMFDXGIBuffer>((IUnknown*)buffer);
+            Check(surface is null ? E.E_NOINTERFACE : surface->GetResource(__uuidof<TerraFX.Interop.DirectX.ID3D11Texture2D>(), (void**)&texture), "IMFDXGIBuffer.GetResource");
+            return CreateSurfaceSample(texture, time, duration);
+        }
+        finally
+        {
+            Com.Release(texture);
+            Com.Release(surface);
+            Com.Release(buffer);
+        }
+    }
+
+    /// <summary>Whether a sample's (first) buffer is a Direct3D surface rather than memory.</summary>
+    public static bool IsSurface(IMFSample* sample)
+    {
+        IMFMediaBuffer* buffer = null;
+        if (sample->GetBufferByIndex(0, &buffer).FAILED)
+        {
+            return false;
+        }
+
+        IMFDXGIBuffer* surface = Com.QueryInterface<IMFDXGIBuffer>((IUnknown*)buffer);
+        Com.Release(buffer);
+        Com.Release(surface);
+        return surface is not null;
+    }
+
+    /// <summary>
+    /// Copies <paramref name="length"/> bytes laid out without padding (as a buffer in memory holds a
+    /// picture) into a sample's buffer, which may be a surface; Media Foundation lays them out as the
+    /// buffer needs, and copies them to a surface's texture.
+    /// </summary>
+    public static void CopyInto(IMFSample* sample, byte* data, int length)
+    {
+        IMFMediaBuffer* buffer = null;
+        Check(sample->GetBufferByIndex(0, &buffer), "IMFSample.GetBufferByIndex");
+        IMF2DBuffer* twoD = Com.QueryInterface<IMF2DBuffer>((IUnknown*)buffer);
+        try
+        {
+            Check(twoD is null ? E.E_NOINTERFACE : twoD->ContiguousCopyFrom(data, (uint)length), "IMF2DBuffer.ContiguousCopyFrom");
+        }
+        finally
+        {
+            Com.Release(twoD);
+            Com.Release(buffer);
+        }
+    }
+
+    /// <summary>A copy of a sample's data in memory, with its time and duration, for the caller to release: a surface is read back.</summary>
+    public static IMFSample* CopyToMemory(IMFSample* sample)
+    {
+        long time = 0;
+        long duration = 0;
+        sample->GetSampleTime(&time);
+        sample->GetSampleDuration(&duration);
+        IMFMediaBuffer* buffer = null;
+        Check(sample->ConvertToContiguousBuffer(&buffer), "IMFSample.ConvertToContiguousBuffer");
+        try
+        {
+            byte* data = null;
+            uint length = 0;
+            Check(buffer->Lock(&data, null, &length), "IMFMediaBuffer.Lock");
+            try
+            {
+                return CreateSample(new ReadOnlySpan<byte>(data, (int)length), time, duration);
+            }
+            finally
+            {
+                buffer->Unlock();
+            }
+        }
+        finally
+        {
+            Com.Release(buffer);
+        }
+    }
+
     /// <summary>Tells a transform whose types are set that samples are about to come; <paramref name="name"/> names it in errors.</summary>
     public static void StartStreaming(IMFTransform* transform, string name)
     {

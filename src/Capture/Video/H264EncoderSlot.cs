@@ -44,6 +44,7 @@ internal sealed unsafe class H264EncoderSlot : IDisposable
     private volatile H264Encoder _encoder;
     private volatile bool _disposed;
     private EncodingRequest _inEffect; // the request _config was made from
+    private bool _reconfigure;         // the encoding thread's: work the settings out again (Reconfigure)
     private EncoderPreference _preference; // what to create next: as allowed, until the software encoder has had to take over
     private long _retiredDrops;
 
@@ -88,6 +89,12 @@ internal sealed unsafe class H264EncoderSlot : IDisposable
     /// <summary>Whether the encoder running now is a hardware one.</summary>
     public bool IsHardware => _encoder.IsHardware;
 
+    /// <summary>The device whose Direct3D 11 surfaces the encoder running now takes (<see cref="H264Encoder.SurfaceDevice"/>); null when it takes pictures in memory.</summary>
+    public GpuDevice? SurfaceDevice => _encoder.SurfaceDevice;
+
+    /// <summary>What the encoder running now asks its surfaces to be bound as (<see cref="H264Encoder.SurfaceBindFlags"/>).</summary>
+    public uint SurfaceBindFlags => _encoder.SurfaceBindFlags;
+
     /// <summary>Frames the encoders were not ready for, the ones replaced included.</summary>
     public long DroppedInputs => Interlocked.Read(ref _retiredDrops) + (_disposed ? 0 : _encoder.DroppedInputs);
 
@@ -112,14 +119,23 @@ internal sealed unsafe class H264EncoderSlot : IDisposable
     /// <summary>Asks the encoder running now for a key frame next. Any thread; an encoder that replaces it starts with a key frame anyway.</summary>
     public void RequestKeyFrame() => _encoder.RequestKeyFrame();
 
+    /// <summary>
+    /// Has the next <see cref="Follow"/> work out the settings again, even for the frame rate and bit
+    /// rate in effect: the encoder is replaced if they come out otherwise (a stream whose GPU path
+    /// failed no longer offers its encoder surfaces). The encoding thread.
+    /// </summary>
+    public void Reconfigure() => _reconfigure = true;
+
     /// <summary>Replaces the encoder if what is asked for needs another one (see the rules above). The encoding thread, before each frame.</summary>
     public void Follow()
     {
         EncodingRequest request = _requested;
-        if (request == _inEffect)
+        if (request == _inEffect && !_reconfigure)
         {
             return;
         }
+
+        _reconfigure = false;
 
         H264EncoderConfig wanted = _configFor(request);
         if (wanted == _config)

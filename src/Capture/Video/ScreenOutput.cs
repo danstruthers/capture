@@ -1,8 +1,30 @@
+using TerraFX.Interop.DirectX;
+
 namespace Capture.Video;
+
+/// <summary>
+/// A screen's image on the GPU (--gpu-path): a texture of the screen's size on <see cref="Device"/>,
+/// B8G8R8A8; or, made by an HDR screen's conversion (<see cref="HdrToSdrConverter.Picture"/>),
+/// R8G8B8A8 holding its bytes in BGRA order (<see cref="BgraInRgba"/>). Valid until the next update.
+/// </summary>
+internal readonly unsafe struct GpuImage(GpuDevice device, ID3D11Texture2D* texture, bool bgraInRgba)
+{
+    /// <summary>The device the texture is on.</summary>
+    public GpuDevice Device { get; } = device;
+
+    /// <summary>The image.</summary>
+    public ID3D11Texture2D* Texture { get; } = texture;
+
+    /// <summary>Whether the texture is R8G8B8A8 holding BGRA bytes, rather than B8G8R8A8.</summary>
+    public bool BgraInRgba { get; } = bgraInRgba;
+}
 
 /// <summary>One screen's desktop duplication, as <see cref="ScreenOutput"/> uses it: <see cref="DesktopDuplication"/>, unless a test puts a stand-in in its place.</summary>
 internal interface IScreenDuplication : IDisposable
 {
+    /// <summary>The image the last <see cref="Update"/> took, on the GPU, when the screen is duplicated on its stream's device (--gpu-path); null otherwise.</summary>
+    GpuImage? Image => null;
+
     /// <summary>Takes the screen's newest image, if there is one: whether it can be read, or duplication was lost.</summary>
     DuplicationStatus Update();
 
@@ -65,13 +87,14 @@ internal sealed class ScreenOutput : IDisposable
     /// <param name="useDuplication">False for --capture gdi: the screen is always copied with GDI.</param>
     /// <param name="create">Sets up duplication: <see cref="DesktopDuplication.TryCreate"/>, unless a test says otherwise.</param>
     /// <param name="highlights">What becomes of light brighter than SDR white while the screen is in HDR mode (--hdr-highlights), for <see cref="DesktopDuplication.TryCreate"/>.</param>
-    public ScreenOutput(DisplayInfo display, int x, int y, bool useDuplication, ScreenDuplicationFactory? create = null, HdrHighlights highlights = HdrHighlights.Compress)
+    /// <param name="devices">With --gpu-path, the stream's device, which the screen is duplicated on if its adapter has it.</param>
+    public ScreenOutput(DisplayInfo display, int x, int y, bool useDuplication, ScreenDuplicationFactory? create = null, HdrHighlights highlights = HdrHighlights.Compress, GpuDeviceSlot? devices = null)
     {
         Display = display;
         X = x;
         Y = y;
         _useDuplication = useDuplication;
-        _create = create ?? ((DisplayInfo screen, out string reason, out bool lasting) => DesktopDuplication.TryCreate(screen, highlights, out reason, out lasting));
+        _create = create ?? ((DisplayInfo screen, out string reason, out bool lasting) => DesktopDuplication.TryCreate(screen, highlights, out reason, out lasting, devices));
     }
 
     /// <summary>The screen.</summary>
@@ -88,6 +111,9 @@ internal sealed class ScreenOutput : IDisposable
 
     /// <summary>Whether <see cref="Ready"/> and the image differs from the one before.</summary>
     public bool ImageChanged => Ready && _duplication!.ImageChanged;
+
+    /// <summary>While <see cref="Ready"/>, the image on the GPU, when the screen is duplicated on its stream's device; null otherwise.</summary>
+    public GpuImage? Image => Ready ? _duplication!.Image : null;
 
     /// <summary>Whether the screen is read through desktop duplication, or will be once it is taken over from the capturer this one replaces.</summary>
     public bool IsDuplicated => _duplication is not null || (_useDuplication && !_tried);

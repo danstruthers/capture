@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Capture.Interop;
+using TerraFX.Interop.DirectX;
 using TerraFX.Interop.Windows;
 using static TerraFX.Interop.Windows.ERROR;
 using static TerraFX.Interop.Windows.Windows;
@@ -32,8 +33,16 @@ internal enum CaptureMethod
 /// screen: slower, but it works everywhere. Each screen's duplication, and getting it back when it
 /// is lost, is a <see cref="ScreenOutput"/>.
 /// </para>
+/// <para>
+/// With --gpu-path the area's screens on the adapter of its first screen are duplicated on one
+/// device (<see cref="GpuDeviceSlot"/>), and while the pipeline asks for it (<see cref="ComposeOnGpu"/>)
+/// a picture all of whose screens are duplicated on that device is put together there instead
+/// (<see cref="GpuComposer"/>), the pointer included, byte for byte as it would be in memory. Its
+/// <see cref="Pixels"/> are then read back only if someone asks for them (the JPEG pictures, the
+/// PAUSED card, the CPU path): <see cref="Pixels"/> always gives the picture last captured, wherever it was put together.
+/// </para>
 /// </summary>
-internal sealed unsafe class ScreenCapturer : IScreenSource
+internal sealed unsafe class ScreenCapturer : IGpuScreenSource
 {
     private readonly CaptureArea _area;
     private readonly bool _drawCursor;
@@ -43,14 +52,25 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
     private readonly HDC _memoryDc;
     private readonly HBITMAP _bitmap;
     private readonly HGDIOBJ _previousBitmap;
+    private readonly IntPtr _pixels;
+    private readonly GpuDeviceSlot? _devices; // with --gpu-path: the device the screens are duplicated on
 
     private HCURSOR _hotspotCursor;
     private int _hotspotX;
     private int _hotspotY;
-    private Pointer? _drawnPointer; // the pointer as it was drawn into Pixels, if it was
-    private bool _hasPicture;       // Pixels holds a whole picture of the area
-    private DesktopRect _readPart;  // the part of the area the picture in Pixels was last read for (Limit)
+    private int _cursorWidth;
+    private int _cursorHeight;
+    private Pointer? _drawnPointer; // the pointer as it was drawn into the picture, if it was
+    private bool _hasPicture;       // the picture last captured is a whole picture of the area
+    private DesktopRect _readPart;  // the part of the area the picture was last read for (Limit)
     private bool _disposed;
+
+    // With --gpu-path: where the picture last captured is. In _pixels, on the GPU, or both (once read back).
+    private GpuComposer? _composer;
+    private bool _pixelsCurrent = true;
+    private bool _gpuCurrent;
+    private bool _gpuFailed;
+    private GdiPatch? _patch;
 
     /// <summary>
     /// Opens the area's screens for capture: a GDI bitmap of the area's size, and desktop
@@ -60,14 +80,16 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
     /// </summary>
     /// <param name="drawCursor">Whether the mouse pointer is drawn into the picture.</param>
     /// <param name="highlights">What becomes of light brighter than SDR white on a screen in HDR mode (--hdr-highlights).</param>
-    public ScreenCapturer(CaptureArea area, bool drawCursor, CaptureMethod method, HdrHighlights highlights = HdrHighlights.Compress)
+    /// <param name="gpu">With --gpu-path (not off): duplicate the screens on one device, so that pictures can be put together on the GPU (<see cref="ComposeOnGpu"/>).</param>
+    public ScreenCapturer(CaptureArea area, bool drawCursor, CaptureMethod method, HdrHighlights highlights = HdrHighlights.Compress, bool gpu = false)
     {
         _area = area;
         _drawCursor = drawCursor;
         _useDuplication = method != CaptureMethod.Gdi;
         Width = area.Width;
         Height = area.Height;
-        _outputs = [.. area.Displays.Select(display => new ScreenOutput(display, display.Left - area.Left, display.Top - area.Top, _useDuplication, highlights: highlights))];
+        _devices = gpu && _useDuplication ? GpuDeviceSlot.ForDisplay(area.Displays[0]) : null;
+        _outputs = [.. area.Displays.Select(display => new ScreenOutput(display, display.Left - area.Left, display.Top - area.Top, _useDuplication, highlights: highlights, devices: _devices))];
 
         _screenDc = GetDC(HWND.NULL);
         if (_screenDc == HDC.NULL)
@@ -98,7 +120,7 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
             throw new InvalidOperationException($"Could not allocate a {Width}x{Height} capture bitmap.");
         }
 
-        Pixels = (IntPtr)bits;
+        _pixels = (IntPtr)bits;
         _previousBitmap = SelectObject(_memoryDc, _bitmap);
         ClipToScreens();
 
@@ -156,8 +178,31 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
     /// <inheritdoc/>
     public int SizeInBytes => Stride * Height;
 
-    /// <summary>The captured pixels: top-down BGRX, <see cref="Stride"/> bytes per row.</summary>
-    public IntPtr Pixels { get; }
+    /// <summary>
+    /// The captured pixels: top-down BGRX, <see cref="Stride"/> bytes per row. A picture put
+    /// together on the GPU is read back the first time they are asked for.
+    /// </summary>
+    public IntPtr Pixels
+    {
+        get
+        {
+            if (!_pixelsCurrent)
+            {
+                ReadBack();
+            }
+
+            return _pixels;
+        }
+    }
+
+    /// <inheritdoc/>
+    public GpuDevice? Device => _devices?.Current;
+
+    /// <inheritdoc/>
+    public bool ComposeOnGpu { get; set; }
+
+    /// <inheritdoc/>
+    public GpuImage? GpuPicture => _gpuCurrent ? new GpuImage(_composer!.Device, _composer.Picture, bgraInRgba: false) : null;
 
     /// <summary>A screen always has a picture to send, even if only the last one before the lock screen.</summary>
     public bool HasPicture => true;
@@ -192,6 +237,9 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
     /// </summary>
     public bool Capture(out int errorCode)
     {
+        // On the stream's device nobody else's calls may come between the duplications' and the
+        // composer's (Media Foundation uses it from its own threads).
+        using GpuDevice.Held? held = _devices?.Current?.Lock();
         errorCode = 0;
         bool captured = true;
         int duplicated = 0;
@@ -210,8 +258,8 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
             }
         }
 
-        // Nothing new on any screen, and the pointer where it was drawn: the picture in Pixels is
-        // still the right one, so it is neither read nor drawn on again. (A screen copied with GDI
+        // Nothing new on any screen, and the pointer where it was drawn: the picture last captured
+        // is still the right one, so it is neither read nor drawn on again. (A screen copied with GDI
         // cannot say whether it changed, so it always counts as changed.)
         Pointer? pointer = _drawCursor ? FindPointer() : null;
         if (_hasPicture && wanted == _readPart && pointer == _drawnPointer
@@ -222,6 +270,24 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
             return true;
         }
 
+        if (ComposeOnGpu && ComposeOnGpuFrom(parts, pointer))
+        {
+            ScreensDuplicated = parts.Count(part => !part.IsEmpty);
+            Changed = true;
+            _drawnPointer = pointer;
+            _readPart = wanted;
+            _hasPicture = true;
+            return true;
+        }
+
+        // In memory. What is not read now (a screen GDI cannot copy) has to be the picture before,
+        // so one put together on the GPU is read back first.
+        if (!_pixelsCurrent)
+        {
+            ReadBack();
+        }
+
+        _gpuCurrent = false;
         for (int i = 0; i < _outputs.Length; i++)
         {
             DesktopRect part = parts[i];
@@ -232,7 +298,7 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
 
             ScreenOutput output = _outputs[i];
             DisplayInfo display = output.Display;
-            if (output.Read(Pixels, Stride, now, part.Offset(-display.Left, -display.Top)))
+            if (output.Read(_pixels, Stride, now, part.Offset(-display.Left, -display.Top)))
             {
                 duplicated++;
                 continue;
@@ -259,7 +325,135 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
         _drawnPointer = pointer;
         _readPart = wanted;
         _hasPicture = captured; // a screen GDI could not copy kept an old picture: read everything next time
+        _pixelsCurrent = true;
         return captured;
+    }
+
+    /// <summary>
+    /// Puts the picture together on the GPU, when every screen wanted is duplicated on the stream's
+    /// device and has an image there; false (nothing done) otherwise, or when the GPU fails (it is
+    /// not tried again: the stream's pictures are put together in memory from then on).
+    /// </summary>
+    private bool ComposeOnGpuFrom(DesktopRect[] parts, Pointer? pointer)
+    {
+        GpuDevice? device = _devices?.Current;
+        if (device is null || _gpuFailed)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < _outputs.Length; i++)
+        {
+            if (!parts[i].IsEmpty && (_outputs[i].Image is not { } image || image.Device != device))
+            {
+                return false;
+            }
+        }
+
+        try
+        {
+            if (_composer is null || _composer.Device != device)
+            {
+                // Made again on a device that replaced a lost one: it starts black, as the first did.
+                _composer?.Dispose();
+                _composer = null;
+                _gpuCurrent = false;
+                _composer = new GpuComposer(device, Width, Height);
+            }
+
+            for (int i = 0; i < _outputs.Length; i++)
+            {
+                DesktopRect part = parts[i];
+                if (!part.IsEmpty)
+                {
+                    DisplayInfo display = _outputs[i].Display;
+                    _composer.Copy(_outputs[i].Image!.Value, part.Offset(-display.Left, -display.Top), part.Left - _area.Left, part.Top - _area.Top);
+                }
+            }
+
+            _composer.Finish();
+            if (pointer is { } shown)
+            {
+                DrawPointerOnGpu(shown);
+            }
+
+            if (device.IsLost)
+            {
+                throw new InvalidOperationException("the graphics device was lost");
+            }
+        }
+        catch (Exception ex)
+        {
+            _gpuFailed = true;
+            _gpuCurrent = false;
+            Log.Warn($"{Name}: its picture cannot be put together on the GPU ({ex.Message}); it is put together in memory from now on, and goes the CPU path.");
+            return false;
+        }
+
+        _gpuCurrent = true;
+        _pixelsCurrent = false;
+        return true;
+    }
+
+    /// <summary>
+    /// Draws the pointer into the picture on the GPU as it is drawn in memory: the part of the
+    /// picture under it is read back, drawn on with GDI, clipped to the screens as the whole
+    /// bitmap is, and written back. GDI's drawing of a pointer depends only on the pixels under it,
+    /// so the result is byte for byte the same.
+    /// </summary>
+    private void DrawPointerOnGpu(Pointer pointer)
+    {
+        _patch ??= new GdiPatch();
+        DrawIcon(_composer!, _patch, pointer.Handle, new DesktopRect(pointer.X, pointer.Y, Math.Max(1, _cursorWidth), Math.Max(1, _cursorHeight)),
+            [.. _outputs.Select(output => new DesktopRect(output.X, output.Y, output.Display.Width, output.Display.Height))]);
+    }
+
+    /// <summary>
+    /// Draws <paramref name="icon"/> with its top-left corner at <paramref name="at"/>'s (in the
+    /// picture's pixels, as large as <paramref name="at"/> says) over the picture on the GPU, clipped
+    /// to <paramref name="screens"/> as the bitmap in memory is (<see cref="ClipToScreens"/>).
+    /// </summary>
+    internal static void DrawIcon(GpuComposer composer, GdiPatch patch, HCURSOR icon, DesktopRect at, IReadOnlyList<DesktopRect> screens)
+    {
+        DesktopRect under = at.Intersect(new DesktopRect(0, 0, composer.Width, composer.Height));
+        if (under.IsEmpty)
+        {
+            return;
+        }
+
+        byte* bits = patch.Prepare(under.Width, under.Height, screens.Select(screen => screen.Offset(-under.Left, -under.Top)));
+        composer.Read(under, bits, patch.Stride);
+        DrawIconEx(patch.Dc, at.Left - under.Left, at.Top - under.Top, (HICON)icon, 0, 0, 0, HBRUSH.NULL, DI.DI_NORMAL);
+        GdiFlush();
+        composer.Write(under, bits, patch.Stride);
+    }
+
+    /// <summary>Makes <see cref="_pixels"/> the picture last captured, read back from the GPU; all black if it cannot be read (never an older picture).</summary>
+    private void ReadBack()
+    {
+        _pixelsCurrent = true;
+        if (!_gpuCurrent || _composer is null)
+        {
+            return;
+        }
+
+        try
+        {
+            using (_composer.Device.Lock())
+            {
+                _composer.Read(new DesktopRect(0, 0, Width, Height), (byte*)_pixels, Stride);
+            }
+        }
+        catch (Exception ex)
+        {
+            NativeMemory.Clear((void*)_pixels, (nuint)SizeInBytes);
+            _hasPicture = false;
+            if (!_gpuFailed)
+            {
+                _gpuFailed = true;
+                Log.Warn($"{Name}: its picture could not be read back from the GPU ({ex.Message}); it is put together in memory from now on, and goes the CPU path.");
+            }
+        }
     }
 
     bool IFrameSource.Capture(out string? problem)
@@ -296,6 +490,12 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
         {
             output.Dispose();
         }
+
+        _composer?.Dispose();
+        _composer = null;
+        _patch?.Dispose();
+        _patch = null;
+        _devices?.Dispose();
 
         if (_memoryDc != HDC.NULL)
         {
@@ -347,29 +547,56 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
 
         if (info.hCursor != _hotspotCursor)
         {
-            // GetIconInfo hands back two bitmaps that must be freed, so only ask when the pointer shape changes.
-            ICONINFO icon = default;
-            if (!GetIconInfo((HICON)info.hCursor, &icon))
+            // Only asked when the pointer shape changes: GetIconInfo makes two bitmaps each time.
+            if (!DescribeCursor(info.hCursor, out _hotspotX, out _hotspotY, out _cursorWidth, out _cursorHeight))
             {
                 return null;
             }
 
-            if (icon.hbmMask != HBITMAP.NULL)
-            {
-                DeleteObject(icon.hbmMask);
-            }
-
-            if (icon.hbmColor != HBITMAP.NULL)
-            {
-                DeleteObject(icon.hbmColor);
-            }
-
             _hotspotCursor = info.hCursor;
-            _hotspotX = (int)icon.xHotspot;
-            _hotspotY = (int)icon.yHotspot;
         }
 
         return new Pointer(info.hCursor, info.ptScreenPos.x - _area.Left - _hotspotX, info.ptScreenPos.y - _area.Top - _hotspotY);
+    }
+
+    /// <summary>
+    /// Where a pointer shape's hot spot is, from its top-left corner, and how large it is drawn (for
+    /// drawing it on the GPU): its colour bitmap's size, or for a monochrome pointer its mask's width
+    /// and half its height (the mask holds the AND and XOR halves one above the other). False if
+    /// Windows cannot say.
+    /// </summary>
+    internal static bool DescribeCursor(HCURSOR cursor, out int hotspotX, out int hotspotY, out int width, out int height)
+    {
+        (hotspotX, hotspotY, width, height) = (0, 0, 0, 0);
+        ICONINFO icon = default;
+        if (!GetIconInfo((HICON)cursor, &icon))
+        {
+            return false;
+        }
+
+        BITMAP bitmap = default;
+        if (icon.hbmColor != HBITMAP.NULL && GetObjectW(icon.hbmColor, sizeof(BITMAP), &bitmap) != 0)
+        {
+            (width, height) = (bitmap.bmWidth, bitmap.bmHeight);
+        }
+        else if (icon.hbmMask != HBITMAP.NULL && GetObjectW(icon.hbmMask, sizeof(BITMAP), &bitmap) != 0)
+        {
+            (width, height) = (bitmap.bmWidth, bitmap.bmHeight / 2);
+        }
+
+        // GetIconInfo hands back two bitmaps that must be freed.
+        if (icon.hbmMask != HBITMAP.NULL)
+        {
+            DeleteObject(icon.hbmMask);
+        }
+
+        if (icon.hbmColor != HBITMAP.NULL)
+        {
+            DeleteObject(icon.hbmColor);
+        }
+
+        (hotspotX, hotspotY) = ((int)icon.xHotspot, (int)icon.yHotspot);
+        return true;
     }
 
     /// <summary>Now, on the <see cref="Stopwatch"/> clock: what <see cref="ScreenOutput"/> times its retries by.</summary>

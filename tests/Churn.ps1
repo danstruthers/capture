@@ -4,11 +4,14 @@
     what each connection used.
 
 .DESCRIPTION
-    Starts capture.exe in JPEG mode without recording, then opens a few hundred WebSocket
+    Starts capture.exe in JPEG mode, recording the screens with their pictures on the GPU path
+    (--gpu-path on, unless -GpuPath off, which records nothing), then opens a few hundred WebSocket
     connections one after another, as viewers do: most read the state, choose streams, take some
     pictures, sometimes change the frame rate, and close; some close at once, mid-setup, or simply
     drop the connection. Afterwards the capture client's handles, threads and memory must be about
-    where they were after a short warm-up, and it must count no clients left over.
+    where they were after a short warm-up, and it must count no clients left over: the GPU path's
+    textures and pools included, as JPEG viewers have its pictures read back and frame rate changes
+    replace the encoder.
 
     Needs a build (dotnet build) and an interactive desktop session; no browser.
     Exits with the number of failed checks.
@@ -22,6 +25,11 @@ param(
     [string]$Configuration = 'Debug',
     [int]$Port = 8093,
     [int]$Connections = 200,
+
+    # --gpu-path for the run: on records the screens with their pictures on the GPU path; off records
+    # nothing, and the screens are captured only for the viewers.
+    [ValidateSet('on', 'off')]
+    [string]$GpuPath = 'on',
 
     # How much the counts may grow over the run: a little is the runtime warming up, not a leak.
     [int]$HandleMargin = 150,
@@ -87,11 +95,12 @@ function Get-State {
 
 $capture = $null
 try {
-    $capture = Start-Capture @('--config', $config, '--port', $Port, '--token', $token, '--video-mode', 'jpeg', '--no-record', '--stats', '0', '--duration', '1800') $log
+    $recording = if ($GpuPath -eq 'on') { @('--record', '--gpu-path', 'on', '--no-audio', '--output-dir', (Join-Path $work 'recordings')) } else { @('--no-record', '--gpu-path', 'off') }
+    $capture = Start-Capture (@('--config', $config, '--port', $Port, '--token', $token, '--video-mode', 'jpeg', '--stats', '0', '--duration', '1800') + $recording) $log
     Wait-Port $Port $capture 30
     $state = Get-State
     $sources = @($state.sources | ForEach-Object id)
-    Write-Host "Capturing $($sources -join ', '); $Connections connections, one after another"
+    Write-Host "Capturing $($sources -join ', ') (--gpu-path $GpuPath); $Connections connections, one after another"
 
     # The first connections set things up for good (the JPEG encoders, the audio devices, the runtime's own pools).
     for ($i = 0; $i -lt 20; $i++) { Invoke-Visit $i $sources }
@@ -112,7 +121,16 @@ try {
 
     Assert-That 'the capture client is still running' (-not $capture.HasExited)
     Assert-That 'no client is left over' ($state.streaming.clients -eq 1) "it counts $($state.streaming.clients), this one included"
-    Assert-That 'nothing is being captured for nobody' (-not ($state.sources | Where-Object capturing)) "capturing: $(($state.sources | Where-Object capturing | ForEach-Object id) -join ', ')"
+    if ($GpuPath -eq 'on') {
+        # Recorded all along: every screen is captured, its pictures on the GPU path.
+        $offGpu = @($state.sources | Where-Object { $_.kind -ne 'camera' -and -not $_.gpuPath } | ForEach-Object id)
+        Assert-That 'the screens are recorded all along, their pictures on the GPU path' ($state.recording.state -eq 'recording' -and $offGpu.Count -eq 0) "recording $($state.recording.state); not on the GPU path: $($offGpu -join ', ')"
+        $failed = @(Select-String -Path $log -Pattern 'GPU path (failed|cannot be used)|cannot be put together on the GPU')
+        Assert-That 'the GPU path never failed' ($failed.Count -eq 0) ($failed -join ' / ')
+    }
+    else {
+        Assert-That 'nothing is being captured for nobody' (-not ($state.sources | Where-Object capturing)) "capturing: $(($state.sources | Where-Object capturing | ForEach-Object id) -join ', ')"
+    }
     Assert-That "handles stay within $HandleMargin of where they were" ($after.Handles - $before.Handles -le $HandleMargin) "$($before.Handles) -> $($after.Handles)"
     Assert-That "threads stay within $ThreadMargin of where they were" ($after.Threads - $before.Threads -le $ThreadMargin) "$($before.Threads) -> $($after.Threads)"
     Assert-That "memory stays within $MemoryMarginMB MB of where it was" ($after.MemoryMB - $before.MemoryMB -le $MemoryMarginMB) "$($before.MemoryMB) MB -> $($after.MemoryMB) MB"

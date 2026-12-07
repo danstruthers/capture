@@ -12,13 +12,17 @@ namespace Capture.Interop;
 /// </summary>
 internal static unsafe class Direct3D
 {
-    /// <summary>Creates a device on <paramref name="adapter"/>, or on the default graphics adapter when it is null.</summary>
-    public static HRESULT CreateDevice(IDXGIAdapter* adapter, out ID3D11Device* device, out ID3D11DeviceContext* context, out D3D_FEATURE_LEVEL featureLevel) =>
-        Create(adapter, adapter is null ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_UNKNOWN, out device, out context, out featureLevel);
+    /// <summary>
+    /// Creates a device on <paramref name="adapter"/>, or on the default graphics adapter when it is
+    /// null. With <paramref name="video"/> it also serves Media Foundation's video transforms (a
+    /// hardware encoder, the video processor), which some drivers want it made for.
+    /// </summary>
+    public static HRESULT CreateDevice(IDXGIAdapter* adapter, out ID3D11Device* device, out ID3D11DeviceContext* context, out D3D_FEATURE_LEVEL featureLevel, bool video = false) =>
+        Create(adapter, adapter is null ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_UNKNOWN, out device, out context, out featureLevel, video);
 
     /// <summary>A device on WARP, Windows' software rasterizer: feature level 11, on any machine, with or without a graphics adapter.</summary>
     public static HRESULT CreateWarpDevice(out ID3D11Device* device, out ID3D11DeviceContext* context, out D3D_FEATURE_LEVEL featureLevel) =>
-        Create(null, D3D_DRIVER_TYPE_WARP, out device, out context, out featureLevel);
+        Create(null, D3D_DRIVER_TYPE_WARP, out device, out context, out featureLevel, video: false);
 
     /// <summary>Compiles HLSL source with the system's d3dcompiler_47.dll; throws with the compiler's messages on failure.</summary>
     public static byte[] CompileShader(string source, string entryPoint, string target)
@@ -55,16 +59,17 @@ internal static unsafe class Direct3D
         static ReadOnlySpan<byte> Contents(ID3DBlob* blob) => new(blob->GetBufferPointer(), (int)blob->GetBufferSize());
     }
 
-    private static HRESULT Create(IDXGIAdapter* adapter, D3D_DRIVER_TYPE driverType, out ID3D11Device* device, out ID3D11DeviceContext* context, out D3D_FEATURE_LEVEL featureLevel)
+    private static HRESULT Create(IDXGIAdapter* adapter, D3D_DRIVER_TYPE driverType, out ID3D11Device* device, out ID3D11DeviceContext* context, out D3D_FEATURE_LEVEL featureLevel, bool video)
     {
         ID3D11Device* createdDevice = null;
         ID3D11DeviceContext* createdContext = null;
         D3D_FEATURE_LEVEL level = 0;
+        D3D11_CREATE_DEVICE_FLAG flags = D3D11_CREATE_DEVICE_FLAG.D3D11_CREATE_DEVICE_BGRA_SUPPORT | (video ? D3D11_CREATE_DEVICE_FLAG.D3D11_CREATE_DEVICE_VIDEO_SUPPORT : 0);
         HRESULT hr = D3D11CreateDevice(
             adapter,
             driverType,
             HMODULE.NULL,
-            (uint)D3D11_CREATE_DEVICE_FLAG.D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            (uint)flags,
             null,
             0,
             D3D11.D3D11_SDK_VERSION,

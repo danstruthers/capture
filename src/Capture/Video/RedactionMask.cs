@@ -74,6 +74,17 @@ internal sealed unsafe class RedactionMask
     /// <summary>Whether a box is blurred: worked out from each picture, which costs far more than a blank one.</summary>
     public bool HasBlur => _boxes.Any(box => box.Spec.Look.Video == RedactionVideo.Blur);
 
+    /// <summary>What painting the boxes does to a picture, by the kinds of box there are (<see cref="PaintOf"/>).</summary>
+    public PrivacyPaint Paints => _boxes.Aggregate(PrivacyPaint.None, (paints, box) => paints | PaintOf(box.Spec.Look.Video));
+
+    /// <summary>
+    /// The blank boxes, in the order they are painted, each with its pixels (top-down BGRX, the
+    /// box's size, drawn once): for painting them over a picture somewhere else, such as on the GPU.
+    /// The same box keeps the same pixel array for as long as it is not drawn again, moves included.
+    /// </summary>
+    public IEnumerable<(DesktopRect Rect, byte[] Pixels)> BlankBoxes =>
+        _boxes.Where(box => PaintOf(box.Spec.Look.Video) == PrivacyPaint.BlankBoxes).Select(box => (box.Spec.Rect, box.Pixels));
+
     /// <summary>Counts up whenever the boxes change.</summary>
     public int Version { get; private set; }
 
@@ -184,6 +195,17 @@ internal sealed unsafe class RedactionMask
             }
         }
     }
+
+    /// <summary>
+    /// What a box of this look paints: every look is one kind of <see cref="PrivacyPaint"/>, so that
+    /// a new look cannot be painted without saying which (a look not named here throws).
+    /// </summary>
+    internal static PrivacyPaint PaintOf(RedactionVideo video) => video switch
+    {
+        RedactionVideo.Blank => PrivacyPaint.BlankBoxes,
+        RedactionVideo.Blur => PrivacyPaint.BlurredBoxes,
+        _ => throw new ArgumentOutOfRangeException(nameof(video), video, "A redaction look that is not a kind of PrivacyPaint."),
+    };
 
     /// <summary>The part of a desktop rectangle on this stream's pictures, in their pixels; null if none.</summary>
     private DesktopRect? OnPicture(DesktopRect desktop) => _view?.ToPicture(desktop);

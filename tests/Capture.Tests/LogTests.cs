@@ -4,6 +4,8 @@ using System.Diagnostics;
 namespace Capture.Tests;
 
 /// <summary>The log: it goes on when the console stops taking output, and text from outside cannot pass for its lines.</summary>
+/// <remarks>In the Media Foundation collection, as the tests that look at log lines (<see cref="LogLines"/>) are: none of them runs while another takes the log's output.</remarks>
+[Collection(MediaFoundationCollection.Name)]
 public sealed class LogTests
 {
     [Fact]

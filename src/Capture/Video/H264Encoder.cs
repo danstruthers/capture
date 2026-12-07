@@ -66,6 +66,12 @@ internal sealed unsafe class H264Encoder : IDisposable
         try
         {
             bool isAsync = UnlockIfAsync();
+            if (isHardware && config.Surfaces is { } surfaces)
+            {
+                // Before the media types, as Media Foundation gives a transform its device.
+                UseSurfaces(surfaces);
+            }
+
             _codecApi = Com.QueryInterface<ICodecAPI>((IUnknown*)transform);
 
             // Encoders disagree on whether properties must be set before or after the media types,
@@ -127,6 +133,16 @@ internal sealed unsafe class H264Encoder : IDisposable
 
     /// <summary>Input frames discarded because an asynchronous encoder was not ready for them.</summary>
     public long DroppedInputs => _async?.DroppedInputs ?? 0;
+
+    /// <summary>
+    /// The device whose Direct3D 11 surfaces it takes (--gpu-path): a hardware encoder that says it
+    /// can (MF_SA_D3D11_AWARE) and took the device it was offered (<see cref="H264EncoderConfig.Surfaces"/>);
+    /// null for one that takes pictures in memory.
+    /// </summary>
+    public GpuDevice? SurfaceDevice { get; private set; }
+
+    /// <summary>What it asks the textures it is given to be bound as (MF_SA_D3D11_BINDFLAGS), while it takes surfaces; 0 when it does not say.</summary>
+    public uint SurfaceBindFlags { get; private set; }
 
     /// <summary>Asks for the next encoded frame to be a key frame (IDR).</summary>
     public void RequestKeyFrame() => _keyFrameRequested = true;
@@ -257,6 +273,61 @@ internal sealed unsafe class H264Encoder : IDisposable
         finally
         {
             Com.Release(attributes);
+        }
+    }
+
+    /// <summary>
+    /// Offers the encoder <paramref name="device"/>, through its Media Foundation device manager,
+    /// if it says it takes Direct3D 11 surfaces; sets <see cref="SurfaceDevice"/> if it takes it.
+    /// One that does not keeps taking pictures in memory.
+    /// </summary>
+    private void UseSurfaces(GpuDevice device)
+    {
+        IMFAttributes* attributes = null;
+        if (_transform->GetAttributes(&attributes).FAILED || attributes is null)
+        {
+            return;
+        }
+
+        bool aware;
+        try
+        {
+            aware = Mf.GetUInt32(attributes, MF_SA_D3D11_AWARE, out uint value).SUCCEEDED && value != 0;
+        }
+        finally
+        {
+            Com.Release(attributes);
+        }
+
+        if (!aware)
+        {
+            Log.Debug($"{Name} does not take Direct3D 11 surfaces; it is given its pictures in memory.");
+            return;
+        }
+
+        HRESULT hr;
+        try
+        {
+            hr = _transform->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, (nuint)device.Manager);
+        }
+        catch (MfException ex)
+        {
+            Log.Debug($"{Name}: the graphics device cannot be handed to it ({ex.Message}); it is given its pictures in memory.");
+            return;
+        }
+
+        if (hr.FAILED)
+        {
+            Log.Debug($"{Name} refused the graphics device ({HResults.Describe(hr)}); it is given its pictures in memory.");
+            return;
+        }
+
+        SurfaceDevice = device;
+        IMFAttributes* input = null;
+        if (_transform->GetInputStreamAttributes(0, &input).SUCCEEDED && input is not null)
+        {
+            SurfaceBindFlags = Mf.GetUInt32(input, MF_SA_D3D11_BINDFLAGS, out uint flags).SUCCEEDED ? flags : 0;
+            Com.Release(input);
         }
     }
 

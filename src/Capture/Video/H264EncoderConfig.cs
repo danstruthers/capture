@@ -36,13 +36,21 @@ internal enum H264Profile
 /// <param name="Fps">Frames a second.</param>
 /// <param name="BitrateBps">The average bit rate, in bits per second.</param>
 /// <param name="GopFrames">Frames from one key frame to the next.</param>
-internal sealed record H264EncoderConfig(int Width, int Height, int Fps, int BitrateBps, int GopFrames, H264Profile Profile)
+/// <param name="Surfaces">
+/// With --gpu-path, the device whose Direct3D 11 surfaces a hardware encoder is offered
+/// (<see cref="H264Encoder.SurfaceDevice"/>); null for pictures in memory only. The software encoder
+/// never takes it: it is handed surfaces as they are, which Media Foundation reads back for it.
+/// </param>
+internal sealed record H264EncoderConfig(int Width, int Height, int Fps, int BitrateBps, int GopFrames, H264Profile Profile, GpuDevice? Surfaces = null)
 {
     /// <summary>
     /// Whether the video is BT.709 (HD) rather than BT.601 (SD), by its height, as decoders assume
     /// when the stream does not say. <see cref="VideoConverter.ToNv12"/> converts to match.
     /// </summary>
-    public bool Bt709 => Height >= 720;
+    public bool Bt709 => IsBt709(Height);
+
+    /// <summary>Whether video this tall is BT.709 (<see cref="Bt709"/>).</summary>
+    public static bool IsBt709(int height) => height >= 720;
 
     /// <summary>One frame's length, in ticks (100 ns).</summary>
     public long FrameDuration => MediaClock.TicksPerSecond / Fps;

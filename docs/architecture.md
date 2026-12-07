@@ -82,7 +82,7 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   converter copies its state to a staging buffer each time, and the next look at it does not
   wait), so it ends up exact once HDR content has gone. `--hdr-highlights clip` runs the one
   clipping shader instead. Redactions, the PAUSED card and the camera inset are painted later, on
-  the BGRX picture, so none of this touches them. The white level is read again every two
+  the BGRX picture (or, on the GPU path, on the picture put together on the GPU), so none of this touches them. The white level is read again every two
   seconds, so moving the slider takes effect while running, and switching HDR on or off is picked
   up by itself.
 - **Encoder choice** (`--encoder auto|hardware|software`). Each stream has its own encoder. Each
@@ -137,6 +137,94 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   switching it off in one place and choosing it in another. `--camera-fps` and
   `--camera-max-height` apply to each; only the first goes in the corner (`--camera-inset`). The
   cameras' pause (privacy) is one for all of them: every camera's stream shows the card.
+
+## The GPU path (`--gpu-path`)
+
+Without it, every picture of a screen is copied from the GPU to memory (a staging texture), has
+its privacy painted there, is converted to NV12 by the Media Foundation video processor on the CPU,
+and is handed to the encoder in memory. The GPU path keeps a screen stream's picture on the GPU
+all the way to the encoder:
+
+```
+screen images (duplicated on the stream's device; HDR ones converted first)
+  ──► GpuComposer: the stream's picture, one B8G8R8A8 texture (copies; an HDR image's channels swapped back), the pointer drawn
+  ──► GpuPrivacyPainter: a copy with the blank boxes and the camera inset copied over it
+  ──► GpuNv12Converter: ID3D11VideoProcessor, BGRA → NV12 (and scaling) into a texture of SurfacePool
+  ──► a DXGI-surface sample ──► H.264 thread ──► encoder
+```
+
+- **One device per stream** (`GpuDeviceSlot`, `GpuDevice`): with `--gpu-path` auto or on, a
+  stream's screens on the adapter of its first screen are duplicated on one Direct3D 11 device
+  (made for video, multithread protected, as Media Foundation uses it from its own threads), and
+  each screen's image stays in a texture there (`DesktopDuplication.Image`) instead of being copied
+  to staging. A picture is put together on the GPU only when every screen it needs has an image on
+  that device; otherwise (a screen on another adapter, one copied with GDI while duplication is
+  lost) it is put together in memory as before. Each capture runs inside the device's lock
+  (`ID3D11Multithread`), so no other thread's calls come between the duplications' and the composer's.
+  `auto` on a PC without a hardware encoder, or with `--encoder software`, is `off`
+  (`GpuPathRules.ForSession`): the screens are then captured exactly as without the option.
+- **Byte for byte.** The composer copies each image as it is; an HDR screen's converted image
+  (R8G8B8A8 holding BGRA bytes) is drawn through a pixel shader that only swaps two channels back,
+  which gives every 8-bit value back exactly. The mouse pointer is drawn as in memory: the part of
+  the picture under it is read back into a small DIB, drawn on with `DrawIconEx` clipped to the
+  screens as the whole bitmap is, and written back (`ScreenCapturer.DrawIcon`). The blank boxes
+  and the inset are the very pixels the CPU drew once for them, uploaded once and copied over each
+  picture. Tests compare all of this with the CPU's pictures byte for byte (`GpuPictureTests`).
+- **The privacy rule.** A picture takes the GPU path only if everything `StreamPrivacy` paints on
+  it is painted on the GPU too. What it paints is a `PrivacyPaint` (flags: the PAUSED card, blank
+  boxes, blurred boxes, the inset), worked out for each picture (`StreamPrivacy.PaintFor`, after the
+  boxes are placed for it), and the CPU's copies paint from the same answer. Whether the GPU
+  paints each kind is one table (`GpuPathRules.PaintedOnGpu`): blank boxes (blank redactions, and
+  the black PAUSED box over a screen paused on its own) and the inset yes; blurred redactions (worked
+  out from the picture) and the PAUSED card no; a kind not in the table counts as no. The one
+  decision for a picture is `GpuPathRules.TakesGpuPath`: the mode allows it (auto only while the
+  encoder takes surfaces), the stream's GPU path has not failed, the source put this picture
+  together on the GPU, and every kind of paint it needs is painted there. Tests fail when
+  `StreamPrivacy` gains a part, or `PrivacyPaint` a kind, or a redaction a look, that the table
+  does not decide (`GpuPathRulesTests`). A window's stream (scaled on the CPU) and the cameras
+  never take the GPU path.
+- **Read back only when needed.** The picture in memory (`ScreenCapturer.Pixels`) is read back from
+  the GPU the first time it is asked for after a picture was put together there: for JPEG viewers,
+  for the PAUSED card (made from the last picture), and for a picture that goes the CPU path (a
+  blur on it). A capture in memory after one on the GPU reads the GPU picture back first, so that
+  what it does not read again (a screen GDI could not copy) is the picture before, as without
+  the GPU path. If reading back fails the picture in memory is black, never an older one.
+- **The encoder and the two paths.** The software encoder is handed the surfaces as they are:
+  it locks each one, and Media Foundation copies the NV12 texture back for it (half the bytes of a
+  BGRA picture); a CPU-path picture is handed to it in memory, and it takes either from one
+  picture to the next. A hardware encoder that says it takes Direct3D 11 surfaces
+  (`MF_SA_D3D11_AWARE`) is given the stream's device (`MFT_MESSAGE_SET_D3D_MANAGER`, before its
+  media types; its self-test runs without it) and from then on is handed surfaces only: a CPU-path
+  picture is converted as before and then copied into a texture of the pool (`GpuFrames.Upload`).
+  So switching paths needs no key frame and no new encoder. Textures are bound as the encoder asks
+  (`MF_SA_D3D11_BINDFLAGS`). A hardware encoder that does not take surfaces gets everything in
+  memory (with `on`, surfaces are read back for it). Repeated pictures share the last picture's
+  surface (for an encoder that takes surfaces), as they share its buffer on the CPU path; for one that
+  does not, the picture is read back once when it is first repeated, and the repeats share that, so a
+  still screen is not read back at every frame.
+- **The pool** (`SurfacePool`) holds up to ten NV12 textures. One is written into only when nothing
+  holds it but the pool, which its reference count says (a sample, or any buffer taken from one,
+  holds a reference; views do not): never while the encoder, a repeated picture or the live encoder
+  still has it. When all ten are held the picture is dropped, as for an encoder that cannot keep up.
+- **The live encoder** for slow networks gets the same surface in a buffer of its own (Media
+  Foundation refuses to lock one surface buffer from two threads at once) and reads it back on its
+  own thread, so pictures are read back for it only while it runs.
+- **Failures.** Any failure of the GPU path (the device lost, no video processor, a texture that
+  cannot be made, the device replaced after a loss) is said once, and from then on the stream's
+  pictures go the CPU path; the encoder is no longer offered the device (one that took it is
+  replaced, starting with a key frame). Capture never stops for it. A failure to put the picture
+  together on the GPU is said once by the capturer, which puts it together in memory from then on.
+- **NV12.** The video processor is set up as the CPU path's video processor MFT is: full-range RGB
+  in, limited range (16-235) out, BT.709 from 720 lines up and BT.601 below, progressive, no
+  processing of the driver's own. At the same size its NV12 is within one level of the CPU's in
+  every sample (on average 0.0-0.07 in luma and 0.06-0.26 in chroma, on the development PC's GeForce GT 1030;
+  `GpuNv12ConverterTests`), as the two round differently. Scaled, smooth content is within two
+  levels; one-pixel lines differ by filter (about ten levels on average), and the GPU's is the
+  nearer to an exact average of the pixels each sample covers (0.2-2.9 levels off it, against 4.9-10
+  for the CPU's video processor). Other GPUs' video processors may round or filter differently.
+- **Not run against a real hardware encoder.** The development PC has none: the hardware route
+  (device manager, surfaces only, uploads, bind flags) is tested against the simulated
+  asynchronous encoder only (`GpuPathPipelineTests`), and with the software encoder end to end.
 
 ## WebRTC viewers on slow networks
 

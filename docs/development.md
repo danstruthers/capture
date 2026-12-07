@@ -40,6 +40,23 @@ on with the software encoder from a key frame. On a PC with a hardware encoder i
 tested too (`HardwareEncoder` for `CAPTURE_TEST_REQUIRE`), and `./tests/EndToEnd.ps1 -Encoder
 hardware` runs the whole client on it.
 
+The GPU path (`--gpu-path`) is tested in layers. Its rules (`GpuPathRulesTests`) need no GPU: every
+mode, encoder, failure and combination of paint, and tests that fail when `StreamPrivacy` gains a
+part, `PrivacyPaint` a kind or a redaction a look that `GpuPathRules.PaintedOnGpu` does not
+decide. Its pictures (`GpuPictureTests`) run on WARP, so on any machine: the screens put together,
+the pointer drawn and the privacy painted on the GPU are compared byte for byte with the CPU's for
+the same inputs (boxes of every colour, a paused screen, a window's boxes moving and scaled, the
+camera inset). What needs a GPU's video processor (`VideoProcessor` for `CAPTURE_TEST_REQUIRE`;
+WARP and a CI runner have none) is skipped without one: the NV12 against the CPU's video processor
+(`GpuNv12ConverterTests`, which print how far apart they are), the texture pool, and a running
+pipeline with a stand-in screen (`FakeGpuScreen`) and the software encoder or the simulated
+hardware encoder, which can say it takes Direct3D 11 surfaces and counts what it is handed
+(`GpuPathPipelineTests`): the redaction in the decoded video whichever path each picture took,
+no key frame for switching, failures falling back once, JPEG and the live encoder. A screen
+capture test puts this PC's own screens together on the GPU and checks the picture read back.
+`./tests/EndToEnd.ps1` runs two capture clients side by side, `--gpu-path on` and `off`, and
+compares their videos in the viewer.
+
 The audio mixer is tested with stand-in devices (which devices are open when, default-device
 entries, refusals, slow devices, devices that stop or will not open, the mix itself) and with
 this PC's real devices: every connected device is recorded at once. Its timing is tested on a
@@ -103,7 +120,7 @@ with a real camera, tests check that it delivers pictures only while they are wa
 stream is encoded at its own frame rate.
 
 Some tests need things not every machine has: an interactive desktop, desktop duplication, two
-screens, audio devices, a camera, Media Foundation (Windows Server and N editions can lack it).
+screens, audio devices, a camera, Media Foundation (Windows Server and N editions can lack it), a GPU's video processor.
 Without them those tests are reported as skipped, with the reason; they never pass without
 checking.
 
@@ -111,7 +128,7 @@ A skip can also hide a fault: if finding the camera broke, the camera tests woul
 On a PC that has these things, say so, and they become failures instead:
 
 ```powershell
-$env:CAPTURE_TEST_REQUIRE = 'Screen,TwoScreens,DesktopDuplication,AudioDevices,Camera,MediaFoundation'
+$env:CAPTURE_TEST_REQUIRE = 'Screen,TwoScreens,DesktopDuplication,AudioDevices,Camera,MediaFoundation,VideoProcessor'
 dotnet test                     # a test that needs one of them runs even if it seems to be missing
 ./tests/EndToEnd.ps1 -Require   # a check that would be skipped fails instead
 ```
@@ -220,6 +237,8 @@ src/Capture/              the capture client
                           desktop duplication and GDI, HDR conversion, cameras (CameraCapturer,
                           CameraReader), conversion and scaling, H.264 encoders and JPEG, the video
                           pipeline (VideoPipeline.cs) and its live encoder for slow networks (LiveEncoder.cs),
+                          the GPU path (--gpu-path: GpuPath.cs has its rules; GpuDevice.cs, GpuComposer.cs,
+                          GpuPrivacyPainter.cs, GpuNv12Converter.cs, SurfacePool.cs, GpuFrames.cs),
                           the PAUSED card, redaction boxes and blur
   Audio/                  audio devices and their selection (AudioDeviceSupervisor.cs), recording-device and
                           loopback sources, the timeline, the mixer (AudioMixer.cs), the limiter, the
@@ -259,6 +278,8 @@ Some changes touch several files. These tests check that some of them agree:
   and values, against a list in the test of what the page reads (the test does not read the page).
 - `StreamServerTests.Every_file_of_the_page_is_built_in_and_nothing_else_is_served`: `wwwroot` and
   what `capture.exe` serves.
+- `GpuPathRulesTests`: what `StreamPrivacy` paints (`PrivacyPaint`), and what `GpuPathRules.PaintedOnGpu`
+  decides the GPU paints: a new kind of paint, or a new part of `StreamPrivacy`, has to be decided there.
 - In `tests/web/protocol.test.mjs`, "the page offers every value of each list it fills": the page's
   lists of choices and the values in `protocol.js`.
 

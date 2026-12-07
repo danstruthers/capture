@@ -381,6 +381,22 @@ public sealed class OptionsTests : IDisposable
     }
 
     [Fact]
+    public void The_GPU_path_can_be_auto_on_or_off()
+    {
+        Assert.Equal(GpuPath.Auto, Load().GpuPath);
+        Assert.Equal(GpuPath.On, Load("--gpu-path", "on").GpuPath);
+        Assert.Equal(GpuPath.Off, Load("--gpu-path", "OFF").GpuPath);
+        Assert.Equal(GpuPath.Auto, Load("--gpu-path=auto").GpuPath);
+        Assert.Equal(GpuPath.On, Options.Load(["--config", Config("""{ "gpuPath": "on" }""")]).GpuPath);
+        Assert.Equal(GpuPath.Off, Options.Load(["--config", Config("""{ "gpuPath": "on" }"""), "--gpu-path", "off"]).GpuPath);
+        Assert.Contains("--gpu-path must be auto, on or off", Assert.Throws<ArgumentException>(() => Load("--gpu-path", "always")).Message);
+
+        // The session's: auto counts only with a hardware encoder that may be used (GpuPathRules.ForSession).
+        Assert.Equal(GpuPath.Off, Load().ToVideoSettings().GpuPath);
+        Assert.Contains("--gpu-path <mode>", Options.Usage);
+    }
+
+    [Fact]
     public void The_container_can_be_the_usual_mp4_layout()
     {
         Assert.Equal(ContainerFormat.Mp4, Load("--container", "mp4").Container);

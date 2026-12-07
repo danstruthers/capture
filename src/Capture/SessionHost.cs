@@ -11,7 +11,7 @@ namespace Capture;
 /// screens, cameras or devices.
 /// </summary>
 /// <param name="SelectDisplays">The screens the options name (none: all), in order; throws <see cref="ArgumentException"/> for one that is not there, and <see cref="InvalidOperationException"/> when Windows lists none at all (for a moment, while the screens change).</param>
-/// <param name="OpenScreen">A source for a screen, the desktop, a region or a window: the area, whether to draw the mouse pointer, the method, and what becomes of HDR highlights.</param>
+/// <param name="OpenScreen">A source for a screen, the desktop, a region or a window: the area, whether to draw the mouse pointer, the method, what becomes of HDR highlights, and whether its pictures may stay on the GPU (--gpu-path not off).</param>
 /// <param name="OpenCamera">A source for a camera: the device, its place among the cameras captured, the frame rate, the largest video size, and its modes when they are known already (then it opens only once pictures are wanted).</param>
 /// <param name="ListCameras">The cameras connected now.</param>
 /// <param name="AudioEndpoints">The audio devices.</param>
@@ -21,7 +21,7 @@ namespace Capture;
 /// <param name="Windows">The desktop's windows, for the privacy rules (<see cref="DesktopWindows"/>); null when there are none to watch.</param>
 internal sealed record SessionHost(
     Func<IReadOnlyCollection<int>?, IReadOnlyList<DisplayInfo>> SelectDisplays,
-    Func<CaptureArea, bool, CaptureMethod, HdrHighlights, IScreenSource> OpenScreen,
+    Func<CaptureArea, bool, CaptureMethod, HdrHighlights, bool, IScreenSource> OpenScreen,
     Func<CameraDevice, CameraSlot, int, (int Width, int Height)?, IReadOnlyList<CameraMode>?, ICameraSource> OpenCamera,
     Func<IReadOnlyList<CameraDevice>> ListCameras,
     IAudioEndpoints AudioEndpoints,
@@ -43,10 +43,11 @@ internal sealed record SessionHost(
 
     /// <summary>
     /// A capture of a screen, the desktop or a region; for a window, a capture of every screen it
-    /// can be on, cut to the window wherever it is (<see cref="WindowCapturer"/>).
+    /// can be on, cut to the window wherever it is (<see cref="WindowCapturer"/>). A window's picture
+    /// is scaled on the CPU, so it never takes the GPU path.
     /// </summary>
-    private static IScreenSource OpenScreenOrWindow(CaptureArea area, bool drawCursor, CaptureMethod method, HdrHighlights highlights) =>
+    private static IScreenSource OpenScreenOrWindow(CaptureArea area, bool drawCursor, CaptureMethod method, HdrHighlights highlights, bool gpu) =>
         area.Kind == SourceKind.Window
             ? new WindowCapturer(area, new ScreenCapturer(CaptureArea.ForDesktop(area.Displays), drawCursor, method, highlights), DesktopWindows.Instance)
-            : new ScreenCapturer(area, drawCursor, method, highlights);
+            : new ScreenCapturer(area, drawCursor, method, highlights, gpu);
 }

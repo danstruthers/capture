@@ -1112,6 +1112,88 @@ function Test-CongestionControl {
     Assert-That 'the recording has the desktop at its full size, as if nobody watched' ($full -and $size -and $size.Width -eq $full.videoWidth -and $size.Height -eq $full.videoHeight) "recording $($recording.Name): $($size.Width)x$($size.Height); the stream $($full.videoWidth)x$($full.videoHeight)"
 }
 
+# Checks the GPU path (--gpu-path on) on two capture clients of their own, side by side, recording
+# screen 1 with the same white redaction in its top-left corner: one keeps the pictures on the GPU
+# all the way to the encoder (the software encoder here, which Media Foundation reads each surface
+# back for), the other is the CPU path (--gpu-path off). The first says its pictures take the GPU
+# path, the redaction is in its video, and its video is the CPU path's, cell by cell; its recording
+# is saved at the screen's size.
+function Test-GpuPath {
+    Write-Host 'The GPU path (--gpu-path on), against the CPU path'
+    $runs = @(@{ Name = 'gpu-on'; Mode = 'on'; Port = $CapturePort + 3 }, @{ Name = 'gpu-off'; Mode = 'off'; Port = $CapturePort + 4 })
+    $video = ".tile[data-source='screen1'] video"
+    # The average of red, green and blue in each cell of an 8 x 8 grid over the video, every fourth pixel.
+    $cells = "(() => { const v = document.querySelector(`"$video`"); if (!v || !v.videoWidth) return ''; const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; " +
+             "const g = c.getContext('2d'); g.drawImage(v, 0, 0); const d = g.getImageData(0, 0, c.width, c.height).data; const out = []; " +
+             "for (let cy = 0; cy < 8; cy++) for (let cx = 0; cx < 8; cx++) { let s = 0, k = 0; " +
+             "for (let y = Math.floor(cy * c.height / 8); y < Math.floor((cy + 1) * c.height / 8); y += 4) for (let x = Math.floor(cx * c.width / 8); x < Math.floor((cx + 1) * c.width / 8); x += 4) { const i = (y * c.width + x) * 4; s += d[i] + d[i + 1] + d[i + 2]; k += 3; } " +
+             "out.push(s / k); } return out.join(' '); })()"
+    # Red, green and blue added up at points inside the redaction (400 x 300 desktop pixels from the
+    # screen's corner, "REDACTED" across its middle): a tenth of the way in from its corners.
+    $inBox = "(() => { const v = document.querySelector(`"$video`"); const s = $state.sources.find(s => s.id === 'screen1'); const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; " +
+             "const g = c.getContext('2d'); g.drawImage(v, 0, 0); const f = c.width / s.width; " +
+             "return [[40, 30], [360, 30], [40, 270], [360, 270]].map(([x, y]) => { const d = g.getImageData(Math.round(x * f), Math.round(y * f), 1, 1).data; return d[0] + d[1] + d[2]; }).join(' '); })()"
+    $tabs = @()
+    try {
+        foreach ($run in $runs) {
+            $run.Folder = Join-Path $work $run.Name
+            $run.Log = Join-Path $work "$($run.Name).log"
+            $run.Process = Start-Capture @('--config', $config, '--port', $run.Port, '--layout', 'separate', '--screens', '1', '--no-audio', '--redact', '1:0,0,400,300/white', '--gpu-path', $run.Mode, '--output-dir', $run.Folder, '-o', 'gpu.mp4', '--stats', '1', '--duration', '180', '--token', $token, '--encoder', 'software') $run.Log
+            $script:processes += $run.Process
+        }
+
+        foreach ($run in $runs) {
+            Wait-Port $run.Port $run.Process
+            $url = "http://localhost:$($run.Port)/?token=$token"
+            $tabs += Invoke-RestMethod -Method Put "http://127.0.0.1:$DebugPort/json/new?$([Uri]::EscapeDataString($url))"
+            if (-not (Connect-Page $run.Name "http://localhost:$($run.Port)/?token=*")) { throw "The viewer page of the capture client with --gpu-path $($run.Mode) did not open." }
+            Assert-Eventually "with --gpu-path $($run.Mode) the page plays screen 1" "${stats}?.sources?.screen1?.framesDecoded > 20" 30
+        }
+
+        Use-Page 'gpu-on'
+        Assert-Eventually 'with --gpu-path on, the state says screen 1''s pictures take the GPU path' "$state.sources.find(s => s.id === 'screen1').gpuPath === true" 15
+        $gpuSource = Get-Js "JSON.stringify($state.sources.find(s => s.id === 'screen1'))" | ConvertFrom-Json
+        $box = @((Get-Js $inBox) -split ' ' | ForEach-Object { [int]$_ })
+        Assert-That 'the redaction is in the video of the GPU path: white at each of its corners' ($box.Count -eq 4 -and -not ($box | Where-Object { $_ -lt 700 })) "red + green + blue at its corners: $($box -join ', ')"
+        Use-Page 'gpu-off'
+        Assert-That 'with --gpu-path off, the pictures take the CPU path' ((Get-Js "$state.sources.find(s => s.id === 'screen1').gpuPath") -eq $false)
+
+        # The same screen through either path: the cells' averages agree, but for what changed on the
+        # screen between the two looks (a few tries), H.264 and colour conversion.
+        $difference = [double]::MaxValue
+        for ($try = 0; $try -lt 5 -and $difference -gt 4; $try++) {
+            Use-Page 'gpu-on'
+            $on = @((Get-Js $cells) -split ' ' | ForEach-Object { [double]$_ })
+            Use-Page 'gpu-off'
+            $off = @((Get-Js $cells) -split ' ' | ForEach-Object { [double]$_ })
+            if ($on.Count -eq 64 -and $off.Count -eq 64) {
+                $difference = (0..63 | ForEach-Object { [Math]::Abs($on[$_] - $off[$_]) } | Measure-Object -Average).Average
+            }
+            if ($difference -gt 4) { Start-Sleep -Milliseconds 500 }
+        }
+        Assert-That 'the video of the GPU path is the CPU path''s, cell by cell' ($difference -le 4) "they differ by $([Math]::Round($difference, 1)) levels on average"
+    }
+    finally {
+        foreach ($run in $runs) {
+            if ($script:pages[$run.Name]) { $script:pages[$run.Name].Dispose(); $script:pages.Remove($run.Name) }
+        }
+        foreach ($tab in $tabs) { Invoke-RestMethod "http://127.0.0.1:$DebugPort/json/close/$($tab.id)" | Out-Null }
+        Use-Page 'main'
+        foreach ($run in $runs) {
+            Start-Capture @('--stop', '--port', $run.Port) -Wait | Out-Null
+            $run.Process.WaitForExit(15000) | Out-Null
+        }
+    }
+
+    $gpu = $runs[0]
+    $lines = @(Get-Content $gpu.Log)
+    Assert-That 'its log says once that screen 1''s pictures go to the encoder on the GPU, and nothing failed' (@($lines | Select-String -SimpleMatch 'Screen 1: its pictures go to the H.264 encoder on the GPU').Count -eq 1 -and -not ($lines | Select-String 'GPU path (failed|cannot be used)|cannot be put together on the GPU')) (@($lines | Select-String 'GPU') -join ' / ')
+    Assert-That 'its status lines count pictures on the GPU path' ([bool]($lines | Select-String 'screen1 .*GPU path \d'))
+    $recording = Get-ChildItem $gpu.Folder -Filter '*.mp4' -ErrorAction SilentlyContinue | Select-Object -First 1
+    $size = if ($recording) { Get-Mp4VideoSize $recording.FullName } else { $null }
+    Assert-That 'its recording is saved, with screen 1 at its size' ($gpu.Process.ExitCode -eq 0 -and $size -and $gpuSource -and $size.Width -eq $gpuSource.videoWidth -and $size.Height -eq $gpuSource.videoHeight) "exit code $($gpu.Process.ExitCode); $($recording.Name): $($size.Width)x$($size.Height); the stream $($gpuSource.videoWidth)x$($gpuSource.videoHeight)"
+}
+
 # Checks that the main page had no JavaScript errors in the whole run.
 function Test-NoPageErrors {
     Use-Page 'main'
@@ -1164,6 +1246,7 @@ try {
     Test-PageHelpers
     Test-Reconnecting
     Test-CongestionControl
+    Test-GpuPath
     Test-NoPageErrors
     Test-StopOption
 
@@ -1179,7 +1262,7 @@ finally {
     Get-CimInstance Win32_Process -Filter "Name = 'msedge.exe'" | Where-Object { $_.CommandLine -like "*$work*" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
-    Complete-Run $work @($captureLog, "$captureLog.err", (Join-Path $work 'capture-2.log'), (Join-Path $work 'capture-2.log.err'), $peopleLog, "$peopleLog.err", (Join-Path $work 'congested.log'), (Join-Path $work 'congested.log.err')) $KeepOutput
+    Complete-Run $work @($captureLog, "$captureLog.err", (Join-Path $work 'capture-2.log'), (Join-Path $work 'capture-2.log.err'), $peopleLog, "$peopleLog.err", (Join-Path $work 'congested.log'), (Join-Path $work 'congested.log.err'), (Join-Path $work 'gpu-on.log'), (Join-Path $work 'gpu-on.log.err'), (Join-Path $work 'gpu-off.log'), (Join-Path $work 'gpu-off.log.err')) $KeepOutput
 }
 
 exit $script:failures

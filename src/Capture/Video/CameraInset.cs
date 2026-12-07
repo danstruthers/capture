@@ -231,6 +231,16 @@ internal sealed unsafe class InsetPainter
     /// <summary>Where the inset goes on the stream's pictures, while <see cref="Showing"/>.</summary>
     public DesktopRect Rect => _rect;
 
+    /// <summary>
+    /// The inset as it is painted, while <see cref="Showing"/>: top-down BGRX, <see cref="Rect"/>'s
+    /// size, with its frame. For painting it somewhere else (on the GPU); its contents change
+    /// whenever <see cref="Version"/> does.
+    /// </summary>
+    public byte[] Pixels => _scaled;
+
+    /// <summary>Changes whenever the inset's picture does (<see cref="Refresh"/>).</summary>
+    public int Version => _version;
+
     /// <summary>Takes the camera's newest picture, scaling it for this stream; returns whether what is painted changed, so that the picture has to be sent again.</summary>
     public bool Refresh()
     {

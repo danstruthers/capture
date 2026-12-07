@@ -33,6 +33,12 @@ internal enum DuplicationStatus
 /// to SDR on the GPU (<see cref="HdrToSdrConverter"/>); the 8-bit image DXGI would otherwise
 /// make of it looks too bright and pale.
 /// </para>
+/// <para>
+/// With --gpu-path, a screen on the adapter of its stream's device (<see cref="GpuDeviceSlot"/>) is
+/// duplicated on that device, and its image is kept in a GPU texture (<see cref="Image"/>) for the
+/// stream to compose its picture from; it is copied to the CPU-readable texture only when it is
+/// read (<see cref="Read"/>).
+/// </para>
 /// </summary>
 internal sealed unsafe class DesktopDuplication : IScreenDuplication
 {
@@ -50,24 +56,35 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
 
     private readonly DisplayInfo _display;
     private readonly HdrHighlights _highlights;
+    private readonly GpuDeviceSlot? _devices;
     private readonly int _width;
     private readonly int _height;
     private string? _heldScreen;
+    private GpuDevice? _gpu;          // the stream's device, when the screen is duplicated on it
     private ID3D11Device* _device;
     private ID3D11DeviceContext* _context;
     private IDXGIOutputDuplication* _duplication;
     private ID3D11Texture2D* _staging;
+    private ID3D11Texture2D* _image;  // on the stream's device, an SDR screen's image
+    private bool _stagingCurrent;     // on the stream's device, whether the staging texture has the image
     private HdrToSdrConverter? _converter;
     private long _nextWhiteLevelCheck;
     private bool _hasImage;
 
-    private DesktopDuplication(DisplayInfo display, HdrHighlights highlights)
+    private DesktopDuplication(DisplayInfo display, HdrHighlights highlights, GpuDeviceSlot? devices)
     {
         _display = display;
         _highlights = highlights;
+        _devices = devices;
         _width = display.Width;
         _height = display.Height;
     }
+
+    /// <summary>
+    /// The image the last <see cref="Update"/> took, on the GPU, while the screen is duplicated on its
+    /// stream's device (--gpu-path); null otherwise, and before there is an image.
+    /// </summary>
+    public GpuImage? Image => _gpu is not null && _hasImage ? new GpuImage(_gpu, _converter is not null ? _converter.Picture : _image, _converter is not null) : null;
 
     /// <summary>True when the screen is in HDR mode and its picture is being converted to SDR.</summary>
     public bool ConvertsHdr => _converter is not null;
@@ -86,9 +103,11 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
     /// possible. <paramref name="lasting"/> says the reason cannot pass while the screen stays as
     /// it was described (it is rotated, or has moved or changed size): trying again is pointless
     /// until the screens are looked up again. <paramref name="highlights"/> says what becomes of
-    /// light brighter than SDR white while the screen is in HDR mode.
+    /// light brighter than SDR white while the screen is in HDR mode. With <paramref name="devices"/>
+    /// (--gpu-path), a screen on that slot's adapter is duplicated on its device, and its image kept
+    /// on the GPU (<see cref="Image"/>).
     /// </summary>
-    public static DesktopDuplication? TryCreate(DisplayInfo display, HdrHighlights highlights, out string reason, out bool lasting)
+    public static DesktopDuplication? TryCreate(DisplayInfo display, HdrHighlights highlights, out string reason, out bool lasting, GpuDeviceSlot? devices = null)
     {
         lasting = false;
 
@@ -99,7 +118,7 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
             return null;
         }
 
-        var duplication = new DesktopDuplication(display, highlights) { _heldScreen = display.DeviceName };
+        var duplication = new DesktopDuplication(display, highlights, devices) { _heldScreen = display.DeviceName };
         try
         {
             duplication.Initialize();
@@ -154,7 +173,7 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
             // the peak its highlights are compressed for is still moving after they came or went.
             if (whiteLevelChanged || _converter is { Settling: true })
             {
-                ConvertToStaging();
+                ConvertImage();
                 ImageChanged = true;
             }
 
@@ -181,7 +200,9 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
                 {
                     if (_converter is null)
                     {
-                        _context->CopyResource((ID3D11Resource*)_staging, (ID3D11Resource*)texture);
+                        // On the stream's device the image stays on the GPU; it is copied for the CPU only when read.
+                        _context->CopyResource((ID3D11Resource*)(_image is not null ? _image : _staging), (ID3D11Resource*)texture);
+                        _stagingCurrent = _image is null;
                     }
                     else
                     {
@@ -195,7 +216,7 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
                         }
 
                         _converter.Load(texture);
-                        ConvertToStaging();
+                        ConvertImage();
                     }
                 }
                 finally
@@ -222,13 +243,30 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
     /// yet (no <see cref="Update"/> has picked one up), or when duplication has been lost: the
     /// instance is then finished and a new one has to be created.
     /// </summary>
-    public bool Read(IntPtr destination, int destinationStride, DesktopRect part) => _hasImage && ReadStaging((byte*)destination, destinationStride, part);
+    public bool Read(IntPtr destination, int destinationStride, DesktopRect part)
+    {
+        if (!_hasImage)
+        {
+            return false;
+        }
+
+        if (!_stagingCurrent)
+        {
+            // On the stream's device: the image is copied for the CPU now that it is wanted there.
+            _context->CopyResource((ID3D11Resource*)_staging, (ID3D11Resource*)(_converter is not null ? _converter.Picture : _image));
+            _stagingCurrent = true;
+        }
+
+        return ReadStaging((byte*)destination, destinationStride, part);
+    }
 
     /// <summary>Releases the duplication and its Direct3D objects, and with them the screen, which this process can then duplicate again.</summary>
     public void Dispose()
     {
         _converter?.Dispose();
         _converter = null;
+        _gpu = null; // the stream's, not this one's
+        Com.Release(ref _image);
         Com.Release(ref _staging);
         Com.Release(ref _duplication);
         Com.Release(ref _context);
@@ -268,8 +306,22 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
             // What the output says about itself rules these out before a device is made for it.
             CheckShape(outputDesc.Rotation, outputDesc.DesktopCoordinates);
 
-            // The device has to live on the adapter that drives the monitor.
-            Check(Direct3D.CreateDevice((IDXGIAdapter*)adapter, out _device, out _context, out D3D_FEATURE_LEVEL featureLevel), "Direct3D 11 device creation failed");
+            // The device has to live on the adapter that drives the monitor: the stream's, with
+            // --gpu-path, if it is on that adapter (each user holds references of its own).
+            D3D_FEATURE_LEVEL featureLevel;
+            if (_devices?.For((IDXGIAdapter*)adapter) is { } shared)
+            {
+                _gpu = shared;
+                _device = shared.Device;
+                _context = shared.Context;
+                ((IUnknown*)_device)->AddRef();
+                ((IUnknown*)_context)->AddRef();
+                featureLevel = shared.FeatureLevel;
+            }
+            else
+            {
+                Check(Direct3D.CreateDevice((IDXGIAdapter*)adapter, out _device, out _context, out featureLevel), "Direct3D 11 device creation failed");
+            }
 
             if (IsHdr(output))
             {
@@ -332,6 +384,18 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
             ID3D11Texture2D* texture = null;
             Check(_device->CreateTexture2D(&staging, null, &texture), "staging texture creation failed");
             _staging = texture;
+
+            if (_gpu is not null && _converter is null)
+            {
+                // The image the stream composes its picture from, on the GPU.
+                D3D11_TEXTURE2D_DESC image = staging;
+                image.Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT;
+                image.CPUAccessFlags = 0;
+                image.BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE;
+                ID3D11Texture2D* imageTexture = null;
+                Check(_device->CreateTexture2D(&image, null, &imageTexture), "image texture creation failed");
+                _image = imageTexture;
+            }
         }
         finally
         {
@@ -469,13 +533,19 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
         return true;
     }
 
-    private void ConvertToStaging()
+    /// <summary>Converts an HDR screen's image, and queues its copy to the CPU-readable texture unless it stays on the GPU until it is read.</summary>
+    private void ConvertImage()
     {
         _converter!.Convert(SdrWhiteLevel, Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp()));
-        _context->CopyResource((ID3D11Resource*)_staging, (ID3D11Resource*)_converter.Picture);
+        _stagingCurrent = _gpu is null;
+        if (_stagingCurrent)
+        {
+            _context->CopyResource((ID3D11Resource*)_staging, (ID3D11Resource*)_converter.Picture);
+        }
     }
 
-    private static bool FindOutput(string deviceName, out IDXGIAdapter1* adapter, out IDXGIOutput* output, out DXGI_OUTPUT_DESC outputDesc)
+    /// <summary>The adapter and output that show the screen Windows calls <paramref name="deviceName"/> (\\.\DISPLAY1), for the caller to release; false when none does.</summary>
+    internal static bool FindOutput(string deviceName, out IDXGIAdapter1* adapter, out IDXGIOutput* output, out DXGI_OUTPUT_DESC outputDesc)
     {
         adapter = null;
         output = null;
