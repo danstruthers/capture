@@ -114,6 +114,7 @@ change one; `capture --help` lists every option, those that only make sense on t
   "cameraFps": 30,               // 1-60, each camera's own; viewers can change it for each
   "cameraInset": "bottom-right/25", // the first camera in a corner of the screens' streams instead of a file of its own
   "videoMode": "h264",           // "h264" (WebRTC) or "jpeg" (pictures over the WebSocket)
+  "hdrHighlights": "compress",   // on an HDR screen, "compress" (tone map) or "clip" what is brighter than SDR white
   "audioSource": "microphone",   // Windows' default devices: "microphone", "desktop", "both" or "none"
   "audioDevice": ["Headset"],    // particular devices, by part of the name or number (see below)
   "audioChannels": "mono",       // "mono", or "split": recording devices left, playback devices right
@@ -1079,9 +1080,19 @@ title say it is watched). In the browser console, `captureOverview.tiles` says w
 
 - Rotated screens, and sessions without desktop duplication, are captured with GDI, which is much
   slower at high resolutions.
-- HDR screens are captured as SDR: the recording and the stream are 8-bit SDR video, and HDR
-  highlights are clipped. A graphics adapter older than Direct3D 11 cannot run the conversion;
-  the capture client then warns that the screen will look too bright and pale (`--capture gdi` avoids it).
+- HDR screens are captured as SDR: the recording and the stream are 8-bit SDR video. SDR content
+  keeps exactly the colours it was drawn with. HDR content brighter than SDR white (HDR video,
+  games, HDR photos) is toned down to fit, keeping its detail and its hues: the brightest light on
+  the screen just reaches white, and while there is any, the brightest SDR content is dimmed a
+  little to make room (never what has less than half of white's light). The brightness this
+  follows rises within a tenth of a second and falls over about a second, so whites do not
+  flicker as an HDR video starts or stops; a couple of seconds after HDR content has gone, SDR
+  content is exact again.
+  `--hdr-highlights clip` (`"hdrHighlights": "clip"`) clips it all to plain white instead, as
+  earlier versions did, leaving SDR content exact even beside HDR content. Either way it is the
+  screen's picture itself, the same in every recording and for every viewer; redactions are
+  applied after it. A graphics adapter older than Direct3D 11 cannot run the conversion; the
+  capture client then warns that the screen will look too bright and pale (`--capture gdi` avoids it).
 - Measured on a 2560×1440 and a 1920×1080 screen, the cost per frame is mostly not capturing but
   what follows: copying the picture for the encoders, converting it to NV12 (the most), and
   encoding it. A picture that has not changed (a still screen, with the mouse pointer where it

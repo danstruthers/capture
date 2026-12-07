@@ -697,7 +697,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         {
             foreach (CaptureArea area in areas)
             {
-                IScreenSource capturer = _host.OpenScreen(area, _options.DrawCursor, _options.Capture);
+                IScreenSource capturer = _host.OpenScreen(area, _options.DrawCursor, _options.Capture, _options.HdrHighlights);
                 created.Add(new VideoPipeline(capturer, _frameRate, _videoSettings, _clock, _host.CreateEncoder, _pauses, _privacy, _inset));
             }
         }

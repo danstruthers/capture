@@ -66,10 +66,25 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   SDR content scaled up to the *SDR content brightness* setting. The 8-bit picture desktop
   duplication normally hands over makes no allowance for that and looks far too bright and pale.
   For a screen in HDR mode the capture client takes the 16-bit picture instead and converts it back
-  on the GPU (a compute shader): divide by the SDR white level, encode as sRGB. SDR content comes
-  out with the values it was drawn with; HDR content brighter than SDR white (HDR video, games) is
-  clipped to white. The white level is read again every two seconds, so moving the slider takes
-  effect while running, and switching HDR on or off is picked up by itself.
+  on the GPU (`HdrToSdrConverter`, compute shaders): divide by the SDR white level, encode as
+  sRGB. SDR content comes out with the values it was drawn with. HDR content brighter than SDR
+  white (HDR video, games) is tone mapped (`--hdr-highlights compress`, the default) in three
+  dispatches on the duplication's own device context, with nothing read back to wait for: the
+  first finds the picture's brightest light L = max(r, g, b) / white (a group reduction, then one
+  `InterlockedMax` per group on the float's bits in a small UAV buffer); the second, one thread,
+  follows it with a peak P kept in that buffer from picture to picture, in log2, rising with a
+  time constant of 0.04 s and falling with one of 0.4 s, by the real time between pictures (the
+  first picture takes its own peak); the third converts. Above a knee k = clamp(1 − ¼·log2 P,
+  ½, 1) the light is bent by an extended Reinhard curve on the excess, which leaves the knee
+  with slope 1 and reaches 1 at P; each pixel is scaled as a whole (rgb·f(L)/L), so hues stay.
+  With P at SDR white (within 0.4 %) the curve is min(L, 1), and the picture is byte for byte
+  what clipping gives. A still screen is converted again while the peak is still moving (the
+  converter copies its state to a staging buffer each time, and the next look at it does not
+  wait), so it ends up exact once HDR content has gone. `--hdr-highlights clip` runs the one
+  clipping shader instead. Redactions, the PAUSED card and the camera inset are painted later, on
+  the BGRX picture, so none of this touches them. The white level is read again every two
+  seconds, so moving the slider takes effect while running, and switching HDR on or off is picked
+  up by itself.
 - **Encoder choice** (`--encoder auto|hardware|software`). Each stream has its own encoder. Each
   hardware H.264 encoder MFT is tried in merit order and has to pass a short self-test (produce a
   key frame from synthetic frames) before it is used. With the default `--encoder auto`, the

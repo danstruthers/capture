@@ -49,6 +49,7 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
     private static readonly ConcurrentDictionary<string, bool> s_held = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly DisplayInfo _display;
+    private readonly HdrHighlights _highlights;
     private readonly int _width;
     private readonly int _height;
     private string? _heldScreen;
@@ -60,9 +61,10 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
     private long _nextWhiteLevelCheck;
     private bool _hasImage;
 
-    private DesktopDuplication(DisplayInfo display)
+    private DesktopDuplication(DisplayInfo display, HdrHighlights highlights)
     {
         _display = display;
+        _highlights = highlights;
         _width = display.Width;
         _height = display.Height;
     }
@@ -83,9 +85,10 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
     /// Starts duplicating <paramref name="display"/>; returns null and a reason when that is not
     /// possible. <paramref name="lasting"/> says the reason cannot pass while the screen stays as
     /// it was described (it is rotated, or has moved or changed size): trying again is pointless
-    /// until the screens are looked up again.
+    /// until the screens are looked up again. <paramref name="highlights"/> says what becomes of
+    /// light brighter than SDR white while the screen is in HDR mode.
     /// </summary>
-    public static DesktopDuplication? TryCreate(DisplayInfo display, out string reason, out bool lasting)
+    public static DesktopDuplication? TryCreate(DisplayInfo display, HdrHighlights highlights, out string reason, out bool lasting)
     {
         lasting = false;
 
@@ -96,7 +99,7 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
             return null;
         }
 
-        var duplication = new DesktopDuplication(display) { _heldScreen = display.DeviceName };
+        var duplication = new DesktopDuplication(display, highlights) { _heldScreen = display.DeviceName };
         try
         {
             duplication.Initialize();
@@ -147,8 +150,9 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
             }
 
             // Nothing on screen changed, so the staging texture still holds the current image,
-            // unless an HDR screen's white level changed and the last image needs converting again.
-            if (whiteLevelChanged)
+            // unless an HDR screen's last image needs converting again: its white level changed, or
+            // the peak its highlights are compressed for is still moving after they came or went.
+            if (whiteLevelChanged || _converter is { Settling: true })
             {
                 ConvertToStaging();
                 ImageChanged = true;
@@ -165,7 +169,7 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
         try
         {
             // LastPresentTime is zero when only the mouse pointer moved and the image is unchanged.
-            if (info.LastPresentTime.QuadPart != 0 || !_hasImage || whiteLevelChanged)
+            if (info.LastPresentTime.QuadPart != 0 || !_hasImage || whiteLevelChanged || _converter is { Settling: true })
             {
                 ID3D11Texture2D* texture = Com.QueryInterface<ID3D11Texture2D>((IUnknown*)resource);
                 if (texture is null)
@@ -401,7 +405,7 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
                 // Only now that the duplication works: the converter's shaders and textures are not cheap.
                 try
                 {
-                    _converter = new HdrToSdrConverter(_device, _context, _width, _height);
+                    _converter = new HdrToSdrConverter(_device, _context, _width, _height, _highlights);
                 }
                 catch
                 {
@@ -467,7 +471,7 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
 
     private void ConvertToStaging()
     {
-        _converter!.Convert(SdrWhiteLevel);
+        _converter!.Convert(SdrWhiteLevel, Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp()));
         _context->CopyResource((ID3D11Resource*)_staging, (ID3D11Resource*)_converter.Picture);
     }
 

@@ -59,14 +59,15 @@ internal sealed unsafe class ScreenCapturer : IScreenSource
     /// <see cref="CaptureMethod.Dxgi"/> is asked for and a screen cannot be duplicated.
     /// </summary>
     /// <param name="drawCursor">Whether the mouse pointer is drawn into the picture.</param>
-    public ScreenCapturer(CaptureArea area, bool drawCursor, CaptureMethod method)
+    /// <param name="highlights">What becomes of light brighter than SDR white on a screen in HDR mode (--hdr-highlights).</param>
+    public ScreenCapturer(CaptureArea area, bool drawCursor, CaptureMethod method, HdrHighlights highlights = HdrHighlights.Compress)
     {
         _area = area;
         _drawCursor = drawCursor;
         _useDuplication = method != CaptureMethod.Gdi;
         Width = area.Width;
         Height = area.Height;
-        _outputs = [.. area.Displays.Select(display => new ScreenOutput(display, display.Left - area.Left, display.Top - area.Top, _useDuplication))];
+        _outputs = [.. area.Displays.Select(display => new ScreenOutput(display, display.Left - area.Left, display.Top - area.Top, _useDuplication, highlights: highlights))];
 
         _screenDc = GetDC(HWND.NULL);
         if (_screenDc == HDC.NULL)

@@ -64,13 +64,14 @@ internal sealed class ScreenOutput : IDisposable
     /// <param name="y">Likewise from its top.</param>
     /// <param name="useDuplication">False for --capture gdi: the screen is always copied with GDI.</param>
     /// <param name="create">Sets up duplication: <see cref="DesktopDuplication.TryCreate"/>, unless a test says otherwise.</param>
-    public ScreenOutput(DisplayInfo display, int x, int y, bool useDuplication, ScreenDuplicationFactory? create = null)
+    /// <param name="highlights">What becomes of light brighter than SDR white while the screen is in HDR mode (--hdr-highlights), for <see cref="DesktopDuplication.TryCreate"/>.</param>
+    public ScreenOutput(DisplayInfo display, int x, int y, bool useDuplication, ScreenDuplicationFactory? create = null, HdrHighlights highlights = HdrHighlights.Compress)
     {
         Display = display;
         X = x;
         Y = y;
         _useDuplication = useDuplication;
-        _create = create ?? DesktopDuplication.TryCreate;
+        _create = create ?? ((DisplayInfo screen, out string reason, out bool lasting) => DesktopDuplication.TryCreate(screen, highlights, out reason, out lasting));
     }
 
     /// <summary>The screen.</summary>

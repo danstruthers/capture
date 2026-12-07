@@ -45,6 +45,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "Capture"), options.OutputDirectory);
         Assert.Null(options.Output);
         Assert.Equal(ContainerFormat.Fmp4, options.Container);
+        Assert.Equal(HdrHighlights.Compress, options.HdrHighlights);
         Assert.Equal(AudioChannels.Mono, options.AudioChannels);
     }
 
@@ -366,6 +367,17 @@ public sealed class OptionsTests : IDisposable
         Assert.Contains("--s3-region: it has to be a region's name", Assert.Throws<ArgumentException>(() => Load("--s3-region", "EU West")).Message);
         Assert.Contains("which is not set", Assert.Throws<ArgumentException>(() => Load("--copy-to", "s3://recordings/%CAPTURE_TEST_NOT_SET%")).Message);
         Assert.Equal("auto", Load("--s3-region", "auto").S3Region); // without --copy-to it does nothing
+    }
+
+    [Fact]
+    public void Hdr_highlights_can_be_compressed_or_clipped()
+    {
+        Assert.Equal(HdrHighlights.Clip, Load("--hdr-highlights", "clip").HdrHighlights);
+        Assert.Equal(HdrHighlights.Compress, Load("--hdr-highlights", "compress").HdrHighlights);
+        Assert.Equal(HdrHighlights.Clip, Options.Load(["--config", Config("""{ "hdrHighlights": "Clip" }""")]).HdrHighlights);
+        Assert.Equal(HdrHighlights.Compress, Options.Load(["--config", Config("""{ "hdrHighlights": "clip" }"""), "--hdr-highlights=compress"]).HdrHighlights);
+        Assert.Contains("--hdr-highlights must be compress or clip", Assert.Throws<ArgumentException>(() => Load("--hdr-highlights", "tonemap")).Message);
+        Assert.Throws<ArgumentException>(() => Load("--hdr-highlights", "1"));
     }
 
     [Fact]

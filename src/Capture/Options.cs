@@ -90,6 +90,8 @@ internal sealed class Options
                 (o, name, value) => o.Encoder = ParseEnum<EncoderPreference>(name, value)),
             Value("--capture", "<method>", "auto, dxgi or gdi (default: auto - DXGI desktop duplication, with GDI as the fallback). dxgi does not start without desktop duplication; if it is lost later (lock screen, mode change) GDI covers until it is back.",
                 (o, name, value) => o.Capture = ParseEnum<CaptureMethod>(name, value)),
+            Value("--hdr-highlights", "<mode>", "compress or clip (default: compress): what becomes, on a screen in HDR mode, of light brighter than SDR white (HDR video, games, HDR photos), in every recording and for every viewer. compress tones it down so that highlights keep their detail, dimming the brightest SDR content a little while any are on the screen; clip makes it all plain white. Either way, SDR content on its own keeps exactly the colours it was drawn with.",
+                (o, name, value) => o.HdrHighlights = ParseEnum<HdrHighlights>(name, value)),
             Switch("--cursor", "Leave the mouse pointer out of the video", (o, on) => o.DrawCursor = on, shownOff: true),
         ]),
         ("Camera",
@@ -289,6 +291,9 @@ internal sealed class Options
 
     /// <summary>--capture: how the screens are read: DXGI desktop duplication, GDI, or DXGI with GDI to cover when it fails.</summary>
     public CaptureMethod Capture { get; private set; } = CaptureMethod.Auto;
+
+    /// <summary>--hdr-highlights: whether light brighter than SDR white on a screen in HDR mode is toned down to keep its detail, or clipped to white.</summary>
+    public HdrHighlights HdrHighlights { get; private set; } = HdrHighlights.Compress;
 
     /// <summary>Whether the mouse pointer is drawn into the screens' video; off with --no-cursor.</summary>
     public bool DrawCursor { get; private set; } = true;

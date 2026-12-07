@@ -44,6 +44,12 @@
   // "encoder": "auto",
   // "capture": "auto",
 
+  // On a screen in HDR mode, what becomes of light brighter than SDR white (HDR video, games, HDR
+  // photos): "compress" tones it down so that highlights keep their detail, dimming the brightest
+  // SDR content a little while any are on the screen; "clip" makes it all plain white. SDR content
+  // on its own keeps exactly the colours it was drawn with either way.
+  // "hdrHighlights": "compress",
+
   // A camera to capture as well, as a stream of its own: part of its name, or its number (see
   // "capture --list-devices"; numbers change as devices come and go, names do not), or "none"
   // (or false) for none. A list, as here, names up to 4 cameras, each a stream and a file of its
