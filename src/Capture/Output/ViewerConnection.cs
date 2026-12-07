@@ -414,7 +414,7 @@ internal sealed class ViewerConnection
     /// <summary>The session is set up before its offer goes out, so that the answer always finds it. Called holding _peerLock.</summary>
     private void StartPeerLocked()
     {
-        WebRtcPeer peer = _server.CreatePeer(++_sessions, Name, SendText);
+        WebRtcPeer peer = _server.CreatePeer(++_sessions, Name, SendText, _socket.FromThisPc);
         peer.Connected += OnPeerConnected;
         peer.Ended += OnPeerEnded;
         peer.CongestionChanged += _server.NotifyChanged; // the live encoders have to follow
@@ -703,6 +703,9 @@ internal interface IViewerSocket
 {
     /// <summary>The viewer's address and port, for the log.</summary>
     string RemoteEndPoint { get; }
+
+    /// <summary>Whether the viewer is on this PC, so that no network lies between them (<see cref="CongestionSettings.ThisPcToo"/>).</summary>
+    bool FromThisPc => false;
 
     /// <summary>A value from the query string of the address the viewer connected to (?select=, ?token=).</summary>
     string? QueryValue(string name);

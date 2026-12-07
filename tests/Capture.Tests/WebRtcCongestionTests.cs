@@ -31,7 +31,9 @@ public sealed class WebRtcCongestionTests : IDisposable
         uint ssrc = peer.SsrcOf("screen1");
         Assert.Equal(TestFrames.Config.BitrateBps, peer.EstimateBps); // a stream of 1 Mbit/s, no sound
 
-        Report(peer, ReceiverReport(ssrc, lost: 0.25)); // a quarter lost: cut by an eighth
+        Report(peer, ReceiverReport(ssrc, lost: 0.25)); // a quarter lost, once: it might be a busy moment
+        Assert.Equal(1_000_000, peer.EstimateBps);
+        Report(peer, ReceiverReport(ssrc, lost: 0.25)); // and again: cut by an eighth
         Assert.Equal(875_000, peer.EstimateBps);
         Report(peer, ReceiverReport(ssrc, lost: 0.25));
         Assert.Equal(765_625, peer.EstimateBps);
@@ -56,7 +58,9 @@ public sealed class WebRtcCongestionTests : IDisposable
         Report(peer, ReceiverReportWithRoundTrip(ssrc, 30));
         Assert.Equal(TestFrames.Config.BitrateBps, peer.EstimateBps);
 
-        // A queue builds up on the way: 400 ms where it was 20.
+        // A queue builds up on the way: 400 ms where it was 20, in two reports in a row.
+        Report(peer, ReceiverReportWithRoundTrip(ssrc, 400));
+        Assert.Equal(TestFrames.Config.BitrateBps, peer.EstimateBps);
         Report(peer, ReceiverReportWithRoundTrip(ssrc, 400));
         Assert.Equal(850_000, peer.EstimateBps);
         peer.Close("test");
@@ -82,6 +86,8 @@ public sealed class WebRtcCongestionTests : IDisposable
 
         // The browser reports heavy loss: the viewer should get the live encoder's frames, which are asked for.
         int asked = _liveKeyFramesAsked;
+        Report(peer, ReceiverReport(ssrc, lost: 0.5));
+        Assert.Empty(server.LiveTargets()); // one report is not enough
         Report(peer, ReceiverReport(ssrc, lost: 0.5));
         Assert.True(_liveKeyFramesAsked > asked, "no key frame was asked of the live encoder");
         int target = Assert.Single(server.LiveTargets()).Value;
@@ -119,6 +125,56 @@ public sealed class WebRtcCongestionTests : IDisposable
         Assert.Equal([Full, Full], Received(browser, 2));
         Assert.False(Assert.Single(connection.DescribeWebRtc()!).Reduced);
         connection.Close("test");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_viewer_on_this_pc_gets_the_streams_in_full_however_much_its_browser_says_was_lost_unless_told_otherwise(bool thisPcToo)
+    {
+        StreamServer server = _servers.Create(mode: VideoMode.H264, congestion: new CongestionSettings { Time = _clock, ThisPcToo = thisPcToo });
+        server.SetSources([Stream()]);
+        using var browser = new StandInBrowser(audio: false, videoTracks: 1);
+        var socket = new FakeViewerSocket { FromThisPc = true };
+        ViewerConnection connection = server.Open(socket)!;
+        browser.Connect(connection, socket);
+        WebRtcPeer peer = connection.Peer!;
+        uint ssrc = peer.SsrcOf("screen1");
+
+        for (int i = 0; i < 5; i++)
+        {
+            Report(peer, ReceiverReport(ssrc, lost: 0.5));
+        }
+
+        if (thisPcToo)
+        {
+            Assert.True(peer.EstimateBps < TestFrames.Config.BitrateBps);
+        }
+        else
+        {
+            Assert.Null(peer.EstimateBps); // no estimate at all: each frame goes out as it comes, as with --no-congestion-control
+        }
+
+        connection.Close("test");
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1", "127.0.0.1", true)]
+    [InlineData("::1", "::1", true)]
+    [InlineData("127.0.0.1", "192.168.1.10", true)]             // loopback, whatever it connected to
+    [InlineData("192.168.1.10", "192.168.1.10", true)]          // this PC's own address
+    [InlineData("::ffff:192.168.1.10", "192.168.1.10", true)]   // the same, through a dual-mode socket
+    [InlineData("192.168.1.20", "192.168.1.10", false)]         // another PC
+    [InlineData("fe80::1", "fe80::2", false)]
+    public void A_client_is_on_this_pc_when_it_connects_from_loopback_or_from_the_address_it_connected_to(string remote, string local, bool expected)
+    {
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        context.Connection.RemoteIpAddress = System.Net.IPAddress.Parse(remote);
+        context.Connection.LocalIpAddress = System.Net.IPAddress.Parse(local);
+        Assert.Equal(expected, HttpRequests.FromThisPc(context));
+
+        context.Connection.RemoteIpAddress = null;
+        Assert.False(HttpRequests.FromThisPc(context));
     }
 
     private const byte Full = 0xF0;

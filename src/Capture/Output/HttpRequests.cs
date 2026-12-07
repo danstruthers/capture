@@ -22,6 +22,14 @@ internal static class HttpRequests
     public static string RemoteEndPoint(HttpContext context) =>
         context.Connection.RemoteIpAddress is { } address ? new IPEndPoint(address, context.Connection.RemotePort).ToString() : "client";
 
+    /// <summary>
+    /// Whether the client is on this PC: it connected from a loopback address, or from the address
+    /// it connected to (this PC's own, as when a page on this PC opens http://192.168.1.10:8081/).
+    /// </summary>
+    public static bool FromThisPc(HttpContext context) =>
+        context.Connection.RemoteIpAddress is { } remote
+        && (IPAddress.IsLoopback(remote) || (context.Connection.LocalIpAddress is { } local && Plain(remote).Equals(Plain(local))));
+
     /// <summary>Answers with this status and body.</summary>
     public static async Task Send(HttpResponse response, int status, string contentType, byte[] body, CancellationToken cancel)
     {
@@ -30,4 +38,7 @@ internal static class HttpRequests
         response.ContentLength = body.Length;
         await response.Body.WriteAsync(body, cancel);
     }
+
+    /// <summary>An IPv4 address as itself, not mapped into IPv6 (as a dual-mode socket gives it).</summary>
+    private static IPAddress Plain(IPAddress address) => address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 }

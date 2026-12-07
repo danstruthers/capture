@@ -19,6 +19,9 @@ internal sealed class FakeViewerSocket(string query = "") : IViewerSocket
 
     public string RemoteEndPoint { get; } = $"10.0.0.{Interlocked.Increment(ref _next) % 250}:50000";
 
+    /// <summary>Whether it stands for a viewer on this PC (<see cref="HttpRequests.FromThisPc"/>).</summary>
+    public bool FromThisPc { get; init; }
+
     /// <summary>Every send fails from now on, as when the network went away.</summary>
     public bool FailSends { get; set; }
 

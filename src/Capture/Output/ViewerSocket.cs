@@ -32,15 +32,20 @@ internal sealed class ViewerSocket : IViewerSocket
     /// <param name="socket">The WebSocket, accepted.</param>
     /// <param name="query">The query string of the address the viewer connected to.</param>
     /// <param name="remoteEndPoint">The viewer's address and port, for the log.</param>
-    public ViewerSocket(WebSocket socket, IQueryCollection query, string remoteEndPoint)
+    /// <param name="fromThisPc">Whether the viewer is on this PC (<see cref="HttpRequests.FromThisPc"/>).</param>
+    public ViewerSocket(WebSocket socket, IQueryCollection query, string remoteEndPoint, bool fromThisPc = false)
     {
         _socket = socket;
         _query = query;
         RemoteEndPoint = remoteEndPoint;
+        FromThisPc = fromThisPc;
     }
 
     /// <inheritdoc/>
     public string RemoteEndPoint { get; }
+
+    /// <inheritdoc/>
+    public bool FromThisPc { get; }
 
     /// <inheritdoc/>
     public string? QueryValue(string name) => HttpRequests.Query(_query, name);

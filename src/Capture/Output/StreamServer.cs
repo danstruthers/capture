@@ -327,7 +327,7 @@ internal sealed class StreamServer : IDisposable
         }
 
         WebSocket socket = await context.WebSockets.AcceptWebSocketAsync();
-        await new ViewerSocket(socket, context.Request.Query, HttpRequests.RemoteEndPoint(context)).RunAsync(this);
+        await new ViewerSocket(socket, context.Request.Query, HttpRequests.RemoteEndPoint(context), HttpRequests.FromThisPc(context)).RunAsync(this);
     }
 
     /// <summary>
@@ -690,8 +690,8 @@ internal sealed class StreamServer : IDisposable
     /// <summary>For a connection: something about what it receives has changed.</summary>
     internal void NotifyChanged() => Changed?.Invoke();
 
-    /// <summary>A WebRTC session for a viewer, with a track for each of the current streams.</summary>
-    internal WebRtcPeer CreatePeer(int session, string viewer, Action<string> signal)
+    /// <summary>A WebRTC session for a viewer, with a track for each of the current streams; without congestion control for a viewer on this PC (<see cref="CongestionSettings.For"/>).</summary>
+    internal WebRtcPeer CreatePeer(int session, string viewer, Action<string> signal, bool viewerOnThisPc = false)
     {
         var configuration = new RTCConfiguration
         {
@@ -744,7 +744,7 @@ internal sealed class StreamServer : IDisposable
                     Find(id)?.RequestKeyFrame();
                 }
             },
-            Settings.Congestion);
+            (Settings.Congestion ?? CongestionSettings.Default).For(viewerOnThisPc));
     }
 
     private EncodedStream? Find(string sourceId) => Array.Find(_sources, source => source.Id == sourceId);

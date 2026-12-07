@@ -244,9 +244,14 @@ each viewer's WebRTC session:
 
 - **The estimate** (`CongestionController`, one per viewer's session in `WebRtcPeer`) comes from
   what the browser sends back about the video: each RTCP receiver report's share of packets lost
-  and the round trip (from the LSR and DLSR of the report, RFC 3550 6.4.1). More than 10% lost cuts the estimate by half the share lost, a
-  round trip far above the lowest of the last 30 seconds cuts it by 15% (each at most once a round
-  trip and 300 ms); under 2% lost with the round trip not rising, it grows by 8% a second. It
+  and the round trip (from the LSR and DLSR of the report, RFC 3550 6.4.1). More than 10% lost in
+  two reports in a row cuts the estimate by half the lesser share of the two, a round trip far
+  above the lowest of the last 30 seconds in two reports in a row cuts it by 15% (each at most once
+  a round trip and 300 ms); one such report alone only stops it growing, since a report can cover
+  a handful of packets and a busy PC looks like a slow link for a moment. Under 2% lost with the
+  round trip not rising, it grows by 8% a second. A viewer on this PC (`HttpRequests.FromThisPc`:
+  loopback, or the address it connected to) gets no congestion control at all
+  (`CongestionSettings.For`), unless `ThisPcToo`, which tests and `--test-rtcp-loss` set. It
   stays between 150 kbit/s and the ceiling: the bit rates of the streams the viewer is sent, and
   64 kbit/s for the sound. Each stream's share of it is in proportion to its bit rate.
   Neither REMB nor transport-wide congestion control feedback (TWCC) is used. SIPSorcery 10.0.17

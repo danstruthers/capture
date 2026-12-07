@@ -22,6 +22,17 @@ internal sealed record CongestionSettings(bool Enabled = true, double ForcedLoss
     /// moves one itself. The pacing always goes by real time.
     /// </summary>
     public TimeProvider Time { get; init; } = TimeProvider.System;
+
+    /// <summary>
+    /// Whether a viewer on this PC gets it too. Unless it does, such a viewer gets each frame as it
+    /// comes, in full: no network lies between them, so what its browser reports lost was lost to a
+    /// busy PC, and a second encoder would only make the PC busier. Tests turn it on, as does
+    /// <see cref="ForcedLoss"/>, which stands in for a network that loses packets.
+    /// </summary>
+    public bool ThisPcToo { get; init; }
+
+    /// <summary>The settings for one viewer: off for a viewer on this PC, unless <see cref="ThisPcToo"/>.</summary>
+    public CongestionSettings For(bool viewerOnThisPc) => viewerOnThisPc && Enabled && !ThisPcToo ? this with { Enabled = false } : this;
 }
 
 /// <summary>How one stream reaches one WebRTC viewer, for the state (<see cref="StateMessage.WebRtc"/>).</summary>

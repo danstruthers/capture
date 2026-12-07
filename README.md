@@ -861,9 +861,17 @@ capture client at startup with exit code 2, saying why; one that has expired is 
 Over WebRTC, what each viewer is sent follows what its network takes; the recording is never
 changed for a viewer. The capture client works this out for each viewer from what its browser
 reports about the video it receives, about once a second: how much of it was lost, and the round
-trip (the time from the capture client to the browser and back). When more than a tenth of the packets are lost, or the round trip grows well beyond its lowest (a
-queue building up on the way, as on a busy Wi-Fi or WAN link), the estimate goes down; when
-neither, it goes up again by about 8% a second, up to what the streams take as they are recorded.
+trip (the time from the capture client to the browser and back). When more than a tenth of the
+packets are lost, or the round trip grows well beyond its lowest (a queue building up on the way,
+as on a busy Wi-Fi or WAN link), in two reports in a row, the estimate goes down; when neither, it
+goes up again by about 8% a second, up to what the streams take as they are recorded. One bad
+report on its own changes nothing: a still screen sends few packets, so a report can cover only a
+handful, and a moment's hold-up on a busy PC, at either end, looks the same.
+
+A viewer on the capture PC itself (connected from `127.0.0.1` or `::1`, or from the PC's own
+address) gets none of this: no network lies between them, so what its browser loses it loses to a
+busy PC, and a second encoder would only make the PC busier. It is sent each stream as it is
+recorded, as with `--no-congestion-control`.
 
 - Each viewer's video goes out at a steady rate a little above that estimate, rather than each
   picture in one burst, so that a key frame does not overflow a slow link. A picture that would

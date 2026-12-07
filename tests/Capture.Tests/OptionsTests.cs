@@ -530,6 +530,8 @@ public sealed class OptionsTests : IDisposable
     public void The_test_only_loss_option_works_on_the_command_line_only_and_is_not_in_the_help()
     {
         Assert.Equal(0.3, Load("--test-rtcp-loss", "30").ToCongestionSettings().ForcedLoss, precision: 6);
+        Assert.True(Load("--test-rtcp-loss", "30").ToCongestionSettings().ThisPcToo); // it stands for a network, so a browser on this PC gets it too
+        Assert.False(Load().ToCongestionSettings().ThisPcToo);
         Assert.DoesNotContain("--test-rtcp-loss", Options.Usage, StringComparison.Ordinal);
         Assert.DoesNotContain("testRtcpLoss", Options.FileKeys);
         Assert.Throws<ArgumentException>(() => Options.Load(["--config", Config("""{ "testRtcpLoss": 30 }""")]));

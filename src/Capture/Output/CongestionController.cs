@@ -5,13 +5,16 @@ namespace Capture.Output;
 /// receives, in the manner of the loss-based part of Google Congestion Control with a simple signal
 /// from the round trip time:
 /// <list type="bullet">
-/// <item>More than 10% of the packets lost: the estimate is cut by half the share lost (by 15% at
-/// 30% lost), at most once a round trip (and 300 ms).</item>
+/// <item>More than 10% of the packets lost, in <see cref="ReportsInARow"/> reports in a row: the
+/// estimate is cut by half the share lost (by 15% at 30% lost; the lesser share of the last two),
+/// at most once a round trip (and 300 ms).</item>
 /// <item>The round trip well above the lowest of the last 30 seconds (by 100 ms, and by as much again
-/// as that lowest): a queue is building up somewhere on the way, and the estimate is cut by 15% in
-/// the same way.</item>
+/// as that lowest), in as many reports in a row: a queue is building up somewhere on the way, and
+/// the estimate is cut by 15% in the same way.</item>
 /// <item>Less than 2% lost, and the round trip not rising: the estimate grows by 8% a second.</item>
-/// <item>In between: it stays.</item>
+/// <item>In between: it stays. So does a single report of much lost, or of a long round trip: a
+/// report can cover only a few packets (a still screen sends few), and a moment's hold-up on a
+/// busy PC, at either end, looks the same. What lasts is the network.</item>
 /// </list>
 /// It is never above the ceiling (what the viewer's streams take in full) nor below
 /// <see cref="FloorBps"/>. It starts at the ceiling: a viewer gets the full streams until its
@@ -35,6 +38,9 @@ internal sealed class CongestionController
 
     /// <summary>How much the estimate grows in a second without loss: 8%.</summary>
     internal const double IncreasePerSecond = 0.08;
+
+    /// <summary>How many reports in a row have to show much lost, or a queue building up, before the estimate is cut.</summary>
+    internal const int ReportsInARow = 2;
 
     /// <summary>What is left of the estimate after a round trip that shows a queue building up.</summary>
     internal const double DelayBackOff = 0.85;
@@ -76,6 +82,9 @@ internal sealed class CongestionController
     private long _switchedAt;
     private long? _restoredAt;
     private long _hold = MinReducedTime.Ticks;
+    private int _lossyInARow;   // reports in a row with more than HighLoss lost
+    private double _lastLost;   // the share the last report said was lost
+    private int _overuseInARow; // reports in a row with the round trip far above the lowest
 
     /// <param name="ceilingBps">What the viewer's streams take in full: the estimate starts there.</param>
     /// <param name="now">The time now, in 100-ns ticks.</param>
@@ -147,12 +156,19 @@ internal sealed class CongestionController
         double seconds = Math.Clamp((now - _lastUpdate) / (double)TimeSpan.TicksPerSecond, 0, 1);
         _lastUpdate = now;
 
+        _lossyInARow = fractionLost > HighLoss ? _lossyInARow + 1 : 0;
+        double lessLost = Math.Min(fractionLost, _lastLost);
+        _lastLost = fractionLost;
+        _overuseInARow = overuse ? _overuseInARow + 1 : 0;
+        bool lossLasts = _lossyInARow >= ReportsInARow;
+        bool overuseLasts = _overuseInARow >= ReportsInARow;
+
         long hold = DecreaseHold + (long)((RoundTripMs ?? 0) * TicksPerMs);
-        if (fractionLost > HighLoss || overuse)
+        if (lossLasts || overuseLasts)
         {
             if (now - _lastDecrease >= hold)
             {
-                _estimate *= fractionLost > HighLoss ? 1 - (0.5 * fractionLost) : DelayBackOff;
+                _estimate *= lossLasts ? 1 - (0.5 * lessLost) : DelayBackOff;
                 _lastDecrease = now;
             }
         }
