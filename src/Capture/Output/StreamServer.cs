@@ -90,9 +90,11 @@ internal sealed record StreamSettings(
 /// <para>
 /// Media reaches viewers in one of two ways. In H.264 mode each viewer gets a WebRTC session
 /// (<see cref="WebRtcPeer"/>) with a track per stream, and the sound as Opus at 48 kHz (or G.711 at
-/// 8 kHz, if its browser does not take Opus); only the streams it selected are sent. In
-/// JPEG mode nothing but the WebSocket is used: binary messages hold either a JPEG picture of one
-/// stream or a block of 8 kHz PCM (<see cref="StreamFormat"/>).
+/// 8 kHz, if its browser does not take Opus); only the streams it selected are sent. VP8 mode is
+/// the same with VP8 video, from one VP8 encoder per stream for all the viewers that get it, which
+/// runs only while one does (<see cref="Vp8Targets"/>). In JPEG mode nothing but the WebSocket is
+/// used: binary messages hold either a JPEG picture of one stream or a block of 8 kHz PCM
+/// (<see cref="StreamFormat"/>).
 /// </para>
 /// <para>
 /// <see cref="Changed"/> is raised, on whichever thread made the change, when the streaming state,
@@ -197,6 +199,27 @@ internal sealed class StreamServer : IDisposable
 
     /// <summary>Whether any viewer is being sent this stream as H.264, over WebRTC, now.</summary>
     public bool WantsH264(string sourceId) => _connections.Keys.Any(connection => connection.Mode == VideoMode.H264 && connection.Receives(sourceId));
+
+    /// <summary>
+    /// What each stream's VP8 encoder should make for the viewers that are sent it as VP8 now: by
+    /// stream id, the lowest bit rate any of them takes of it (<see cref="WebRtcPeer.Vp8TargetBps"/>;
+    /// a viewer without congestion control takes the stream's own). A stream no such viewer receives
+    /// is not listed, and needs no VP8 encoder.
+    /// </summary>
+    public IReadOnlyDictionary<string, int> Vp8Targets()
+    {
+        var targets = new Dictionary<string, int>();
+        EncodedStream[] sources = _sources;
+        foreach (ViewerConnection connection in _connections.Keys)
+        {
+            foreach ((EncodedStream source, int bitrate) in connection.Vp8Targets(sources))
+            {
+                targets[source.Id] = targets.TryGetValue(source.Id, out int lowest) ? Math.Min(lowest, bitrate) : bitrate;
+            }
+        }
+
+        return targets;
+    }
 
     /// <summary>Whether any viewer is being sent this stream as JPEG pictures, over the WebSocket, now.</summary>
     public bool WantsJpeg(string sourceId) => _connections.Keys.Any(connection => connection.Mode == VideoMode.Jpeg && connection.Receives(sourceId));
@@ -390,11 +413,12 @@ internal sealed class StreamServer : IDisposable
 
     /// <summary>
     /// Sends an encoded frame of the stream to the viewers that watch it over WebRTC, while
-    /// streaming: of the stream's own encoder, or (<paramref name="reduced"/>) of its live encoder for
-    /// viewers on slow networks; each viewer's session takes the one it carries. Called on the
-    /// stream's encoder thread.
+    /// streaming: H.264 of the stream's own encoder (<see cref="VideoEncoding.Full"/>) or of its live
+    /// encoder for viewers on slow networks (<see cref="VideoEncoding.Reduced"/>), or VP8 of its VP8
+    /// encoder (<see cref="VideoEncoding.Vp8"/>); each viewer's session takes the one it carries.
+    /// Called on the stream's encoder thread.
     /// </summary>
-    public void SendVideo(string sourceId, EncodedVideoFrame frame, bool reduced = false)
+    public void SendVideo(string sourceId, EncodedVideoFrame frame, VideoEncoding encoding = VideoEncoding.Full)
     {
         if (State != StreamingState.Streaming)
         {
@@ -403,7 +427,7 @@ internal sealed class StreamServer : IDisposable
 
         foreach (ViewerConnection connection in _connections.Keys)
         {
-            connection.SendVideo(sourceId, frame, reduced);
+            connection.SendVideo(sourceId, frame, encoding);
         }
     }
 
@@ -690,8 +714,11 @@ internal sealed class StreamServer : IDisposable
     /// <summary>For a connection: something about what it receives has changed.</summary>
     internal void NotifyChanged() => Changed?.Invoke();
 
-    /// <summary>A WebRTC session for a viewer, with a track for each of the current streams; without congestion control for a viewer on this PC (<see cref="CongestionSettings.For"/>).</summary>
-    internal WebRtcPeer CreatePeer(int session, string viewer, Action<string> signal, bool viewerOnThisPc = false)
+    /// <summary>
+    /// A WebRTC session for a viewer, with a track for each of the current streams in
+    /// <paramref name="codec"/>; without congestion control for a viewer on this PC (<see cref="CongestionSettings.For"/>).
+    /// </summary>
+    internal WebRtcPeer CreatePeer(int session, string viewer, Action<string> signal, bool viewerOnThisPc = false, WebRtcVideoCodec codec = WebRtcVideoCodec.H264)
     {
         var configuration = new RTCConfiguration
         {
@@ -733,18 +760,23 @@ internal sealed class StreamServer : IDisposable
             $"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id={profile}",
             viewer,
             signal,
-            (id, reduced) =>
+            (id, encoding) =>
             {
-                if (reduced)
+                switch (encoding)
                 {
-                    Find(id)?.RequestLiveKeyFrame();
-                }
-                else
-                {
-                    Find(id)?.RequestKeyFrame();
+                    case VideoEncoding.Reduced:
+                        Find(id)?.RequestLiveKeyFrame();
+                        break;
+                    case VideoEncoding.Vp8:
+                        Find(id)?.RequestVp8KeyFrame();
+                        break;
+                    default:
+                        Find(id)?.RequestKeyFrame();
+                        break;
                 }
             },
-            (Settings.Congestion ?? CongestionSettings.Default).For(viewerOnThisPc));
+            (Settings.Congestion ?? CongestionSettings.Default).For(viewerOnThisPc),
+            codec);
     }
 
     private EncodedStream? Find(string sourceId) => Array.Find(_sources, source => source.Id == sourceId);
@@ -780,6 +812,7 @@ internal sealed class StreamServer : IDisposable
             foreach (EncodedStream source in _sources)
             {
                 source.RequestKeyFrame();
+                source.RequestVp8KeyFrame();
             }
         }
 

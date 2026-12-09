@@ -5,7 +5,7 @@
 // the page, so it can be tested without one.
 
 import { sentence } from './format.js';
-import { PAUSED, ROLE, STOPPED, VIDEO_MODE } from './protocol.js';
+import { PAUSED, ROLE, STOPPED, VIDEO_MODE, VIDEO_MODE_NAME } from './protocol.js';
 
 /** How long to wait before trying again after <attempts> failures in a row: connecting, or asking for a WebRTC session. */
 const RETRY_SECONDS = [1, 2, 5, 10];
@@ -30,17 +30,17 @@ export function retrySeconds(attempts) {
  * @property {object|null} [state]      the capture client's last state
  * @property {string|null} [mode]       how this window gets its video now (VIDEO_MODE)
  * @property {boolean} [picturesShown]  JPEG mode: a picture has been shown
- * @property {string|null} [rtcFailure] H.264 mode: why the last WebRTC session failed, until a new one is up
- * @property {boolean} [rtcRetrying]    H.264 mode: a new WebRTC session will be asked for shortly
- * @property {boolean} [rtcConnected]   H.264 mode: the WebRTC connection is up
+ * @property {string|null} [rtcFailure] H.264 and VP8 mode: why the last WebRTC session failed, until a new one is up
+ * @property {boolean} [rtcRetrying]    H.264 and VP8 mode: a new WebRTC session will be asked for shortly
+ * @property {boolean} [rtcConnected]   H.264 and VP8 mode: the WebRTC connection is up
  * @property {number} [tiles]           the streams shown in this window
  * @property {() => string[]} [nothingShown] title and text for the stage while no stream is shown (the role's)
  */
 
 /**
  * The one place that says which stage the connection is at: none, waiting to try again, opening,
- * waiting for the first state, or connected with streaming stopped, paused, or playing in one of
- * the two video methods.
+ * waiting for the first state, or connected with streaming stopped, paused, or playing over the
+ * WebSocket (JPEG) or over WebRTC (H.264 or VP8).
  * @param {ConnectionFacts} c
  */
 export function connectionPhase(c) {
@@ -62,7 +62,7 @@ export function connectionPhase(c) {
   if (c.mode === VIDEO_MODE.jpeg) {
     return 'jpeg';
   }
-  return c.rtcFailure && !c.rtcConnected ? 'rtc-failed' : 'h264';
+  return c.rtcFailure && !c.rtcConnected ? 'rtc-failed' : 'webrtc';
 }
 
 /**
@@ -75,6 +75,7 @@ export function connectionPhase(c) {
 export function describeConnection(c) {
   const phase = connectionPhase(c);
   const connecting = c.reached ? 'Reconnecting…' : 'Connecting…';
+  const codec = VIDEO_MODE_NAME[c.mode] ?? VIDEO_MODE_NAME[VIDEO_MODE.h264];
   let status;
   let title = '';
   let text = '';
@@ -110,14 +111,14 @@ export function describeConnection(c) {
       status = c.picturesShown ? { state: 'live', text: 'Live · JPEG' } : { state: 'connecting', text: 'Waiting for pictures…' };
       break;
     case 'rtc-failed':
-      status = { state: 'error', text: `The H.264 stream stopped: ${c.rtcFailure}. ${c.rtcRetrying ? 'Trying again shortly…' : 'Trying again…'}` };
+      status = { state: 'error', text: `The ${codec} stream stopped: ${c.rtcFailure}. ${c.rtcRetrying ? 'Trying again shortly…' : 'Trying again…'}` };
       break;
     default:
-      status = c.rtcConnected ? { state: 'live', text: 'Live · H.264' } : { state: 'connecting', text: 'Starting the stream…' };
+      status = c.rtcConnected ? { state: 'live', text: `Live · ${codec}` } : { state: 'connecting', text: 'Starting the stream…' };
   }
 
   // While streaming, the stage says something only when it shows no stream.
-  const streaming = phase === 'paused' || phase === 'jpeg' || phase === 'rtc-failed' || phase === 'h264';
+  const streaming = phase === 'paused' || phase === 'jpeg' || phase === 'rtc-failed' || phase === 'webrtc';
   if (streaming && !c.tiles) {
     [title, text] = c.nothingShown();
   }

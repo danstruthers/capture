@@ -10,7 +10,8 @@
     frame rate and the bit rate, switching to JPEG pictures and back, the camera, choosing which
     audio devices are recorded, redactions drawn with the mouse and paused screens and devices,
     pausing, stopping and starting the stream, switching between separate screens and the whole
-    desktop, the overview of several PCs, reconnecting, a window's own picture with another window
+    desktop, the overview of several PCs, reconnecting, VP8 for viewers (--video-mode vp8, beside
+    an H.264 window, and a window made to say it cannot play H.264), a window's own picture with another window
     of the script's own in front of it (--window-source window), and capture --stop. Before that, a recording
     encrypted to a certificate made for the run, and capture --decrypt; and people with tokens of
     their own (--people), with what each may do and the event log naming them.
@@ -1113,6 +1114,120 @@ function Test-CongestionControl {
     Assert-That 'the recording has the desktop at its full size, as if nobody watched' ($full -and $size -and $size.Width -eq $full.videoWidth -and $size.Height -eq $full.videoHeight) "recording $($recording.Name): $($size.Width)x$($size.Height); the stream $($full.videoWidth)x$($full.videoHeight)"
 }
 
+# Opens a page in a tab of its own and attaches to it under a name; returns the tab, or null (and a
+# failed check) if the page did not open.
+function Open-Tab([string]$name, [string]$url, [string]$urlPattern) {
+    $tab = Invoke-RestMethod -Method Put "http://127.0.0.1:$DebugPort/json/new?$([Uri]::EscapeDataString($url))"
+    if (Connect-Page $name $urlPattern) { return $tab }
+    Assert-That "the $name window opens" $false
+    Invoke-RestMethod "http://127.0.0.1:$DebugPort/json/close/$($tab.id)" | Out-Null
+    return $null
+}
+
+# Checks VP8 for viewers (--video-mode vp8) on a capture client of its own, recording the screens:
+# a window that follows the capture client plays every screen over WebRTC in VP8 (the codec its
+# browser reports) while a window that asks for H.264 plays H.264 at the same time; each stream's
+# VP8 encoder starts for the first VP8 viewer and stops 10 s after the last; a browser that cannot
+# play H.264 (Edge made to say so here) takes VP8 for itself when the capture client sends H.264;
+# and the recording is H.264 at each screen's full size, as if nobody watched. At 15 fps and at
+# most 1280 wide, so that three windows of Edge, which decodes VP8 in software, keep up on a busy PC.
+function Test-Vp8 {
+    Write-Host 'VP8 for viewers (--video-mode vp8)'
+    $port = $CapturePort + 6
+    $root = "http://localhost:$port/"
+    $folder = Join-Path $work 'vp8'
+    $log = Join-Path $work 'vp8.log'
+    $process = Start-Capture @('--config', $config, '--port', $port, '--layout', 'separate', '--video-mode', 'vp8', '--fps', '15', '--max-width', '1280', '--output-dir', $folder, '-o', 'vp8.mp4', '--stats', '0', '--duration', '240', '--token', $token, '--encoder', $Encoder) $log
+    $script:processes += $process
+    $tabs = @{}
+    $streams = @()
+    $playing = { param($codec) "$stats.tiles.length === $($streams.Count) && $stats.tiles.every(id => $stats.sources[id]?.codec?.startsWith('$codec') && $stats.sources[id].framesPerSecond > 5)" }
+    try {
+        Wait-Port $port $process
+        $tabs['vp8-follows'] = Open-Tab 'vp8-follows' "$($root)?token=$token" "$($root)?token=*"
+        if (-not $tabs['vp8-follows']) { return }
+        Assert-Eventually 'the capture client offers VP8, and sends it' "${state}?.video.mode === 'vp8' && $state.video.modes.includes('vp8') && $state.sources.length > 0" 20
+        $streams = @(Get-Js "$state.sources.map(s => JSON.stringify({ id: s.id, width: s.videoWidth, height: s.videoHeight }))" | ForEach-Object { $_ | ConvertFrom-Json })
+        Assert-Eventually 'a window that follows it plays every screen over WebRTC in VP8, as its browser reports' "${stats}?.mode === 'vp8' && $(& $playing 'VP8') && $stats.tiles.every(id => $stats.sources[id].framesDecoded > 20)" 40
+        Assert-Eventually 'its tiles say VP8' "[...document.querySelectorAll('.tile-info')].every(info => info.textContent.includes('VP8'))" 10
+        Assert-That "the Video panel says VP8" ((Get-Js "$stats.video.codec") -eq 'VP8') (Get-Js "$stats.video.codec")
+
+        $tabs['vp8-h264'] = Open-Tab 'vp8-h264' "$($root)?video=h264&token=$token" "$($root)?video=h264*"
+        if ($tabs['vp8-h264']) {
+            Assert-Eventually 'a window that asks for H.264 plays every screen in H.264 at the same time' "${stats}?.mode === 'h264' && $(& $playing 'H.264')" 60
+        }
+        Use-Page 'vp8-follows'
+        $decoded = [int](Get-Js "$stats.tiles.reduce((sum, id) => sum + $stats.sources[id].framesDecoded, 0)")
+        Start-Sleep -Seconds 3
+        $later = [int](Get-Js "$stats.tiles.reduce((sum, id) => sum + $stats.sources[id].framesDecoded, 0)")
+        Assert-That 'and the VP8 window goes on playing VP8 meanwhile' ($later -ge $decoded + 10 -and (Get-Js "$stats.tiles.every(id => $stats.sources[id].codec === 'VP8')")) "$decoded frames decoded, then $later 3 s later"
+        $metrics = (Invoke-WebRequest "$($root)metrics?token=$token" -UseBasicParsing).Content
+        Assert-That 'the metrics have a VP8 encoder running for each stream' (@($streams | Where-Object { $metrics -match "capture_vp8_encoder\{stream=`"$($_.id)`"\} 1" }).Count -eq $streams.Count) (@($metrics -split "`n" | Select-String 'capture_vp8_encoder') -join ' / ')
+
+        # The H.264 window has shown what it is for: closed, so that Edge (on a busy PC) has two windows to keep up with from here.
+        if ($script:pages['vp8-h264']) {
+            Use-Page 'vp8-h264'
+            $pageErrors = Get-Js 'captureViewer.errors.join(" / ")'
+            Assert-That 'the vp8-h264 page had no JavaScript errors' ([string]::IsNullOrEmpty($pageErrors)) $pageErrors
+            $script:pages['vp8-h264'].Dispose()
+            $script:pages.Remove('vp8-h264')
+            Invoke-RestMethod "http://127.0.0.1:$DebugPort/json/close/$($tabs['vp8-h264'].id)" | Out-Null
+            $tabs.Remove('vp8-h264')
+        }
+
+        # Edge made to say it cannot receive H.264, as a browser without it would.
+        $tabs['vp8-noh264'] = Open-Tab 'vp8-noh264' "$($root)?noh264&token=$token" "$($root)?noh264*"
+        if ($tabs['vp8-noh264']) {
+            Get-Js "(() => { const own = RTCRtpReceiver.getCapabilities.bind(RTCRtpReceiver); RTCRtpReceiver.getCapabilities = (kind) => { const found = own(kind); return kind === 'video' ? { ...found, codecs: found.codecs.filter(c => c.mimeType.toLowerCase() !== 'video/h264') } : found; }; return true; })()" | Out-Null
+            Use-Page 'vp8-follows'
+            Set-Field 'video-mode' 'h264'
+            $failed = $script:failures
+            Assert-Eventually 'switched to H.264 for everyone, the window that followed VP8 plays H.264' "$state.video.mode === 'h264' && $stats.mode === 'h264' && $(& $playing 'H.264')" 90
+            if ($script:failures -gt $failed) {
+                Write-Host "        $(Get-Js "JSON.stringify({ server: ${state}?.video.mode, page: ${stats}?.mode, session: ${stats}?.webrtcSession, state: ${stats}?.state, sources: Object.fromEntries(Object.entries(${stats}?.sources ?? {}).map(([id, s]) => [id, [s.codec, s.framesPerSecond]])) })")"
+            }
+            Use-Page 'vp8-noh264'
+            Assert-Eventually 'a browser that cannot play H.264 takes VP8 for itself instead, and says why' "${stats}?.mode === 'vp8' && $(& $playing 'VP8') && document.getElementById('log').textContent.includes('cannot play H.264 over WebRTC')" 60
+            foreach ($name in @('vp8-follows', 'vp8-noh264')) {
+                if ($script:pages[$name]) {
+                    Use-Page $name
+                    $pageErrors = Get-Js 'captureViewer.errors.join(" / ")'
+                    Assert-That "the $name page had no JavaScript errors" ([string]::IsNullOrEmpty($pageErrors)) $pageErrors
+                }
+            }
+
+            # Its last VP8 viewer gone, each stream's VP8 encoder stops 10 s later.
+            $script:pages['vp8-noh264'].Dispose()
+            $script:pages.Remove('vp8-noh264')
+            Invoke-RestMethod "http://127.0.0.1:$DebugPort/json/close/$($tabs['vp8-noh264'].id)" | Out-Null
+            $tabs.Remove('vp8-noh264')
+            $deadline = (Get-Date).AddSeconds(30)
+            do {
+                Start-Sleep -Milliseconds 500
+                $stopped = @(Get-Content $log | Select-String -SimpleMatch 'its VP8 encoder stops').Count
+            } while ($stopped -lt $streams.Count -and (Get-Date) -lt $deadline)
+            Assert-That 'with no VP8 viewer left, each VP8 encoder stops, and the log says so' ($stopped -eq $streams.Count) "$stopped of $($streams.Count) stopped"
+        }
+    }
+    finally {
+        foreach ($name in @($tabs.Keys)) {
+            if ($script:pages[$name]) { $script:pages[$name].Dispose(); $script:pages.Remove($name) }
+            Invoke-RestMethod "http://127.0.0.1:$DebugPort/json/close/$($tabs[$name].id)" | Out-Null
+        }
+        Use-Page 'main'
+        Start-Capture @('--stop', '--port', $port) -Wait | Out-Null
+        $process.WaitForExit(15000) | Out-Null
+    }
+
+    $lines = @(Get-Content $log)
+    Assert-That 'the log says when each stream''s VP8 encoder starts' (@($lines | Select-String -SimpleMatch 'a VP8 encoder starts for the viewers that get VP8').Count -ge $streams.Count) (@($lines | Select-String 'VP8') -join ' / ')
+    foreach ($stream in $streams) {
+        $recording = Get-ChildItem $folder -Filter "*$($stream.id)*.mp4" -ErrorAction SilentlyContinue | Select-Object -First 1
+        $size = if ($recording) { Get-Mp4VideoSize $recording.FullName } else { $null }
+        Assert-That "the recording of $($stream.id) is H.264 at its full size, as if nobody watched" ($size -and $size.Width -eq $stream.width -and $size.Height -eq $stream.height) "recording $($recording.Name): $($size.Width)x$($size.Height); the stream $($stream.width)x$($stream.height)"
+    }
+}
+
 # Checks the GPU path (--gpu-path on) on two capture clients of their own, side by side, recording
 # screen 1 with the same white redaction in its top-left corner: one keeps the pictures on the GPU
 # all the way to the encoder (the software encoder here, which Media Foundation reads each surface
@@ -1336,6 +1451,7 @@ try {
     Test-PageHelpers
     Test-Reconnecting
     Test-CongestionControl
+    Test-Vp8
     Test-GpuPath
     Test-WindowSource
     Test-NoPageErrors

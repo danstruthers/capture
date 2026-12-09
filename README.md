@@ -20,7 +20,8 @@ and streams them to viewers. It serves its own web page for watching and remote 
   recording has (G.711 at 8 kHz to a browser that does not take Opus), or cut down to 8 kHz as PCM
   over the WebSocket. With `--audio-channels split` the files are stereo instead, the recording
   devices (the agent) on the left and the playback devices (the customer) on the right.
-- **Streaming**: WebRTC (H.264 + Opus), or as a fallback JPEG pictures and raw PCM over a WebSocket.
+- **Streaming**: WebRTC (H.264 + Opus; VP8 for browsers that cannot play H.264), or as a fallback
+  JPEG pictures and raw PCM over a WebSocket. Recordings are H.264 whatever viewers get.
 - **Remote control**: viewers can start, stop, pause and resume recording and streaming, change the
   frame rate, switch the screen layout and the video method, switch each camera on or off, choose
   which camera each one captures and set its frame rate, add and remove cameras, and see every
@@ -44,7 +45,8 @@ declares the Windows SDK for C#.
 - Windows 10 or later, with an interactive desktop session
 - .NET 10 SDK to build; to run a build elsewhere, the .NET 10 runtime and the ASP.NET Core 10
   runtime (the viewer's web server is ASP.NET Core's Kestrel; see [Publishing](#publishing))
-- A current Chromium-based browser or Firefox for the viewer
+- A current Chromium-based browser or Firefox for the viewer. VP8, for a browser that cannot play
+  H.264, needs the Microsoft Visual C++ 2015-2022 runtime (x64) on the capture PC.
 
 ## Quick start
 
@@ -79,6 +81,7 @@ capture --audio-source both               # default microphone + what the defaul
 capture --audio-source both --audio-channels split   # ... in stereo: microphone left, speakers right
 capture --audio-device 2 --audio-device Headphones   # particular devices (numbers from --list-devices)
 capture --video-mode jpeg                 # JPEG pictures instead of WebRTC
+capture --video-mode vp8                  # VP8 over WebRTC, for browsers without H.264 (recordings stay H.264)
 capture --no-server -o demo.mp4           # just record: demo-screen1.mp4, … (demo.mp4 with one stream)
 capture --output-dir D:\Recordings        # save recordings somewhere other than Videos\Capture
 capture --copy-to \\fileserver\recordings # move each finished file to a share: see "Running unattended"
@@ -115,7 +118,7 @@ change one; `capture --help` lists every option, those that only make sense on t
   "camera": ["Live Camera", "Document"], // cameras to capture as well (one, or a list of up to 4), by part of the name or number; leave out for none
   "cameraFps": 30,               // 1-60, each camera's own; viewers can change it for each
   "cameraInset": "bottom-right/25", // the first camera in a corner of the screens' streams instead of a file of its own
-  "videoMode": "h264",           // "h264" (WebRTC) or "jpeg" (pictures over the WebSocket)
+  "videoMode": "h264",           // "h264" or "vp8" (WebRTC), or "jpeg" (pictures over the WebSocket); recordings are H.264
   "hdrHighlights": "compress",   // on an HDR screen, "compress" (tone map) or "clip" what is brighter than SDR white
   "gpuPath": "auto",             // keep the screens' pictures on the GPU on their way to the encoder: "auto", "on" or "off"; see Notes and limits
   "audioSource": "microphone",   // Windows' default devices: "microphone", "desktop", "both" or "none"
@@ -724,7 +727,7 @@ capture --segment 600 --copy-to s3://recordings/%COMPUTERNAME%   # ... or to a b
   `oldestWaitSeconds` (how long the one waiting longest has waited, in this run), `offloaded`
   (files moved or copied this run) and `lastError` (why the last try failed, while a file waits; otherwise
   null); without it, `offload` is null. `GET /metrics?token=...` gives the same and
-  each stream's running totals (pictures taken, unchanged, encoded, dropped, sent on the GPU path; bytes), and whether its pictures go the GPU path now (`capture_gpu_path`), in the
+  each stream's running totals (pictures taken, unchanged, encoded, dropped, sent on the GPU path; bytes), whether its pictures go the GPU path now (`capture_gpu_path`), and whether a second encoder for slow networks (`capture_live_encoder`) or a VP8 encoder for VP8 viewers (`capture_vp8_encoder`) runs for it, in the
   Prometheus text format, labelled with the stream's id (`stream="camera2"`), with `capture_offload_waiting`, `capture_offload_oldest_wait_seconds`
   and `capture_offloaded_total` for `--copy-to`. They only read, so they answer with `--no-remote-control` too, and to
   a token that may only watch (`--view-token`, or a person whose role is view) as well as one that
@@ -823,22 +826,56 @@ matches the program, and nothing needs installing in the browser. (How the page 
 
 ## Video methods
 
-| | H.264 (`h264`) | JPEG (`jpeg`) |
-|---|---|---|
-| Transport | WebRTC (UDP) | the WebSocket (TCP) |
-| Video | H.264, one RTP track per stream | one JPEG per picture |
-| Audio | Opus, 48 kHz mono, 48 kbit/s (G.711 µ-law, 8 kHz, if the browser does not take Opus) | 16-bit PCM, 8 kHz |
-| Use | normal viewing | where WebRTC or H.264 is not available |
+| | H.264 (`h264`) | VP8 (`vp8`) | JPEG (`jpeg`) |
+|---|---|---|---|
+| Transport | WebRTC (UDP) | WebRTC (UDP) | the WebSocket (TCP) |
+| Video | H.264, one RTP track per stream: the recording's own encoder (or a second one for a slow network) | VP8, one RTP track per stream, from a VP8 encoder that runs while a VP8 viewer watches | one JPEG per picture |
+| Audio | Opus, 48 kHz mono, 48 kbit/s (G.711 µ-law, 8 kHz, if the browser does not take Opus) | as H.264 | 16-bit PCM, 8 kHz |
+| Use | normal viewing | a browser that cannot play H.264 | where WebRTC is not available |
 
 JPEG pictures are far larger than H.264 frames: a full-size 2560×1440 screen at 10 fps is around
 10–20 Mbit/s. Lower `--fps`, `--max-width` or `--jpeg-quality` to reduce it.
 
 `--video-mode` (or the viewer's Video method) sets the method every viewer gets unless it chose
 its own. A viewer window that cannot use WebRTC falls back to JPEG pictures by itself, whatever
-the others get: in a browser without WebRTC from the start, otherwise after its H.264 stream has
+the others get: in a browser without WebRTC from the start, otherwise after its WebRTC stream has
 failed three times in a row, saying so in its log. Choosing a video method, or opening the page
-again, tries H.264 again. `http://host:8081/?video=jpeg` opens a window that asks for JPEG
-pictures from the start; its pop-out windows do the same.
+again, tries WebRTC again. `http://host:8081/?video=jpeg` opens a window that asks for JPEG
+pictures from the start, and `?video=vp8` one that asks for VP8; its pop-out windows do the same.
+
+**VP8** is for a browser that cannot play H.264 over WebRTC (some Linux builds of Chromium and
+Firefox without the codec, for instance): such a window gets VP8 by itself, whatever the
+others get, when the capture client sends H.264. It knows from what the browser says it can
+receive (`RTCRtpReceiver.getCapabilities`), or else from its answer turning H.264 down; it says so
+in its log, and JPEG pictures stay the fallback for when WebRTC itself does not work.
+`--video-mode vp8` sends VP8 to every viewer that has not chosen otherwise. The recording is H.264
+whatever viewers get, from its own encoder, which VP8 never touches.
+
+- Each stream has one VP8 encoder (libvpx), for all its VP8 viewers, started when the first one
+  watches and stopped 10 seconds after the last has gone (the log says both). It shows exactly
+  what the recording shows: the same pictures, with the same redactions and PAUSED card. While
+  only VP8 viewers watch a stream and nothing records it, no H.264 is encoded for it.
+- It starts at the stream's H.264 bit rate (`--bitrate`, or the one worked out for the stream). VP8
+  at the same bit rate looks a little worse than H.264. On a slow network
+  it follows the slowest of its VP8 viewers, as the second encoder does for H.264 (see
+  [On a slow network](#on-a-slow-network)): lower bit rates, then half the size, then fewer frames.
+- It costs CPU, on top of capturing and converting the pictures, which the stream does anyway:
+  measured on the development PC (Ryzen 7 3700X, a synthetic busy screen of text scrolling and
+  a moving picture, 30 fps, the default bit rate, a Release build), about 45% of one core for a
+  1920×1080 stream and 80% for a 2560×1440 one, while a VP8 viewer watches it; the software H.264
+  encoder took 65% and 85% on the same pictures. A stream that only VP8 viewers watch, and that
+  is not recorded, encodes no H.264, so then VP8 takes the H.264 encoder's place rather than
+  adding to it. A still screen costs about as much: the picture is encoded again at each frame,
+  as for H.264, and the encoder spends the bit rate making it sharper. It does not use a hardware
+  encoder or the GPU path (with `--gpu-path`, it reads its own copy of the pictures back).
+- It needs libvpx (vpxmd.dll, which comes with the program) and the Microsoft Visual C++
+  2015-2022 runtime (x64), which most PCs have from other programs. Without them, the capture
+  client offers H.264 and JPEG only, the viewer's Video method list leaves VP8 out,
+  `--video-mode vp8` stops it at startup saying why, and a window that cannot play H.264 falls
+  back to JPEG pictures.
+- The tiles of a VP8 window say VP8, its Video panel shows the codec the browser reports, the
+  state's `webRtc` has each stream's `codec`, `/metrics` has `capture_vp8_encoder`, and `--stats`
+  notes a stream's VP8 encoder.
 
 ## Watching from another PC
 
@@ -943,6 +980,11 @@ recorded, as with `--no-congestion-control`.
   streams it shows, and whether they are sent full or reduced; a tile sent reduced says so after
   its size and bit rate. The capture client's log says when a viewer is switched to a reduced
   stream and back.
+- A viewer that gets VP8 has no second encoder: each stream's one VP8 encoder follows the slowest
+  of its VP8 viewers instead, by the same rules (a new bit rate at most every two seconds down and
+  five up, half the size and then fewer frames when the bit rate is low), starting from the
+  stream's own bit rate. Its pictures are paced to each viewer's network as H.264's are, and a
+  picture left out makes the VP8 encoder (never the recording's) send a key frame.
 - `--no-congestion-control` (`"congestionControl": false`) turns all of this off: every viewer is
   sent each stream as it is recorded, as fast as it comes, which suits a LAN.
 
@@ -1256,8 +1298,10 @@ package; the .NET download page has both, and the Hosting Bundle installs both a
 the ASP.NET Core runtime, `capture.exe` does not start, and says which framework is missing. The
 viewer page is built into `capture.exe`. It is published framework-dependent, not as a single file and not trimmed
 (trimming needs a self-contained publish). The folder includes TerraFX.Interop.Windows.dll, about
-29 MB, which declares the whole Windows SDK, and about 9 MB of the cloud storage SDKs `--copy-to`
-uses, which a capture client that copies to a folder or a share never loads. `capture --version` and the state's `version` say
+29 MB, which declares the whole Windows SDK, about 9 MB of the cloud storage SDKs `--copy-to`
+uses, which a capture client that copies to a folder or a share never loads, and vpxmd.dll
+(libvpx, 1.7 MB), for VP8 to viewers, which needs the Visual C++ runtime on that PC (see
+[Video methods](#video-methods)). `capture --version` and the state's `version` say
 which commit a copy was built from.
 
 ## For developers
@@ -1279,6 +1323,15 @@ MIT: see [LICENSE](LICENSE). The components below have licences of their own.
   of the Windows SDK, used for all the native calls (Media Foundation, Direct3D, Core Audio, Win32).
 - [SIPSorcery](https://github.com/sipsorcery-org/sipsorcery) (WebRTC). Its licence is BSD 3-Clause
   with an additional use restriction; read its `LICENSE.md` before distributing.
+- [SIPSorceryMedia.Encoders](https://github.com/sipsorcery-org/SIPSorceryMedia.Encoders) (BSD
+  3-Clause), for the build of [libvpx](https://chromium.googlesource.com/webm/libvpx) 1.9.0 it
+  brings (vpxmd.dll; BSD 3-Clause, with Google's additional patent grant): the VP8 encoder for
+  viewers whose browsers cannot play H.264. The program calls the library itself; the package's
+  .NET assembly is not shipped. libvpx 1.9.0 dates from 2020 and has known faults fixed since,
+  none in what the program uses: CVE-2023-5217 (a running VP8 encoder given another number of
+  threads; the program never changes them, nor the size, of one running) and CVE-2024-5197
+  (pictures of absurd sizes; the program's are at most 4096×2304), besides others in VP9 and in
+  the decoder, which it does not use.
 - [Concentus](https://github.com/lostromb/concentus) (BSD 3-Clause, as the Opus reference library
   it is ported from): the Opus encoder for viewers' sound over WebRTC. SIPSorcery depends on the
   same version.

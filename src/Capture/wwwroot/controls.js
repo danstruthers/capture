@@ -4,7 +4,8 @@
 
 import { el, log } from './dom.js';
 import { EMPTY, formatBytes, formatDuration } from './format.js';
-import { commandMessage, configureMessage, layoutApplies, PAUSE_REASON_LABEL, PAUSED, recordingsAddress, STOPPED, VIDEO_MODE } from './protocol.js';
+import { vp8InsteadOf } from './codecs.js';
+import { commandMessage, configureMessage, layoutApplies, offeredModes, PAUSE_REASON_LABEL, PAUSED, recordingsAddress, STOPPED, VIDEO_MODE_NAME } from './protocol.js';
 import { invalidate } from './render-scheduler.js';
 import { sendRequest, session } from './session.js';
 import { ownVideoMode, setOwnVideoMode, videoMode } from './watch.js';
@@ -37,7 +38,7 @@ function describeRecording(recording) {
 
 function describeStreaming(state) {
   const { streaming } = state;
-  const method = videoMode(state) === VIDEO_MODE.jpeg ? 'JPEG' : 'H.264';
+  const method = VIDEO_MODE_NAME[videoMode(state)] ?? 'H.264';
   if (streaming.state === STOPPED) {
     return `${streaming.clients} connected`;
   }
@@ -176,6 +177,10 @@ export function renderControls(state) {
   el.jpegQuality.disabled = !enabled;
 
   if (state) {
+    // Only the methods the capture client offers (VP8 where it can encode it).
+    for (const option of el.videoMode.options) {
+      option.hidden = !offeredModes(state).includes(option.value);
+    }
     setValue(el.layout, state.layout);
     setValue(el.videoMode, state.video.mode);
     setValue(el.frameRate, state.video.frameRate);
@@ -250,12 +255,14 @@ export function wireControls() {
 
   el.layout.addEventListener('change', () => configure('layout', el.layout.value));
   el.videoMode.addEventListener('change', () => {
-    // Choosing a method for everyone also takes this window back to it.
-    if (ownVideoMode !== null) {
+    // Choosing a method for everyone also takes this window back to it: H.264 as VP8, though, in a
+    // browser that cannot play H.264 (see chooseOwnVideoMode).
+    const own = vp8InsteadOf({ ...session?.state, video: { ...session?.state?.video, mode: el.videoMode.value } });
+    if (ownVideoMode !== own) {
       if (session) {
         session.rtcAttempts = 0;
       }
-      setOwnVideoMode(null);
+      setOwnVideoMode(own);
     }
     configure('videoMode', el.videoMode.value);
   });

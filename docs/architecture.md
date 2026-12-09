@@ -10,9 +10,10 @@ in the [README](../README.md); the messages between it and its viewers are in
 for each stream (each screen, or the whole desktop):
   screen(s) ──► capture (DXGI desktop duplication per screen, GDI fallback) ──► BGRX frame
                   │
-                  ├─► video processor MFT (BGRX → NV12, scaling) ─► H.264 encoder MFT ─┬─► MP4 sink writer
-                  │                                                                    └─► WebRTC track
-                  └─► JPEG encoder ────────────────────────────────────────────────────► WebSocket
+                  ├─► video processor MFT (BGRX → NV12, scaling) ─┬─► H.264 encoder MFT ─┬─► MP4 sink writer
+                  │                                               │                      └─► WebRTC track (H.264 viewers)
+                  │                                               └─► VP8 encoder (libvpx, while a VP8 viewer watches) ─► WebRTC track (VP8 viewers)
+                  └─► JPEG encoder ──────────────────────────────────────────────────────► WebSocket
 
 each camera chosen (up to four, each a stream of its own):
   camera ──► MF source reader (decodes MJPG, converts NV12/YUY2 to RGB32) ──► newest picture ──► BGRX frame,
@@ -242,9 +243,10 @@ screen images (duplicated on the stream's device; HDR ones converted first)
   holds it but the pool, which its reference count says (a sample, or any buffer taken from one,
   holds a reference; views do not): never while the encoder, a repeated picture or the live encoder
   still has it. When all ten are held the picture is dropped, as for an encoder that cannot keep up.
-- **The live encoder** for slow networks gets the same surface in a buffer of its own (Media
-  Foundation refuses to lock one surface buffer from two threads at once) and reads it back on its
-  own thread, so pictures are read back for it only while it runs.
+- **The live encoder** for slow networks, and the VP8 encoder for VP8 viewers, each get the same
+  surface in a buffer of their own (Media Foundation refuses to lock one surface buffer from two
+  threads at once) and read it back on their own threads, so pictures are read back for them only
+  while they run.
 - **Failures.** Any failure of the GPU path (the device lost, no video processor, a texture that
   cannot be made, the device replaced after a loss) is said once, and from then on the stream's
   pictures go the CPU path; the encoder is no longer offered the device (one that took it is
@@ -331,6 +333,92 @@ each viewer's WebRTC session:
 - **What it says**: each viewer's state has `webRtc` (see [protocol.md](protocol.md)), which the
   page shows in its Video panel; the log says when a track is switched, each way; `/metrics` has
   `capture_live_encoder` for each stream, and `--stats` says when a stream has one.
+
+## VP8 for viewers (`--video-mode vp8`)
+
+A viewer in VP8 mode (the capture client's `--video-mode vp8`, or its own choice: `?video=vp8`,
+the select's `video`, or the page's automatic choice for a browser that cannot play H.264) gets a
+WebRTC session like an H.264 viewer's, with VP8 in place of H.264. The recording is H.264
+whatever viewers get, and VP8 never touches its encoder:
+
+```
+capture thread ─► H.264 queue ─► H.264 thread: convert to NV12 ─┬─► the stream's H.264 encoder (only while H.264 is wanted) ─► MP4, H.264 viewers
+  (redactions,                                                  ├─► live encoder (H.264 viewers on slow networks)
+   PAUSED card)                                                 └─► VP8 encoder (while a VP8 viewer watches): its own thread,
+                                                                    [read back] → [scale] → I420 (BT.601) → libvpx ──► VP8 viewers
+each VP8 viewer's session: frames ─► TrackSwitch (key frames only) ─► Vp8Packetizer ─► VideoPacer ─► RTP
+```
+
+- **libvpx** (`Interop/Vpx.cs`, `Vp8Encoder`): the vpxmd.dll of SIPSorceryMedia.Encoders 10.0.4
+  (libvpx 1.9.0, 64-bit, built with Visual C++), called directly: the package's own bindings never
+  call `vpx_codec_control_`, so they cannot set the speed, how screen content is treated or the
+  threads, and allocate an object for every call. The structs are declared for libvpx 1.9 on
+  64-bit Windows (a C `long` is 32 bits), with only the fields used named; a test checks them
+  against the package's generated bindings (`Vp8EncoderTests`). The package's managed assembly is
+  not shipped (`ExcludeAssets`); the tests use its decoder. Whether the library loads (it needs
+  the Visual C++ runtime) is looked at once (`Vp8Support`); without it the state's `video.modes`
+  leaves `vp8` out, `--video-mode vp8` stops the capture client at startup, and a request for VP8
+  is refused saying why.
+- **Settings**: real time (`VPX_DL_REALTIME`, no look-ahead), a fixed speed of 12
+  (`VP8E_SET_CPUUSED` -12: a positive value lets libvpx change speed to fit a share of each
+  frame's time instead), constant bit rate with WebRTC's buffer (500/600/1000 ms, undershoot 100%,
+  overshoot 15%), quantizer 2-56, key frames at most nine times a frame's share of the bit rate
+  (`VP8E_SET_MAX_INTRA_BITRATE_PCT`), screen content (`VP8E_SET_SCREEN_CONTENT_MODE` 1 and a
+  static threshold of 100, WebRTC's for screen sharing), no noise reduction, error resilient, and a
+  key frame at least as often as the stream's own (`--gop`). No picture is left out to keep to
+  the rate (`rc_dropframe_thresh` 0): on a scrolling page, leaving pictures out made the motion
+  between those encoded larger than VP8's real-time search looks for, so that each cost as much as
+  a key frame and the stream fell to two pictures a second; the quality drops instead. Two threads
+  up to 2560×1440 and four above (one below 640×480), never more than half the processors: two
+  take half the time of one, four little less than two for more CPU time in all and a slightly
+  worse picture. Measured with a synthetic busy screen (a page of text scrolling 6 pixels a frame
+  and a moving picture in a corner) at the stream's default bit rate, on the development PC
+  (Ryzen 7 3700X), libvpx alone: at speed 12 on two threads a 1920×1080 picture takes about 14 ms
+  of CPU (8 ms of time), a 2560×1440 one about 26 ms (15 ms). Speed 8 costs a few percent more
+  for much the same picture (PSNR within half a dB); speed 16 a tenth less, and loses up to
+  0.6 dB, on text. One thread takes 25 ms of the 33 a frame has at 2560×1440; four take 11 ms
+  against two's 15, for a sixth more CPU time and a picture 1-2 dB worse. In the pipeline, the
+  VP8 encoder costs about 45% of a core at 1920×1080 and 80% at 2560×1440, 30 fps (Release build;
+  the software H.264 encoder on the same pictures 65% and 85%; capturing and converting them, which
+  the stream does for any viewer, 45% and 85%). On a busy screen it overshoots the bit rate by about
+  a tenth.
+- **One VP8 encoder per stream** (`Vp8LiveEncoder`, through `VideoPipeline.SetVp8Target`), for all
+  its VP8 viewers. The capture session's update thread asks the server about once a second
+  (`StreamServer.Vp8Targets`) which streams VP8 viewers receive and the lowest bit rate any of them
+  takes of each (`WebRtcPeer.Vp8TargetBps`: its share of the viewer's estimate, capped by the
+  stream's own bit rate; the stream's own for a viewer without congestion control), starts the
+  stream's VP8 encoder, and tells the pipeline's demand that VP8 is wanted. It stops ten seconds
+  after no VP8 viewer watches; the log says when it starts and stops. While only VP8 viewers want
+  a stream (no recording, no H.264 viewer), the H.264 thread converts its pictures for the VP8
+  encoder and encodes no H.264. The H.264 thread hands each converted picture (the same NV12 as
+  the stream's own encoder, so the same redactions and PAUSED card) to it in a sample of its own,
+  never waiting: one waits at most, and the rest are dropped and counted. On its own thread it
+  reads a GPU-path surface back, scales the picture down when its bit rate calls for it
+  (`LiveEncoding.Choose`: half the size, a quarter, then fewer frames; the video processor scales
+  and converts to BT.601 in one pass), and converts NV12 to I420 (`Nv12ToI420`). VP8 cannot say
+  which colour matrix it is in, and browsers show it as BT.601, so a stream that is BT.709 (from
+  720 lines up) is converted on the way, eight colour pairs at a time with SSSE3 (under a
+  millisecond at 2560×1440). Its bit rate follows its target by the live encoder's rule
+  (`LiveBitrate`: at most every two seconds down and five up, a change of a fifth or more); a new
+  bit rate is set on the encoder running (`vpx_codec_enc_config_set`), without a key frame; a new
+  size or frame rate takes a new encoder. The thread count and size of a running libvpx encoder are
+  never changed: libvpx 1.9 has known faults there (CVE-2023-5217 among them). It is not a second,
+  reduced encoder: there is one VP8 encoding of a stream, and H.264's `TrackSwitch` switching does
+  not apply to VP8 tracks.
+- **Key frames**: a VP8 viewer's PLI or FIR, a new VP8 viewer, a frame its pacer drops, and a
+  selection or streaming that starts again ask the VP8 encoder for one (`EncodedStream.RequestVp8KeyFrame`),
+  at most every half second for a track, as of a live encoder; never the recording's encoder.
+- **RTP** (`Vp8Packetizer`, RFC 7741): a four-byte descriptor on each packet (X; S on a frame's
+  first packet; partition index 0 throughout, which the RFC allows; I with a 15-bit picture ID that
+  goes up by one for each frame of a track), the frame cut at 1,200 bytes a packet, the marker on
+  its last. SIPSorcery's own VP8 sending (`SendVideo`) would packetize too, but sends at once with
+  RTP times of its own; these payloads go through the pacer as H.264's do. The SDP offers VP8 only
+  in a VP8 session, and H.264 only in an H.264 one; each track's payload type is the one the
+  browser agreed to. A viewer whose mode changes from one to the other gets a new session.
+- **What it says**: a VP8 viewer's `webRtc` entries have `codec` `vp8`, and `reduced` while the
+  VP8 encoder's bit rate is below the stream's own; the page's tiles say VP8 and its Video panel
+  shows the browser's codec; `/metrics` has `capture_vp8_encoder` for each stream, and `--stats`
+  says when a stream has one.
 
 ## The recordings' files
 

@@ -164,7 +164,8 @@ internal sealed class StatusLine : IDisposable
     /// average per frame over the interval; "behind" is how long after its capture a frame came
     /// out of the encoder. Pictures that went to the encoder on the GPU path (--gpu-path) are counted
     /// as "GPU path ... fps" (their painting and converting is in "copy"; "convert" is the CPU path's).
-    /// A stream with a live encoder for viewers on slow networks says so at the end.
+    /// A stream with a live encoder for viewers on slow networks, or a VP8 encoder for viewers that
+    /// get VP8, says so at the end.
     /// </summary>
     internal static string? DescribeStream(string id, VideoStats stats, VideoStats last, double seconds)
     {
@@ -209,6 +210,11 @@ internal sealed class StatusLine : IDisposable
         if (stats.LiveEncoding)
         {
             line += ", and a second encoder for slow networks";
+        }
+
+        if (stats.Vp8Encoding)
+        {
+            line += ", and a VP8 encoder for VP8 viewers";
         }
 
         return line;

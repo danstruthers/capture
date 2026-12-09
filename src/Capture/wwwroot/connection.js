@@ -115,7 +115,7 @@ export function connect(url = el.url.value.trim()) {
   s.socket.onopen = () => {
     s.socketOpened = true;
     s.openedAt = performance.now();
-    s.lastStateAt = s.openedAt;
+    s.lastMessageAt = s.openedAt;
     log('Connected to the capture client', 'good');
     invalidate();
   };
@@ -126,6 +126,9 @@ export function connect(url = el.url.value.trim()) {
     }
     if (typeof event.data === 'string') {
       s.bytesReceived += event.data.length;
+      // Counted as it arrives, not as it is handled: a browser slow to answer an offer holds up
+      // the messages after it, the states too, and that is not the capture client gone silent.
+      s.lastMessageAt = performance.now();
       // Text messages are handled strictly one after another: a candidate must not be applied
       // before the offer that precedes it has finished being set.
       s.signaling = s.signaling.then(() => handleMessage(s, event.data));
@@ -148,7 +151,7 @@ export function connect(url = el.url.value.trim()) {
   };
 
   s.statsTimer = setInterval(() => {
-    if (s.socketOpened && performance.now() - s.lastStateAt > SILENCE_LIMIT_MS) {
+    if (s.socketOpened && performance.now() - s.lastMessageAt > SILENCE_LIMIT_MS) {
       // A host that vanished (asleep, unplugged) closes nothing: notice the silence instead.
       connectionLost(s, `nothing has come from the capture client for ${SILENCE_LIMIT_MS / 1000} s`);
     } else {

@@ -656,6 +656,18 @@ public sealed class OptionsTests : IDisposable
     }
 
     [Fact]
+    public void Viewers_can_be_given_vp8_by_the_command_line_or_the_configuration_file_while_the_recording_stays_h264()
+    {
+        Assert.Equal(VideoMode.Vp8, Load("--video-mode", "vp8").VideoMode);
+        Assert.Equal(VideoMode.Vp8, Load("--video-mode=VP8").VideoMode);
+        Assert.Equal(VideoMode.Vp8, Options.Load(["--config", Config("""{ "videoMode": "vp8" }""")]).VideoMode);
+        Assert.Equal(VideoMode.H264, Options.Load(["--config", Config("""{ "videoMode": "vp8" }"""), "--video-mode", "h264"]).VideoMode);
+        Assert.Contains("h264, vp8 or jpeg", Assert.Throws<ArgumentException>(() => Load("--video-mode", "av1")).Message);
+        Assert.Contains("--video-mode <mode>", Options.Usage);
+        Assert.Contains("vp8", Options.Usage[Options.Usage.IndexOf("--video-mode", StringComparison.Ordinal)..].Split('\n')[0]);
+    }
+
+    [Fact]
     public void An_on_off_option_takes_true_or_false_after_an_equals_sign()
     {
         Assert.False(Load("--record=false").Record);
@@ -720,7 +732,7 @@ public sealed class OptionsTests : IDisposable
     [InlineData("--fps", "0")]
     [InlineData("--fps", "61")]
     [InlineData("--fps", "fast")]
-    [InlineData("--video-mode", "vp8")]
+    [InlineData("--video-mode", "av1")]
     [InlineData("--audio-source", "everything")]
     [InlineData("--audio-device", " ")]
     [InlineData("--bind", "not-an-address")]

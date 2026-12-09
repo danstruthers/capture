@@ -25,6 +25,13 @@ internal enum VideoMode
     /// <summary>H.264 video and Opus audio (G.711 for a browser that does not take Opus) over WebRTC.</summary>
     H264,
 
+    /// <summary>
+    /// VP8 video and Opus audio (G.711 for a browser that does not take Opus) over WebRTC, for a
+    /// browser that cannot play H.264: from a VP8 encoder for viewers, while one watches. The
+    /// recording is H.264 all the same.
+    /// </summary>
+    Vp8,
+
     /// <summary>JPEG pictures and raw PCM audio over the WebSocket itself.</summary>
     Jpeg,
 }

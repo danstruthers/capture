@@ -44,6 +44,14 @@ public sealed class StatusLineTests
     }
 
     [Fact]
+    public void A_stream_with_a_vp8_encoder_for_vp8_viewers_says_so()
+    {
+        VideoStats now = Start with { FramesCaptured = 130, CaptureMs = 330, CopyMs = 53, Vp8Encoding = true };
+
+        Assert.Equal("screen1 30.0 fps, capture 1.0 ms, copy 0.1 ms, and a VP8 encoder for VP8 viewers", StatusLine.DescribeStream("screen1", now, Start, seconds: 1));
+    }
+
+    [Fact]
     public void A_stream_whose_pictures_take_the_GPU_path_says_how_many()
     {
         VideoStats now = Start with { FramesCaptured = 130, CaptureMs = 330, CopyMs = 53, GpuFrames = 30, GpuPath = true };

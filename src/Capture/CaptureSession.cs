@@ -304,7 +304,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             Layout: _layout,
             Recording: SessionState.Recording(_recorder.GetStatus(), _recorder.Folder, GetRecordings().Files),
             Streaming: new StreamingInfo(_server?.State ?? StreamingState.Stopped, _server?.ViewerCount ?? 0, _server?.ClientCount ?? 0),
-            Video: new VideoInfo(_server?.Mode ?? _options.VideoMode, _frameRate, _videoSettings.JpegQuality, _videoSettings.BitrateBps / 1000),
+            Video: new VideoInfo(_server?.Mode ?? _options.VideoMode, _frameRate, _videoSettings.JpegQuality, _videoSettings.BitrateBps / 1000, VideoInfo.Offered),
             Sources: [.. _pipelines.Select(pipeline => SessionState.Source(pipeline, _server?.ViewersOf(pipeline.Id) ?? 0))],
             Audio: _audio is null ? AudioInfo.Off : SessionState.Audio(_audio.Devices, _audioDevices.Get(), _audio.Channels),
             Camera: _cameras.First.Describe(cameras),
@@ -427,6 +427,11 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         if (settings.VideoMode is not null && _server is null)
         {
             throw new RefusedException("videoMode: the capture client was started without its server (--no-server).");
+        }
+
+        if (settings.VideoMode == VideoMode.Vp8 && Vp8Support.Problem is { } vp8Problem)
+        {
+            throw new RefusedException($"videoMode: VP8 cannot be encoded on the capture PC: {vp8Problem}.");
         }
 
         _cameras.Check(settings.CameraChanges);
@@ -799,8 +804,10 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             _server?.SendVideo(id, frame);
         };
 
-        // The live encoder's frames are for viewers on slow networks, never for the recording.
-        pipeline.LiveFrameEncoded += frame => _server?.SendVideo(id, frame, reduced: true);
+        // The live encoder's frames are for viewers on slow networks, and the VP8 encoder's for
+        // viewers that get VP8: never for the recording.
+        pipeline.LiveFrameEncoded += frame => _server?.SendVideo(id, frame, VideoEncoding.Reduced);
+        pipeline.Vp8FrameEncoded += frame => _server?.SendVideo(id, frame, VideoEncoding.Vp8);
         pipeline.JpegEncoded += frame => _server?.SendPicture(id, frame);
         if (pipeline.Source.Kind == SourceKind.Camera)
         {
@@ -1043,19 +1050,23 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         }
     }
 
-    /// <summary>Switches capture on for exactly the streams and outputs that are in use right now. Runs on the update thread only.</summary>
+    /// <summary>
+    /// Switches capture on for exactly the streams and outputs that are in use right now, and
+    /// tells each stream's VP8 encoder what its viewers take. Runs on the update thread only.
+    /// </summary>
     private void UpdateDemand()
     {
         bool recording = _recorder.WantsMedia;
         bool screensCaptured = false;
         VideoPipeline[] pipelines = _pipelines;
+        IReadOnlyDictionary<string, int> vp8 = _server?.Vp8Targets() ?? new Dictionary<string, int>();
         foreach (VideoPipeline pipeline in pipelines.Where(pipeline => pipeline.Source.Kind != SourceKind.Camera))
         {
             string id = pipeline.Id;
             bool h264 = recording || (_server?.WantsH264(id) ?? false);
             bool jpeg = _server?.WantsJpeg(id) ?? false;
-            pipeline.SetDemand(h264, jpeg);
-            screensCaptured |= h264 || jpeg;
+            pipeline.SetDemand(h264, jpeg, vp8: vp8.ContainsKey(id));
+            screensCaptured |= h264 || jpeg || vp8.ContainsKey(id);
         }
 
         // Each camera: for its own stream, and the first (--camera-inset) for the insets of the
@@ -1067,11 +1078,18 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             camera.SetDemand(
                 h264: (recording && !inset) || (_server?.WantsH264(id) ?? false),
                 jpeg: _server?.WantsJpeg(id) ?? false,
-                inset: inset && screensCaptured);
+                inset: inset && screensCaptured,
+                vp8: vp8.ContainsKey(id));
         }
 
         _audio?.SetActive(_recorder.WantsAudio || (_server?.WantsAudio ?? false));
         UpdateLiveEncoders(pipelines);
+
+        // Each stream a viewer gets as VP8 has one VP8 encoder, at the lowest bit rate any of them takes.
+        foreach (VideoPipeline pipeline in pipelines)
+        {
+            pipeline.SetVp8Target(vp8.TryGetValue(pipeline.Id, out int bitrate) ? bitrate : null);
+        }
     }
 
     /// <summary>

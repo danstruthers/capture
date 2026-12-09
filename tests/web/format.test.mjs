@@ -43,6 +43,7 @@ test('codecs are named as people know them', () => {
   assert.equal(h264('4d001f'), 'H.264 Main');
   assert.equal(h264('64001f'), 'H.264 High');
   assert.equal(describeCodec({ mimeType: 'video/H264' }), 'H.264');
+  assert.equal(describeCodec({ mimeType: 'video/VP8', clockRate: 90000 }), 'VP8');
   assert.equal(describeCodec({ mimeType: 'audio/PCMU', clockRate: 8000 }), 'G.711 µ-law, 8 kHz');
   assert.equal(describeCodec({ mimeType: 'audio/PCMA', clockRate: 8000 }), 'G.711 A-law, 8 kHz');
   assert.equal(describeCodec({ mimeType: 'audio/opus', clockRate: 48000 }), 'Opus, 48 kHz');

@@ -197,7 +197,7 @@ public sealed class WebRtcCongestionTests : IDisposable
     private static void Send(StreamServer server, byte which, bool key)
     {
         byte[] nal = [(byte)(key ? 0x65 : 0x41), which, 1, 2, 3];
-        server.SendVideo("screen1", new EncodedVideoFrame { Data = TestNals.AccessUnit(nal), Timestamp = 0, Duration = 1, IsKeyFrame = key }, reduced: which == Reduced);
+        server.SendVideo("screen1", new EncodedVideoFrame { Data = TestNals.AccessUnit(nal), Timestamp = 0, Duration = 1, IsKeyFrame = key }, which == Reduced ? VideoEncoding.Reduced : VideoEncoding.Full);
     }
 
     /// <summary>Which encoding each of the next <paramref name="count"/> video packets came from.</summary>

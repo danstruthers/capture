@@ -17,9 +17,10 @@ export const deselected = new Set();
 export const popouts = new Map();
 
 /**
- * How this window gets its video, whatever the capture client sends other viewers: "jpeg" or
- * "h264", or null to follow the capture client's video method. Set by ?video=, and by the window
- * itself when WebRTC does not work here (see webrtcFailed). Changed only by setOwnVideoMode.
+ * How this window gets its video, whatever the capture client sends other viewers: "h264", "vp8"
+ * or "jpeg", or null to follow the capture client's video method. Set by ?video=, and by the window
+ * itself when WebRTC does not work here (see webrtcFailed) or the browser cannot play H.264 (see
+ * chooseOwnVideoMode). Changed only by setOwnVideoMode.
  */
 export let ownVideoMode = null;
 
@@ -41,7 +42,7 @@ export function videoMode(state) {
 }
 
 /**
- * Sets this window's own video method ("jpeg", "h264", or null to follow the capture client's),
+ * Sets this window's own video method ("h264", "vp8", "jpeg", or null to follow the capture client's),
  * and tells the capture client.
  */
 export function setOwnVideoMode(mode) {
@@ -190,7 +191,7 @@ export function popOut(id) {
   url.searchParams.set('url', s.url);
   url.searchParams.set('autoconnect', '');
   if (ownVideoMode) {
-    url.searchParams.set('video', ownVideoMode); // a window that fell back to JPEG opens its pop-outs that way too
+    url.searchParams.set('video', ownVideoMode); // a window that fell back to JPEG, or took VP8, opens its pop-outs that way too
   }
 
   const win = window.open(url.href, `capture-${id}`, `popup,width=${width},height=${height}`);

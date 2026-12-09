@@ -90,8 +90,9 @@ function showTileInfo(perSource, delivery) {
   for (const [id, tile] of tiles) {
     const stats = perSource[id];
     const reduced = delivery?.reduced.includes(id) ? ' · reduced for this network' : '';
+    const vp8 = stats?.codec === 'VP8' ? ' · VP8' : ''; // H.264 goes without saying
     tile.setInfo(stats?.width
-      ? `${stats.width} × ${stats.height} · ${formatFrameRate(stats.framesPerSecond)} · ${formatBitRate(stats.bitsPerSecond)}${reduced}`
+      ? `${stats.width} × ${stats.height} · ${formatFrameRate(stats.framesPerSecond)} · ${formatBitRate(stats.bitsPerSecond)}${vp8}${reduced}`
       : '');
   }
 }

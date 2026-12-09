@@ -16,6 +16,11 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" />
+    <!--
+      The program's own (src/Capture/Capture.csproj): here for its VP8 decoder, which the tests decode
+      the VP8 encoder's frames with, and for libvpx (vpxmd.dll) in the tests' folder.
+    -->
+    <PackageReference Include="SIPSorceryMedia.Encoders" Version="10.0.4" />
   </ItemGroup>
 
   <ItemGroup>

@@ -4,10 +4,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, isDefaultDeviceEntry, LAYOUT, LAYOUT_CHOICES, layoutApplies, parseMediaMessage, PAUSE_REASON,
+  addressFor, AUDIO_MESSAGE, commandMessage, configureMessage, isDefaultDeviceEntry, LAYOUT, LAYOUT_CHOICES, layoutApplies, offeredModes, parseMediaMessage, PAUSE_REASON,
   PAUSE_REASON_CHOICES, PAUSE_REASON_LABEL, pcmSamples, PICTURE_MESSAGE, recordingsAddress, REDACTION_AUDIO, REDACTION_COLOR, REDACTION_KIND,
   REDACTION_KIND_CHOICES, REDACTION_LOOK_CHOICES, REDACTION_SOUND_CHOICES, REDACTION_VIDEO, redactionsDrawnOn, redactMessage, restartMessage,
-  selectMessage, SOURCE_KIND, VIDEO_MODE, VIDEO_MODE_CHOICES,
+  selectMessage, SOURCE_KIND, usesWebrtc, VIDEO_MODE, VIDEO_MODE_CHOICES, VIDEO_MODE_NAME,
 } from '../../src/Capture/wwwroot/protocol.js';
 
 test('a binary media message is read by its header', () => {
@@ -88,5 +88,15 @@ test('the page offers every value of each list it fills, and nothing else, in th
   assert.deepEqual(Object.keys(REDACTION_SOUND_CHOICES), Object.values(REDACTION_AUDIO).filter((audio) => audio !== REDACTION_AUDIO.none));
   assert.deepEqual(Object.keys(LAYOUT_CHOICES), Object.values(LAYOUT));
   assert.deepEqual(Object.keys(VIDEO_MODE_CHOICES), Object.values(VIDEO_MODE));
+  assert.deepEqual(Object.keys(VIDEO_MODE_NAME), Object.values(VIDEO_MODE));
   assert.equal(PAUSE_REASON_CHOICES.pci, 'PCI (card details)');
+});
+
+test('h264 and vp8 come over webrtc, jpeg over the websocket; vp8 only where the capture client offers it', () => {
+  assert.deepEqual(Object.values(VIDEO_MODE).filter(usesWebrtc), ['h264', 'vp8']);
+  assert.deepEqual(VIDEO_MODE_CHOICES, { h264: 'H.264 over WebRTC', vp8: 'VP8 over WebRTC', jpeg: 'JPEG pictures' });
+  assert.deepEqual(offeredModes({ video: { mode: 'h264', modes: ['h264', 'vp8', 'jpeg'] } }), ['h264', 'vp8', 'jpeg']);
+  assert.deepEqual(offeredModes({ video: { mode: 'h264', modes: ['h264', 'jpeg'] } }), ['h264', 'jpeg']);
+  assert.deepEqual(offeredModes({ video: { mode: 'h264' } }), ['h264', 'jpeg']);
+  assert.deepEqual(selectMessage(['screen1'], true, 'vp8'), { type: 'select', sources: ['screen1'], audio: true, video: 'vp8' });
 });

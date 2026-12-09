@@ -16,9 +16,10 @@
 //   dom.js               the page's elements, and the event log
 //   connection.js        the WebSocket: connecting, messages, reconnecting, the status line
 //   connection-status.js where the connection stands, for the status line and the placeholder
+//   codecs.js            what video this browser plays over WebRTC: VP8 where it cannot play H.264
 //   state-changes.js     applying a state from the capture client
 //   pending-requests.js  this window's requests, until they are confirmed or refused
-//   webrtc.js            H.264 mode: the WebRTC session
+//   webrtc.js            H.264 and VP8 mode: the WebRTC session
 //   socket-media.js      JPEG mode: pictures and PCM audio over the WebSocket
 //   stats.js             what each statistics poll measures
 //   stats-panels.js      the statistics panels, and the snapshot the end-to-end test reads

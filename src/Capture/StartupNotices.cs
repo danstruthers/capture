@@ -179,5 +179,10 @@ internal static class StartupNotices
         }
     }
 
-    private static string Describe(VideoMode mode) => mode == VideoMode.Jpeg ? "JPEG over WebSocket" : "H.264 over WebRTC";
+    private static string Describe(VideoMode mode) => mode switch
+    {
+        VideoMode.Jpeg => "JPEG over WebSocket",
+        VideoMode.Vp8 => "VP8 over WebRTC; recording is H.264 all the same",
+        _ => "H.264 over WebRTC",
+    };
 }

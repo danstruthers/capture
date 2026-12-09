@@ -66,8 +66,8 @@ internal sealed record IceCandidateMessage(int? Session, string? Candidate, stri
 /// <param name="Sources">Stream ids; null (no "sources") means every stream.</param>
 /// <param name="Audio">Whether to send the sound; without "audio", it is sent.</param>
 /// <param name="Video">
-/// How this viewer gets its video, whatever the others do: H.264 over WebRTC, or JPEG pictures over
-/// the WebSocket. Null (no "video", or null) follows the capture client's video mode.
+/// How this viewer gets its video, whatever the others do: H.264 or VP8 over WebRTC, or JPEG
+/// pictures over the WebSocket. Null (no "video", or null) follows the capture client's video mode.
 /// </param>
 /// <param name="MaxFps">
 /// The most JPEG pictures of each stream this viewer wants a second, from 0.1 to 60 (an overview of
@@ -76,7 +76,7 @@ internal sealed record IceCandidateMessage(int? Session, string? Candidate, stri
 /// </param>
 internal sealed record SelectRequest(IReadOnlySet<string>? Sources, bool Audio, VideoMode? Video = null, double? MaxFps = null) : ViewerRequest
 {
-    /// <summary>Throws <see cref="RefusedException"/> if "sources" is not a list of stream ids, "audio" not true or false, "video" not "h264", "jpeg" or null, or "maxFps" not a number from 0.1 to 60.</summary>
+    /// <summary>Throws <see cref="RefusedException"/> if "sources" is not a list of stream ids, "audio" not true or false, "video" not "h264", "vp8", "jpeg" or null, or "maxFps" not a number from 0.1 to 60.</summary>
     public static SelectRequest Parse(JsonElement message)
     {
         // Without "sources" a viewer gets every stream, so a null (meant as "none", perhaps) is
@@ -99,7 +99,7 @@ internal sealed record SelectRequest(IReadOnlySet<string>? Sources, bool Audio, 
         return new SelectRequest(sources?.ToHashSet(), audio, video, maxFps);
     }
 
-    /// <summary>"h264", "jpeg" (in any letter case), or null or empty for the capture client's own mode.</summary>
+    /// <summary>"h264", "vp8", "jpeg" (in any letter case), or null or empty for the capture client's own mode.</summary>
     public static VideoMode? ParseVideoMode(string? text) =>
         string.IsNullOrEmpty(text) ? null : EnumNames.Parse<VideoMode>(text) ?? throw VideoModeRefused();
 

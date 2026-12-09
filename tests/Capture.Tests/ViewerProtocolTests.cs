@@ -46,7 +46,7 @@ public sealed class ViewerProtocolTests
     [InlineData("""{"frameRate":61}""", "frame rate")]
     [InlineData("""{"frameRate":"15"}""", "frame rate")]
     [InlineData("""{"frameRate":12.5}""", "frame rate")]
-    [InlineData("""{"videoMode":"vp8"}""", "video mode")]
+    [InlineData("""{"videoMode":"av1"}""", "video mode")]
     [InlineData("""{"videoMode":1}""", "video mode")]
     [InlineData("""{"layout":"1"}""", "layout")]
     [InlineData("""{"layout":"separate,desktop"}""", "layout")]
@@ -212,7 +212,7 @@ public sealed class ViewerProtocolTests
             Layout: ScreenLayout.Separate,
             Recording: new RecordingInfo(RecordingState.Paused, ["a.mp4"], @"C:\Users\me\Videos\Capture", 1.5, 2048, null, PauseReason: PauseReason.Pci),
             Streaming: new StreamingInfo(StreamingState.Streaming, 1, 2),
-            Video: new VideoInfo(VideoMode.H264, 30, 60),
+            Video: new VideoInfo(VideoMode.H264, 30, 60, Modes: [VideoMode.H264, VideoMode.Vp8, VideoMode.Jpeg]),
             Sources:
             [
                 new SourceInfo("screen1", 1, SourceKind.Screen, "Screen 1", [1], true, 0, 0, 2560, 1440, 2560, 1440, 30, 7741, true, 1, "GDI", "Microsoft H264 Encoder MFT", false, "the PC is locked or showing a secure prompt", "DELL U2720Q"),
@@ -234,14 +234,15 @@ public sealed class ViewerProtocolTests
                 Speakers: null,
                 Audio: RedactionAudio.Mute),
             You: new YouInfo("Alice Smith", PersonRole.Control),
-            WebRtc: [new WebRtcStreamInfo("screen1", 850, true, 1280, 720, 30, 800)]);
+            WebRtc: [new WebRtcStreamInfo("screen1", 850, true, 1280, 720, 30, 800), new WebRtcStreamInfo("screen2", 2000, false, 1920, 1080, 30, 2000, WebRtcVideoCodec.Vp8)]);
 
         JsonElement json = Json(ViewerProtocol.Serialize(state));
 
         Assert.Equal(["type", "version", "remoteControl", "layout", "recording", "streaming", "video", "sources", "audio", "camera", "cameras", "privacy", "you", "webRtc"], json.EnumerateObject().Select(p => p.Name));
         JsonElement webRtc = json.GetProperty("webRtc")[0];
-        Assert.Equal(["bitrateKbps", "estimateKbps", "frameRate", "height", "reduced", "source", "width"], webRtc.EnumerateObject().Select(p => p.Name).Order());
-        Assert.Equal(("screen1", true, 850), (webRtc.GetProperty("source").GetString(), webRtc.GetProperty("reduced").GetBoolean(), webRtc.GetProperty("estimateKbps").GetInt32()));
+        Assert.Equal(["bitrateKbps", "codec", "estimateKbps", "frameRate", "height", "reduced", "source", "width"], webRtc.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(("screen1", true, 850, "h264"), (webRtc.GetProperty("source").GetString(), webRtc.GetProperty("reduced").GetBoolean(), webRtc.GetProperty("estimateKbps").GetInt32(), webRtc.GetProperty("codec").GetString()));
+        Assert.Equal("vp8", json.GetProperty("webRtc")[1].GetProperty("codec").GetString());
         Assert.Equal(("Alice Smith", "control"), (json.GetProperty("you").GetProperty("name").GetString(), json.GetProperty("you").GetProperty("role").GetString()));
         Assert.Equal(["name", "role"], json.GetProperty("you").EnumerateObject().Select(p => p.Name));
         Assert.Equal("state", json.GetProperty("type").GetString());
@@ -253,7 +254,8 @@ public sealed class ViewerProtocolTests
         Assert.Equal("streaming", json.GetProperty("streaming").GetProperty("state").GetString());
         Assert.Equal(["clients", "state", "viewers"], json.GetProperty("streaming").EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal("h264", json.GetProperty("video").GetProperty("mode").GetString());
-        Assert.Equal(["bitrateKbps", "frameRate", "jpegQuality", "mode"], json.GetProperty("video").EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(["bitrateKbps", "frameRate", "jpegQuality", "mode", "modes"], json.GetProperty("video").EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(["h264", "vp8", "jpeg"], json.GetProperty("video").GetProperty("modes").EnumerateArray().Select(mode => mode.GetString()));
         Assert.Equal(
             ["bitrateKbps", "capture", "capturing", "encoder", "frameRate", "gpuPath", "hardware", "height", "id", "kind", "left", "monitor", "name", "number", "primary", "problem", "screens", "top", "videoHeight", "videoWidth", "viewers", "width"],
             json.GetProperty("sources")[0].EnumerateObject().Select(p => p.Name).Order());

@@ -7,8 +7,8 @@ using AppLog = Capture.Log;
 namespace Capture.Output;
 
 /// <summary>
-/// One viewer: what it wants to be sent, its WebRTC session (H.264 mode), and the messages waiting
-/// to go to it.
+/// One viewer: what it wants to be sent, its WebRTC session (H.264 or VP8 mode), and the messages
+/// waiting to go to it.
 /// <para>
 /// Threads: the viewer's messages arrive on its socket's receive loop; video and audio come
 /// from the encoder and mixer threads; WebRTC events from SIPSorcery's threads; state changes from
@@ -79,11 +79,11 @@ internal sealed class ViewerConnection
         // ... and how it gets its video (?video=jpeg), whatever the other viewers do.
         try
         {
-            _ownMode = SelectRequest.ParseVideoMode(socket.QueryValue("video")) is { } mode ? (int)mode : -1;
+            _ownMode = SelectRequest.ParseVideoMode(socket.QueryValue("video")) is { } mode && VideoInfo.Offered.Contains(mode) ? (int)mode : -1;
         }
         catch (RefusedException)
         {
-            // An address with a mistake in it: the viewer follows the capture client's mode.
+            // An address with a mistake in it, or VP8 where it cannot be encoded: the viewer follows the capture client's mode.
         }
 
         // Everything goes out on this connection's own thread, so that one slow viewer never holds
@@ -120,6 +120,12 @@ internal sealed class ViewerConnection
 
     /// <summary>How this viewer gets its video: the mode it chose for itself, or else the capture client's.</summary>
     public VideoMode Mode => _ownMode < 0 ? _server.Mode : (VideoMode)_ownMode;
+
+    /// <summary>Whether this viewer gets its video over WebRTC (H.264 or VP8 mode), rather than over the WebSocket.</summary>
+    private bool UsesWebRtc => Mode != VideoMode.Jpeg;
+
+    /// <summary>The video codec of the WebRTC session this viewer's mode wants.</summary>
+    private WebRtcVideoCodec Codec => Mode == VideoMode.Vp8 ? WebRtcVideoCodec.Vp8 : WebRtcVideoCodec.H264;
 
     // Who receives what: these three decide both what the capture client has to produce (the
     // server's demand queries) and what is sent to this viewer (the Send and Queue methods below).
@@ -199,37 +205,47 @@ internal sealed class ViewerConnection
     }
 
     /// <summary>
-    /// Sends a frame over the WebRTC session, in H.264 mode only, if the viewer watches the stream:
-    /// of the stream's own encoder, or (<paramref name="reduced"/>) of its live encoder for slow
-    /// networks. Called on the stream's encoder thread.
+    /// Sends a frame over the WebRTC session, if the viewer watches the stream and gets that codec:
+    /// in H.264 mode, of the stream's own encoder or of its live encoder for slow networks; in VP8
+    /// mode, of its VP8 encoder. Called on the stream's encoder thread.
     /// </summary>
-    public void SendVideo(string sourceId, EncodedVideoFrame frame, bool reduced = false)
+    public void SendVideo(string sourceId, EncodedVideoFrame frame, VideoEncoding encoding = VideoEncoding.Full)
     {
-        if (Mode == VideoMode.H264 && Receives(sourceId))
+        if (UsesWebRtc && (encoding == VideoEncoding.Vp8) == (Mode == VideoMode.Vp8) && Receives(sourceId))
         {
-            _peer?.SendVideo(sourceId, frame, reduced);
+            _peer?.SendVideo(sourceId, frame, encoding);
         }
     }
 
-    /// <summary>The streams this viewer should get reduced for its slow network, each with the bit rate it takes of it (<see cref="WebRtcPeer.LiveTargets"/>).</summary>
+    /// <summary>The streams this viewer should get reduced for its slow network, each with the bit rate it takes of it (<see cref="WebRtcPeer.LiveTargets"/>); H.264 mode only.</summary>
     public IReadOnlyList<(EncodedStream Source, int BitrateBps)> LiveTargets() =>
-        Mode == VideoMode.H264 && MediaFlowing && _peer is { } peer ? peer.LiveTargets() : [];
+        Mode == VideoMode.H264 && MediaFlowing && _peer is { Codec: WebRtcVideoCodec.H264 } peer ? peer.LiveTargets() : [];
+
+    /// <summary>
+    /// In VP8 mode, each of <paramref name="sources"/> this viewer is being sent now, with the bit
+    /// rate it takes of it (<see cref="WebRtcPeer.Vp8TargetBps"/>): what the stream's VP8 encoder has
+    /// to make for it. Empty in the other modes, and while nothing flows to it.
+    /// </summary>
+    public IReadOnlyList<(EncodedStream Source, int BitrateBps)> Vp8Targets(IReadOnlyList<EncodedStream> sources) =>
+        Mode == VideoMode.Vp8 && MediaFlowing && _peer is { Codec: WebRtcVideoCodec.Vp8 } peer
+            ? [.. sources.Where(source => IsSelected(source.Id)).Select(source => (source, peer.Vp8TargetBps(source)))]
+            : [];
 
     /// <summary>How each stream reaches this viewer over WebRTC, for its state; null without a session, or without congestion control.</summary>
     public IReadOnlyList<WebRtcStreamInfo>? DescribeWebRtc() =>
-        Mode == VideoMode.H264 && _peer is { IsConnected: true } peer ? peer.DescribeVideo() : null;
+        UsesWebRtc && _peer is { IsConnected: true } peer ? peer.DescribeVideo() : null;
 
     /// <summary>
     /// The audio codec this viewer's WebRTC session agreed on, if it is to be sent audio over
     /// WebRTC now; otherwise <see cref="WebRtcAudioCodec.None"/>.
     /// </summary>
     public WebRtcAudioCodec WebRtcAudioCodec =>
-        Mode == VideoMode.H264 && ReceivesAudio && _peer is { } peer ? peer.AudioCodec : WebRtcAudioCodec.None;
+        UsesWebRtc && ReceivesAudio && _peer is { } peer ? peer.AudioCodec : WebRtcAudioCodec.None;
 
     /// <summary>Sends 20 ms of audio, encoded in <paramref name="codec"/>, over the WebRTC session if that is the codec it agreed on.</summary>
     public void SendAudio(WebRtcAudioCodec codec, byte[] payload, long captureTime)
     {
-        if (Mode == VideoMode.H264 && ReceivesAudio)
+        if (UsesWebRtc && ReceivesAudio)
         {
             _peer?.SendAudio(codec, payload, captureTime);
         }
@@ -261,22 +277,25 @@ internal sealed class ViewerConnection
         }
     }
 
-    /// <summary>Starts or ends this viewer's WebRTC session so that it matches the streaming state and video mode.</summary>
+    /// <summary>
+    /// Starts or ends this viewer's WebRTC session so that it matches the streaming state and video
+    /// mode: a session in the other codec (the mode went from H.264 to VP8, or back) is replaced.
+    /// </summary>
     public void Reconcile()
     {
         WebRtcPeer? ended = null;
         lock (_peerLock)
         {
             // Decided under the lock, so that a Close in between cannot leave a new session behind on a closed connection.
-            bool wantPeer = !_closed && _server.State != StreamingState.Stopped && Mode == VideoMode.H264;
-            if (wantPeer && _peer is null)
-            {
-                StartPeerLocked();
-            }
-            else if (!wantPeer && _peer is not null)
+            bool wantPeer = !_closed && _server.State != StreamingState.Stopped && UsesWebRtc;
+            if (_peer is not null && (!wantPeer || _peer.Codec != Codec))
             {
                 ended = _peer;
                 _peer = null;
+            }
+            else if (wantPeer && _peer is null)
+            {
+                StartPeerLocked();
             }
         }
 
@@ -284,6 +303,9 @@ internal sealed class ViewerConnection
         {
             End(ended, _server.State == StreamingState.Stopped ? "streaming stopped" : "the video mode changed", failed: false);
             _server.NotifyChanged();
+
+            // One in the other codec is wanted instead: offered once the old one is closed.
+            Reconcile();
         }
     }
 
@@ -414,7 +436,7 @@ internal sealed class ViewerConnection
     /// <summary>The session is set up before its offer goes out, so that the answer always finds it. Called holding _peerLock.</summary>
     private void StartPeerLocked()
     {
-        WebRtcPeer peer = _server.CreatePeer(++_sessions, Name, SendText, _socket.FromThisPc);
+        WebRtcPeer peer = _server.CreatePeer(++_sessions, Name, SendText, _socket.FromThisPc, Codec);
         peer.Connected += OnPeerConnected;
         peer.Ended += OnPeerEnded;
         peer.CongestionChanged += _server.NotifyChanged; // the live encoders have to follow
@@ -437,16 +459,29 @@ internal sealed class ViewerConnection
             return;
         }
 
-        Log.Info($"Client {Name} is receiving the WebRTC stream.");
+        Log.Info($"Client {Name} is receiving the WebRTC stream{(peer.Codec == WebRtcVideoCodec.Vp8 ? " (VP8)" : string.Empty)}.");
         _server.NotifyChanged();
 
-        // So that the new viewer has pictures straight away.
+        // So that the new viewer has pictures straight away: of the encoder its session carries.
         foreach (EncodedStream source in _server.Sources)
         {
             if (IsSelected(source.Id))
             {
-                source.RequestKeyFrame();
+                RequestKeyFrame(peer, source);
             }
+        }
+    }
+
+    /// <summary>Asks a stream for a key frame for this viewer: of its VP8 encoder in a VP8 session, never of the recording's.</summary>
+    private static void RequestKeyFrame(WebRtcPeer? peer, EncodedStream source)
+    {
+        if (peer?.Codec == WebRtcVideoCodec.Vp8)
+        {
+            source.RequestVp8KeyFrame();
+        }
+        else
+        {
+            source.RequestKeyFrame();
         }
     }
 
@@ -497,7 +532,7 @@ internal sealed class ViewerConnection
             return;
         }
 
-        if (_server.State == StreamingState.Stopped || Mode != VideoMode.H264)
+        if (_server.State == StreamingState.Stopped || !UsesWebRtc)
         {
             return; // no session is wanted now; one is offered when it is
         }
@@ -506,9 +541,22 @@ internal sealed class ViewerConnection
         RestartPeer("the viewer asked for a new one");
     }
 
+    /// <summary>A video mode, for the log: "H.264 over WebRTC".</summary>
+    private static string Describe(VideoMode mode) => mode switch
+    {
+        VideoMode.Jpeg => "JPEG pictures",
+        VideoMode.Vp8 => "VP8 over WebRTC",
+        _ => "H.264 over WebRTC",
+    };
+
     /// <summary>What this viewer wants to be sent from now on.</summary>
     private void HandleSelect(SelectRequest request)
     {
+        if (request.Video == VideoMode.Vp8 && Vp8Support.Problem is { } vp8Problem)
+        {
+            throw new RefusedException($"select: VP8 cannot be encoded on the capture PC: {vp8Problem}.");
+        }
+
         List<EncodedStream> added;
         lock (_selectionLock)
         {
@@ -524,11 +572,12 @@ internal sealed class ViewerConnection
         string rate = request.MaxFps is { } fps ? FormattableString.Invariant($", at most {fps:0.##} JPEG pictures a second") : string.Empty;
         Log.Debug($"Client {Name} selected {streams}{(request.Audio ? " with audio" : " without audio")}{rate}.");
 
-        // A viewer that changes how it gets its video gets a WebRTC session, or loses it, now.
+        // A viewer that changes how it gets its video gets a WebRTC session, or loses it, or gets
+        // one in the other codec, now.
         int mode = request.Video is { } video ? (int)video : -1;
         if (Interlocked.Exchange(ref _ownMode, mode) != mode)
         {
-            Log.Info($"Client {Name} {(request.Video is null ? "follows the capture client's video method" : $"gets {(request.Video == VideoMode.Jpeg ? "JPEG pictures" : "H.264 over WebRTC")}, whatever the others get")}.");
+            Log.Info($"Client {Name} {(request.Video is { } chosen ? $"gets {Describe(chosen)}, whatever the others get" : "follows the capture client's video method")}.");
             TryReconcile();
             _server.NotifyChanged();
             return;
@@ -543,10 +592,11 @@ internal sealed class ViewerConnection
         else
         {
             // A stream this viewer has not been receiving can only be decoded from a key frame.
+            WebRtcPeer? current = _peer;
             foreach (EncodedStream source in added)
             {
-                _peer?.WaitForKeyFrame(source.Id);
-                source.RequestKeyFrame();
+                current?.WaitForKeyFrame(source.Id);
+                RequestKeyFrame(current, source);
             }
         }
 

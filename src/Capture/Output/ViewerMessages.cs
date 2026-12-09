@@ -71,7 +71,12 @@ internal sealed record StreamingInfo(StreamingState State, int Viewers, int Clie
 internal sealed record YouInfo(string? Name, PersonRole Role);
 
 /// <param name="BitrateKbps">The H.264 bit rate set for every stream; null when each stream's is worked out from its size and frame rate (each source says what it is).</param>
-internal sealed record VideoInfo(VideoMode Mode, int FrameRate, int JpegQuality, int? BitrateKbps = null);
+/// <param name="Modes">The video modes a viewer may choose: h264, vp8 (unless VP8 cannot be encoded on this PC, <see cref="Vp8Support"/>) and jpeg.</param>
+internal sealed record VideoInfo(VideoMode Mode, int FrameRate, int JpegQuality, int? BitrateKbps = null, IReadOnlyList<VideoMode>? Modes = null)
+{
+    /// <summary>The video modes this PC offers: VP8 only when libvpx loads.</summary>
+    public static IReadOnlyList<VideoMode> Offered { get; } = Vp8Support.Problem is null ? [VideoMode.H264, VideoMode.Vp8, VideoMode.Jpeg] : [VideoMode.H264, VideoMode.Jpeg];
+}
 
 /// <summary>One video stream: a screen, the whole desktop, or a camera.</summary>
 /// <param name="Id">"screen1", "screen2", ..., "desktop", or "camera", "camera2" and so on.</param>

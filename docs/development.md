@@ -57,6 +57,21 @@ capture test puts this PC's own screens together on the GPU and checks the pictu
 `./tests/EndToEnd.ps1` runs two capture clients side by side, `--gpu-path on` and `off`, and
 compares their videos in the viewer.
 
+VP8 for viewers is tested with the libvpx the program ships: the tests project references
+SIPSorceryMedia.Encoders too, for its VP8 decoder (which hands pictures over as BGR) and so that
+vpxmd.dll is beside the tests. `Vp8EncoderTests` check the structs `Interop/Vpx.cs` declares
+against the package's generated bindings (a new libvpx would fail there first), NV12 to I420 and
+the BT.709 to BT.601 conversion against the two matrices worked out exactly, and that the
+encoder's frames decode to its picture; `Vp8LiveEncoderTests` run a pipeline (no H.264 while only
+VP8 is wanted, the retune rules on a moved clock, key frames, the redactions and PAUSED card in the
+decoded VP8, a recording that stays H.264, a VP8 encoder that falls behind);
+`Vp8PacketizerTests` the RFC 7741 payloads; and `WebRtcVp8Tests`, with stand-in browsers that take
+VP8 or H.264, the offers, a VP8 and an H.264 viewer at once, key frames asked of the VP8 encoder,
+and the VP8 encoder following the slowest VP8 viewer. `./tests/EndToEnd.ps1` plays every screen in
+VP8 in Edge beside an H.264 window, makes one Edge window say it cannot receive H.264 (by replacing
+`RTCRtpReceiver.getCapabilities`) to see it take VP8 by itself, and checks the recording is H.264
+at full size. A browser that really cannot play H.264 has not been tried.
+
 The audio mixer is tested with stand-in devices (which devices are open when, default-device
 entries, refusals, slow devices, devices that stop or will not open, the mix itself) and with
 this PC's real devices: every connected device is recorded at once. Its timing is tested on a

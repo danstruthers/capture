@@ -16,7 +16,7 @@ export class Session {
     this.socket = null;
     this.socketOpened = false;
     this.openedAt = 0;
-    this.lastStateAt = 0; // performance.now() of the last state, to notice a connection gone silent
+    this.lastMessageAt = 0; // performance.now() of the last text message to arrive, to notice a connection gone silent
     this.bytesReceived = 0;
     this.signaling = Promise.resolve(); // text messages, handled strictly one after another
 
@@ -25,10 +25,10 @@ export class Session {
     this.lastSelection = '';  // the last select message sent, as JSON
     this.requests = new SessionRequests();
 
-    /** H.264 mode: the WebRTC connection; see acceptOffer and closePeer. */
+    /** H.264 and VP8 mode: the WebRTC connection; see acceptOffer and closePeer. */
     this.rtc = Session.noRtc();
 
-    /** H.264 mode: why the last WebRTC session failed, and the request for a new one; see webrtcFailed. */
+    /** H.264 and VP8 mode: why the last WebRTC session failed, and the request for a new one; see webrtcFailed. */
     this.rtcFailure = null;  // {reason, session}: shown until a new session is up
     this.rtcRetryTimer = 0;
     this.rtcAttempts = 0;    // failures in a row, for the backoff

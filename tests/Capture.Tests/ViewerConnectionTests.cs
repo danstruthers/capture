@@ -372,7 +372,7 @@ public sealed class ViewerConnectionTests : IDisposable
     }
 
     [Theory]
-    [InlineData("""{"type":"select","video":"vp8"}""")]
+    [InlineData("""{"type":"select","video":"av1"}""")]
     [InlineData("""{"type":"select","video":1}""")]
     public void A_video_mode_that_does_not_exist_is_refused(string message)
     {

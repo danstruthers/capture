@@ -10,8 +10,8 @@ namespace Capture.Tests;
 
 /// <summary>
 /// A SIPSorcery peer on 127.0.0.1 in a browser's place: it answers a viewer's offer with an audio
-/// track that takes Opus and G.711, or G.711 only, and as many H.264 video tracks as asked, trades
-/// ICE candidates over the viewer's socket, and keeps the audio and video packets it receives.
+/// track that takes Opus and G.711, or G.711 only, and as many H.264 (or VP8) video tracks as asked,
+/// trades ICE candidates over the viewer's socket, and keeps the audio and video packets it receives.
 /// </summary>
 internal sealed class StandInBrowser : IDisposable
 {
@@ -23,8 +23,9 @@ internal sealed class StandInBrowser : IDisposable
 
     /// <param name="takesOpus">Whether its audio track takes Opus as well as G.711.</param>
     /// <param name="audio">Whether it has an audio track at all.</param>
-    /// <param name="videoTracks">How many H.264 tracks it receives: as many as the offer has.</param>
-    public StandInBrowser(bool takesOpus = true, bool audio = true, int videoTracks = 0)
+    /// <param name="videoTracks">How many video tracks it receives: as many as the offer has.</param>
+    /// <param name="videoCodec">What its video tracks take: H.264 unless VP8 is given.</param>
+    public StandInBrowser(bool takesOpus = true, bool audio = true, int videoTracks = 0, VideoCodecsEnum videoCodec = VideoCodecsEnum.H264)
     {
         if (audio)
         {
@@ -36,18 +37,26 @@ internal sealed class StandInBrowser : IDisposable
 
         for (int i = 0; i < videoTracks; i++)
         {
-            _peer.addTrack(new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.H264, 96, 90000, "packetization-mode=1"), MediaStreamStatusEnum.RecvOnly));
+            VideoFormat format = videoCodec == VideoCodecsEnum.VP8 ? new VideoFormat(VideoCodecsEnum.VP8, 96, 90000) : new VideoFormat(VideoCodecsEnum.H264, 96, 90000, "packetization-mode=1");
+            _peer.addTrack(new MediaStreamTrack(format, MediaStreamStatusEnum.RecvOnly));
         }
 
         _peer.OnRtpPacketReceived += (_, media, packet) => (media == SDPMediaTypesEnum.audio ? _audio : _video).Add(packet);
     }
+
+    /// <summary>The SDP of the offer it last answered.</summary>
+    public string? OfferSdp { get; private set; }
+
+    /// <summary>The SDP of its last answer.</summary>
+    public string? AnswerSdp { get; private set; }
 
     /// <summary>Answers the offer, and returns once both sides of the session are connected.</summary>
     public void Connect(ViewerConnection connection, FakeViewerSocket socket)
     {
         JsonElement offer = socket.NextOfType("offer");
         int session = offer.GetProperty("session").GetInt32();
-        Assert.Equal(SetDescriptionResultEnum.OK, _peer.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = offer.GetProperty("sdp").GetString() }));
+        OfferSdp = offer.GetProperty("sdp").GetString();
+        Assert.Equal(SetDescriptionResultEnum.OK, _peer.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = OfferSdp }));
 
         _peer.onicecandidate += candidate =>
         {
@@ -59,6 +68,7 @@ internal sealed class StandInBrowser : IDisposable
 
         RTCSessionDescriptionInit answer = _peer.createAnswer();
         _peer.setLocalDescription(answer).GetAwaiter().GetResult();
+        AnswerSdp = answer.sdp;
         connection.HandleMessage(JsonSerializer.Serialize(new { type = "answer", sdp = answer.sdp, session }));
 
         // The capture client's candidates, as they come.

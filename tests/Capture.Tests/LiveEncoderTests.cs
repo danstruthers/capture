@@ -75,13 +75,13 @@ public sealed unsafe class LiveEncoderTests
         pipeline.SetLiveTarget(100_000);
         Thread.Sleep(300);
         Assert.Equal(300_000, pipeline.LiveConfig?.BitrateBps);
-        time.Advance(LiveEncoder.RetuneDown);
+        time.Advance(LiveBitrate.Down);
         Assert.True(SpinWait.SpinUntil(() => pipeline.LiveConfig?.BitrateBps == 100_000, Patience), "the live encoder did not follow the lower bit rate");
         Assert.Equal((TestFrames.Width / 2, TestFrames.Height / 2), (pipeline.LiveConfig!.Width, pipeline.LiveConfig.Height));
         AssertDecodesAt(live, TestFrames.Width / 2, TestFrames.Height / 2);
 
         // A small change is not worth a new encoder.
-        time.Advance(LiveEncoder.RetuneUp);
+        time.Advance(LiveBitrate.Up);
         pipeline.SetLiveTarget(110_000);
         Thread.Sleep(300);
         Assert.Equal(100_000, pipeline.LiveConfig?.BitrateBps);

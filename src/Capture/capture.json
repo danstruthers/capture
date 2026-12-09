@@ -84,7 +84,8 @@
   // "maxHeight" do not apply to the cameras.
   // "cameraMaxHeight": 1080,
 
-  // How viewers get video: "h264" (WebRTC) or "jpeg" (pictures over the WebSocket).
+  // How viewers get video: "h264" (WebRTC), "vp8" (WebRTC, for browsers that cannot play H.264)
+  // or "jpeg" (pictures over the WebSocket). Recordings are H.264 whichever it is.
   // "videoMode": "h264",
 
   // What the audio is: "microphone", "desktop" (what the PC is playing), "both" or "none", meaning

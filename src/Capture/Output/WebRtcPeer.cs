@@ -35,32 +35,69 @@ internal sealed record CongestionSettings(bool Enabled = true, double ForcedLoss
     public CongestionSettings For(bool viewerOnThisPc) => viewerOnThisPc && Enabled && !ThisPcToo ? this with { Enabled = false } : this;
 }
 
+/// <summary>The video codec of a viewer's WebRTC session: one for all its tracks, offered alone.</summary>
+internal enum WebRtcVideoCodec
+{
+    /// <summary>H.264, from the stream's own encoder (the recording's) or its live encoder for slow networks.</summary>
+    H264,
+
+    /// <summary>VP8, from the stream's VP8 encoder for viewers (<see cref="VideoMode.Vp8"/>).</summary>
+    Vp8,
+}
+
+/// <summary>Which of a stream's encodings a frame is, or a key frame is asked of.</summary>
+internal enum VideoEncoding
+{
+    /// <summary>H.264 of the stream's own encoder, as it is recorded.</summary>
+    Full,
+
+    /// <summary>H.264 of the stream's live encoder for viewers on slow networks (<see cref="VideoPipeline.SetLiveTarget"/>).</summary>
+    Reduced,
+
+    /// <summary>VP8 of the stream's VP8 encoder, for viewers that get VP8 (<see cref="VideoPipeline.SetVp8Target"/>).</summary>
+    Vp8,
+}
+
 /// <summary>How one stream reaches one WebRTC viewer, for the state (<see cref="StateMessage.WebRtc"/>).</summary>
 /// <param name="Source">The stream's id.</param>
 /// <param name="EstimateKbps">How much of the viewer's network is this stream's, in kbit/s: its share of the estimate.</param>
-/// <param name="Reduced">Whether the viewer gets the stream from a live encoder for slow networks, rather than as it is recorded.</param>
+/// <param name="Reduced">
+/// Whether the viewer gets less than the stream as it is recorded: in H.264, from a live encoder for
+/// slow networks; in VP8, at a lower bit rate than the stream's own, as its VP8 encoder follows the
+/// slowest of its viewers' networks.
+/// </param>
 /// <param name="Width">The size of what it gets.</param>
 /// <param name="Height">The size of what it gets.</param>
 /// <param name="FrameRate">The frame rate of what it gets.</param>
 /// <param name="BitrateKbps">The bit rate of what it gets, in kbit/s.</param>
-internal sealed record WebRtcStreamInfo(string Source, int EstimateKbps, bool Reduced, int Width, int Height, int FrameRate, int BitrateKbps);
+/// <param name="Codec">What it gets: H.264 or VP8.</param>
+internal sealed record WebRtcStreamInfo(string Source, int EstimateKbps, bool Reduced, int Width, int Height, int FrameRate, int BitrateKbps, WebRtcVideoCodec Codec = WebRtcVideoCodec.H264);
 
 /// <summary>
-/// One viewer's WebRTC session, offered from this side: one H.264 video track per stream, and an
-/// audio track that offers Opus at 48 kHz and, for a browser that does not take that, G.711 mu-law
-/// at 8 kHz (<see cref="WebRtcAudio"/>). The browser's answer chooses, and the session is sent only
-/// packets of the codec it chose. Each video track gets its own payload type, which is what ties
-/// the browser's tracks (known to it by mid) back to the streams.
+/// One viewer's WebRTC session, offered from this side: one video track per stream, all H.264 or
+/// all VP8 (<see cref="Codec"/>; the offer has that codec only), and an audio track that offers Opus
+/// at 48 kHz and, for a browser that does not take that, G.711 mu-law at 8 kHz
+/// (<see cref="WebRtcAudio"/>). The browser's answer chooses, and the session is sent only packets
+/// of the codec it chose. Each video track gets its own payload type, which is what ties the
+/// browser's tracks (known to it by mid) back to the streams.
+/// <para>
+/// An H.264 session carries the stream's own encoder, or its live encoder for slow networks
+/// (<see cref="TrackSwitch"/>, below). A VP8 session carries the stream's one VP8 encoder, whose bit
+/// rate follows the slowest of its VP8 viewers (<see cref="Vp8TargetBps"/>): a VP8 track never
+/// switches, and only waits for a key frame when it has to start afresh. Key frames asked for a VP8
+/// track are always the VP8 encoder's, never the recording's.
+/// </para>
 /// <para>
 /// Congestion control (unless turned off): what the browser reports about the video it receives
 /// (RTCP receiver reports: the share of packets lost, and the round trip) drives an estimate of
 /// what its network takes (<see cref="CongestionController"/>). The video goes out paced to it
 /// (<see cref="VideoPacer"/>): a frame that would wait too long is dropped, and its track waits for
 /// a key frame, which is asked for. When the network cannot take the streams as they are
-/// recorded, each track goes over to the stream's live encoder
+/// recorded, each track of an H.264 session goes over to the stream's live encoder
 /// (<see cref="VideoPipeline.SetLiveTarget"/>) at its next key frame, and back at a key frame of
 /// the full stream once the network has recovered (<see cref="TrackSwitch"/>); the server works
-/// out from <see cref="LiveTargets"/> what each live encoder should make.
+/// out from <see cref="LiveTargets"/> what each live encoder should make, and from
+/// <see cref="Vp8TargetBps"/> what each VP8 encoder should.
 /// </para>
 /// <para>
 /// Threads: SIPSorcery raises connection events and RTCP reports on its own threads; video and
@@ -86,7 +123,7 @@ internal sealed class WebRtcPeer
     /// <summary>The least time between two key frames asked of a stream's own encoder for one track: they cost the recording.</summary>
     private static readonly TimeSpan FullKeyFrameInterval = TimeSpan.FromSeconds(2);
 
-    /// <summary>The least time between two key frames asked of a live encoder for one track.</summary>
+    /// <summary>The least time between two key frames asked of a live encoder, or the VP8 encoder, for one track.</summary>
     private static readonly TimeSpan LiveKeyFrameInterval = TimeSpan.FromMilliseconds(500);
 
     /// <summary>NTP time (RFC 3550's sender and receiver reports) counts from here.</summary>
@@ -98,7 +135,7 @@ internal sealed class WebRtcPeer
     private readonly bool _hasAudio;
     private readonly string _viewer;
     private readonly Action<string> _signal;
-    private readonly Action<string, bool> _requestKeyFrame;
+    private readonly Action<string, VideoEncoding> _requestKeyFrame;
     private readonly object _sendLock = new();
     private readonly List<string> _earlyCandidates = [];
     private readonly uint _audioTimestampBase = (uint)Random.Shared.Next();
@@ -118,12 +155,14 @@ internal sealed class WebRtcPeer
     /// <param name="session">The session's number among the viewer's (see <see cref="OfferMessage"/>).</param>
     /// <param name="viewer">Names the viewer in the log.</param>
     /// <param name="signal">Sends a text message (the offer, an ICE candidate) to the viewer.</param>
+    /// <param name="h264Parameters">The H.264 format's parameters in the offer (fmtp); not used for VP8.</param>
     /// <param name="requestKeyFrame">
-    /// Asks the stream with this id for a key frame: of its own encoder (false) or of its live
-    /// encoder (true). Looked up when asked rather than kept: a stream can be replaced while this
-    /// session goes on, when this viewer does not watch it.
+    /// Asks the stream with this id for a key frame: of its own encoder, its live encoder or its VP8
+    /// encoder. Looked up when asked rather than kept: a stream can be replaced while this session
+    /// goes on, when this viewer does not watch it.
     /// </param>
     /// <param name="congestion">Whether, and how, it copes with a slow network; as it is unless given.</param>
+    /// <param name="codec">The video codec it offers, alone: H.264 unless given.</param>
     public WebRtcPeer(
         int session,
         IReadOnlyList<EncodedStream> sources,
@@ -132,10 +171,12 @@ internal sealed class WebRtcPeer
         string h264Parameters,
         string viewer,
         Action<string> signal,
-        Action<string, bool> requestKeyFrame,
-        CongestionSettings? congestion = null)
+        Action<string, VideoEncoding> requestKeyFrame,
+        CongestionSettings? congestion = null,
+        WebRtcVideoCodec codec = WebRtcVideoCodec.H264)
     {
         Session = session;
+        Codec = codec;
         _requestKeyFrame = requestKeyFrame;
         _hasAudio = hasAudio;
         _viewer = viewer;
@@ -147,7 +188,10 @@ internal sealed class WebRtcPeer
         int payloadType = FirstVideoPayloadType;
         foreach (EncodedStream source in sources)
         {
-            var track = new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.H264, payloadType, VideoClockRate, h264Parameters), MediaStreamStatusEnum.SendOnly);
+            VideoFormat format = codec == WebRtcVideoCodec.Vp8
+                ? new VideoFormat(VideoCodecsEnum.VP8, payloadType, VideoClockRate)
+                : new VideoFormat(VideoCodecsEnum.H264, payloadType, VideoClockRate, h264Parameters);
+            var track = new MediaStreamTrack(format, MediaStreamStatusEnum.SendOnly);
             _connection.addTrack(track);
             _videos[source.Id] = new VideoTrack(source, track, payloadType);
             _sourceByPayloadType[payloadType] = source.Id;
@@ -197,6 +241,9 @@ internal sealed class WebRtcPeer
     /// <summary>The session's number among the viewer's.</summary>
     public int Session { get; }
 
+    /// <summary>The video codec of every track of the session.</summary>
+    public WebRtcVideoCodec Codec { get; }
+
     /// <summary>What the viewer's network is reckoned to take, in bits per second; null without congestion control.</summary>
     internal long? EstimateBps
     {
@@ -221,7 +268,7 @@ internal sealed class WebRtcPeer
     /// <summary>The SSRC of the track of a stream, which the browser's reports about it name.</summary>
     internal uint SsrcOf(string sourceId) => _videos[sourceId].Track.Ssrc;
 
-    /// <summary>The H.264 payload type of each video section of an SDP description, by the section's media id (mid).</summary>
+    /// <summary>The H.264 or VP8 payload type of each video section of an SDP description, by the section's media id (mid).</summary>
     internal static Dictionary<string, int> VideoPayloadTypesByMid(string sdp)
     {
         var result = new Dictionary<string, int>();
@@ -251,7 +298,8 @@ internal sealed class WebRtcPeer
             {
                 mid = line["a=mid:".Length..].Trim();
             }
-            else if (payloadType is null && line.StartsWith("a=rtpmap:", StringComparison.Ordinal) && line.Contains(" H264/", StringComparison.OrdinalIgnoreCase))
+            else if (payloadType is null && line.StartsWith("a=rtpmap:", StringComparison.Ordinal)
+                && (line.Contains(" H264/", StringComparison.OrdinalIgnoreCase) || line.Contains(" VP8/", StringComparison.OrdinalIgnoreCase)))
             {
                 int space = line.IndexOf(' ');
                 if (int.TryParse(line.AsSpan("a=rtpmap:".Length, space - "a=rtpmap:".Length), out int value))
@@ -315,14 +363,19 @@ internal sealed class WebRtcPeer
     public void AddIceCandidate(RTCIceCandidateInit candidate) => _connection.addIceCandidate(candidate);
 
     /// <summary>
-    /// Sends a frame of a stream: of its own encoder, or (<paramref name="reduced"/>) of its live
-    /// encoder for slow networks. Nothing goes out on a track until it has had a key frame, and a
-    /// track carries one of the two at a time (<see cref="TrackSwitch"/>). With congestion control
-    /// the frame is queued for the pacing thread.
+    /// Sends a frame of a stream: in an H.264 session, of its own encoder (<see cref="VideoEncoding.Full"/>)
+    /// or of its live encoder for slow networks (<see cref="VideoEncoding.Reduced"/>); in a VP8
+    /// session, of its VP8 encoder (<see cref="VideoEncoding.Vp8"/>). A frame of the other codec is
+    /// not this session's, and is ignored. Nothing goes out on a track until it has had a key frame,
+    /// and an H.264 track carries one of its two encodings at a time (<see cref="TrackSwitch"/>).
+    /// With congestion control the frame is queued for the pacing thread.
     /// </summary>
-    public void SendVideo(string sourceId, EncodedVideoFrame frame, bool reduced = false)
+    public void SendVideo(string sourceId, EncodedVideoFrame frame, VideoEncoding encoding = VideoEncoding.Full)
     {
-        if (!_connected || !_videos.TryGetValue(sourceId, out VideoTrack? video) || video.Stream is not { } stream || (reduced && _congestion is null))
+        bool vp8 = encoding == VideoEncoding.Vp8;
+        bool reduced = encoding == VideoEncoding.Reduced;
+        if (!_connected || !_videos.TryGetValue(sourceId, out VideoTrack? video) || video.Stream is not { } stream
+            || vp8 != (Codec == WebRtcVideoCodec.Vp8) || (reduced && _congestion is null))
         {
             return;
         }
@@ -333,15 +386,18 @@ internal sealed class WebRtcPeer
             {
                 long now = Now;
                 video.OfferedAt = now;
-                switch (video.Switch.Offer(now, reduced, frame.IsKeyFrame, liveRunning: video.Source.LiveConfig is not null))
+
+                // A VP8 track has the one encoding, the VP8 encoder's: its switch never wants the
+                // reduced one, so it only ever sends, or waits for a key frame.
+                switch (video.Switch.Offer(now, reduced, frame.IsKeyFrame, liveRunning: vp8 || video.Source.LiveConfig is not null))
                 {
                     case TrackFrame.Skip:
                         return;
                     case TrackFrame.SkipAskCurrent:
-                        AskForKeyFrame(video, video.Switch.Reduced, now);
+                        AskForKeyFrame(video, Carried(video), now);
                         return;
                     case TrackFrame.SkipAskOther:
-                        AskForKeyFrame(video, reduced, now);
+                        AskForKeyFrame(video, encoding, now);
                         return;
                     case TrackFrame.Switch:
                         _pacer?.Purge(sourceId);
@@ -350,7 +406,7 @@ internal sealed class WebRtcPeer
                 }
 
                 uint timestamp = video.RtpTimestamp(frame.Timestamp);
-                IEnumerable<(byte[] Payload, bool Marker)> packets = H264Packetizer.Packetize(frame.Data);
+                IEnumerable<(byte[] Payload, bool Marker)> packets = vp8 ? Vp8Packetizer.Packetize(frame.Data, video.NextPictureId()) : H264Packetizer.Packetize(frame.Data);
                 if (_pacer is null)
                 {
                     foreach ((byte[] payload, bool marker) in packets)
@@ -362,7 +418,7 @@ internal sealed class WebRtcPeer
                 {
                     // Too much waits already: the track starts again from a key frame.
                     video.Switch.WaitingForKeyFrame = true;
-                    AskForKeyFrame(video, video.Switch.Reduced, now);
+                    AskForKeyFrame(video, Carried(video), now);
                 }
                 else
                 {
@@ -431,19 +487,40 @@ internal sealed class WebRtcPeer
 
     /// <summary>
     /// For each stream this viewer receives and should get reduced: the stream, and the bit rate its
-    /// share of the viewer's network takes. Empty without congestion control.
+    /// share of the viewer's network takes. Empty without congestion control, and in a VP8 session
+    /// (<see cref="Vp8TargetBps"/>).
     /// </summary>
     public IReadOnlyList<(EncodedStream Source, int BitrateBps)> LiveTargets()
     {
         lock (_sendLock)
         {
-            if (_congestion is null || !_connected)
+            if (_congestion is null || !_connected || Codec != WebRtcVideoCodec.H264)
             {
                 return [];
             }
 
             long now = Now;
             return [.. Received(now).Where(video => video.Switch.WantsReduced).Select(video => (video.Source, (int)ShareBps(video, now)))];
+        }
+    }
+
+    /// <summary>
+    /// What the VP8 encoder of a stream should make for this viewer, in a VP8 session: the stream's
+    /// share of what the viewer's network takes, never more than the stream's own bit rate; the
+    /// stream's own without congestion control, or before the session has connected. The server
+    /// gives each stream's VP8 encoder the lowest of its viewers'.
+    /// </summary>
+    public int Vp8TargetBps(EncodedStream source)
+    {
+        int own = source.Config.BitrateBps;
+        lock (_sendLock)
+        {
+            if (_congestion is null || !_connected || !_videos.TryGetValue(source.Id, out VideoTrack? video) || video.Source != source)
+            {
+                return own;
+            }
+
+            return (int)Math.Min(own, ShareBps(video, Now));
         }
     }
 
@@ -461,8 +538,11 @@ internal sealed class WebRtcPeer
             var streams = new List<WebRtcStreamInfo>();
             foreach (VideoTrack video in _connected ? Received(now) : [])
             {
-                H264EncoderConfig config = video.Switch.Reduced && video.Source.LiveConfig is { } live ? live : video.Source.Config;
-                streams.Add(new WebRtcStreamInfo(video.Source.Id, (int)(ShareBps(video, now) / 1000), video.Switch.Reduced, config.Width, config.Height, config.Fps, config.BitrateBps / 1000));
+                H264EncoderConfig full = video.Source.Config;
+                (H264EncoderConfig config, bool reduced) = Codec == WebRtcVideoCodec.Vp8
+                    ? video.Source.Vp8Config is { } vp8 ? (vp8, vp8.BitrateBps < full.BitrateBps) : (full, false)
+                    : video.Switch.Reduced && video.Source.LiveConfig is { } live ? (live, true) : (full, video.Switch.Reduced);
+                streams.Add(new WebRtcStreamInfo(video.Source.Id, (int)(ShareBps(video, now) / 1000), reduced, config.Width, config.Height, config.Fps, config.BitrateBps / 1000, Codec));
             }
 
             return streams;
@@ -506,14 +586,14 @@ internal sealed class WebRtcPeer
                 Log.Debug($"Client {_viewer} requested a key frame of {video.Source.Id}.");
                 lock (_sendLock)
                 {
-                    if (_congestion is null)
+                    if (_congestion is null && Codec == WebRtcVideoCodec.H264)
                     {
-                        _requestKeyFrame(video.Source.Id, false);
+                        _requestKeyFrame(video.Source.Id, VideoEncoding.Full);
                     }
                     else
                     {
-                        // Of the encoder the track carries; no more often than a viewer that drops frames asks, as each costs the recording a key frame.
-                        AskForKeyFrame(video, video.Switch.Reduced, Now);
+                        // Of the encoder the track carries; no more often than a viewer that drops frames asks, as each costs the recording (or the VP8 viewers) a key frame.
+                        AskForKeyFrame(video, Carried(video), Now);
                     }
                 }
             }
@@ -642,12 +722,14 @@ internal sealed class WebRtcPeer
                 _pacer.RateBps = PacingRate(now);
             }
 
-            foreach (VideoTrack video in _videos.Values)
+            // An H.264 track goes over to the reduced encoding, or back; a VP8 track has the one,
+            // whose bit rate follows the estimate (Vp8TargetBps).
+            foreach (VideoTrack video in Codec == WebRtcVideoCodec.H264 ? _videos.Values : Enumerable.Empty<VideoTrack>())
             {
                 if (video.Switch.WantsReduced != congestion.Reduced)
                 {
                     video.Switch.WantsReduced = congestion.Reduced;
-                    AskForKeyFrame(video, congestion.Reduced, now);
+                    AskForKeyFrame(video, congestion.Reduced ? VideoEncoding.Reduced : VideoEncoding.Full, now);
                     changed = true;
                 }
             }
@@ -695,28 +777,38 @@ internal sealed class WebRtcPeer
 
     private double PacingRate(long now) => VideoPacer.PacingFactor * VideoBudget(now);
 
-    /// <summary>Asks for a key frame of one of a track's two encodings, unless one was asked for lately. Under <c>_sendLock</c>.</summary>
-    private void AskForKeyFrame(VideoTrack video, bool reduced, long now)
+    /// <summary>The encoding a track carries now: the VP8 encoder's in a VP8 session, otherwise the full or the reduced H.264. Under <c>_sendLock</c>.</summary>
+    private VideoEncoding Carried(VideoTrack video) =>
+        Codec == WebRtcVideoCodec.Vp8 ? VideoEncoding.Vp8 : video.Switch.Reduced ? VideoEncoding.Reduced : VideoEncoding.Full;
+
+    /// <summary>
+    /// Asks for a key frame of one of a stream's encodings for a track, unless one was asked for
+    /// lately: of the recording's encoder at most every <see cref="FullKeyFrameInterval"/>, of an
+    /// encoder that serves only viewers (the live and VP8 encoders) every <see cref="LiveKeyFrameInterval"/>.
+    /// Under <c>_sendLock</c>.
+    /// </summary>
+    private void AskForKeyFrame(VideoTrack video, VideoEncoding encoding, long now)
     {
-        long askedAt = reduced ? video.LiveKeyFrameAskedAt : video.FullKeyFrameAskedAt;
-        if (now - askedAt < (reduced ? LiveKeyFrameInterval : FullKeyFrameInterval).Ticks)
+        bool full = encoding == VideoEncoding.Full;
+        long askedAt = full ? video.FullKeyFrameAskedAt : video.LiveKeyFrameAskedAt;
+        if (now - askedAt < (full ? FullKeyFrameInterval : LiveKeyFrameInterval).Ticks)
         {
             return;
         }
 
-        if (reduced)
-        {
-            video.LiveKeyFrameAskedAt = now;
-        }
-        else
+        if (full)
         {
             video.FullKeyFrameAskedAt = now;
         }
+        else
+        {
+            video.LiveKeyFrameAskedAt = now;
+        }
 
-        _requestKeyFrame(video.Source.Id, reduced);
+        _requestKeyFrame(video.Source.Id, encoding);
     }
 
-    /// <summary>Logs that a track went over to the other encoding: once each way, not at each change of bit rate. Under <c>_sendLock</c>.</summary>
+    /// <summary>Logs that an H.264 track went over to the other encoding: once each way, not at each change of bit rate. Under <c>_sendLock</c>.</summary>
     private void LogSwitch(VideoTrack video, long now)
     {
         string id = video.Source.Id;
@@ -792,6 +884,7 @@ internal sealed class WebRtcPeer
     private sealed class VideoTrack(EncodedStream source, MediaStreamTrack track, int payloadType)
     {
         private long _lastRtpTime = long.MinValue;
+        private int _pictureId = Random.Shared.Next(Vp8Packetizer.PictureIdModulo); // VP8 only: RFC 7741 lets it start anywhere
 
         /// <summary>The stream the track carries: this one, not one put in its place since.</summary>
         public EncodedStream Source { get; } = source;
@@ -808,7 +901,11 @@ internal sealed class WebRtcPeer
         /// <summary>A random offset, in 90 kHz units, added to every RTP timestamp of the track, as RTP asks.</summary>
         public uint TimestampBase { get; } = (uint)Random.Shared.Next();
 
-        /// <summary>Which encoding of the stream it carries, and whether it waits for a key frame. Under <c>_sendLock</c>.</summary>
+        /// <summary>
+        /// Which encoding of the stream it carries, and whether it waits for a key frame. Under
+        /// <c>_sendLock</c>. A VP8 track's never switches: it carries the VP8 encoder's frames only,
+        /// and congestion control never asks it for the reduced encoding.
+        /// </summary>
         public TrackSwitch Switch { get; } = new();
 
         /// <summary>When a frame of the stream was last offered for the viewer (it receives the stream); under <c>_sendLock</c>.</summary>
@@ -817,8 +914,16 @@ internal sealed class WebRtcPeer
         /// <summary>When a key frame was last asked of the stream's own encoder for this track; under <c>_sendLock</c>.</summary>
         public long FullKeyFrameAskedAt { get; set; } = long.MinValue / 2;
 
-        /// <summary>When a key frame was last asked of the stream's live encoder for this track; under <c>_sendLock</c>.</summary>
+        /// <summary>When a key frame was last asked of the stream's live encoder (or, for a VP8 track, its VP8 encoder) for this track; under <c>_sendLock</c>.</summary>
         public long LiveKeyFrameAskedAt { get; set; } = long.MinValue / 2;
+
+        /// <summary>The VP8 picture ID of the next frame (<see cref="Vp8Packetizer"/>), going round at 2^15. Under <c>_sendLock</c>.</summary>
+        public int NextPictureId()
+        {
+            int id = _pictureId;
+            _pictureId = (_pictureId + 1) % Vp8Packetizer.PictureIdModulo;
+            return id;
+        }
 
         /// <summary>
         /// The RTP time of a frame captured at <paramref name="captureTime"/> (session clock): the

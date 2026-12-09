@@ -1,27 +1,36 @@
-// A state from the capture client: what it says it is doing. Applying one takes four steps, each
-// its own function: logging what changed, settling this window's requests, forgetting choices
-// about streams that are gone, and stopping media that is no longer wanted. The page is then drawn
-// from the new state.
+// A state from the capture client: what it says it is doing. Applying one takes five steps, each
+// its own function: choosing this window's own video method where the capture client's will not
+// do here, logging what changed, settling this window's requests, forgetting choices about
+// streams that are gone, and stopping media that is no longer wanted. The page is then drawn from
+// the new state.
 
 import { refreshRecordings } from './controls.js';
 import { camerasOf, describeCameraChanges } from './cameras.js';
+import { receivesH264, vp8InsteadOf } from './codecs.js';
 import { describeAudioSelection, sameMembers } from './devices.js';
 import { log } from './dom.js';
-import { LAYOUT, NO_CAMERA, REDACTION_AUDIO, STOPPED, VIDEO_MODE } from './protocol.js';
+import { LAYOUT, NO_CAMERA, offeredModes, REDACTION_AUDIO, STOPPED, usesWebrtc, VIDEO_MODE, VIDEO_MODE_NAME } from './protocol.js';
 import { ADDED_CAMERA } from './pending-requests.js';
 import { describeSoundPrivacy } from './privacy.js';
 import { invalidate } from './render-scheduler.js';
 import { role } from './role.js';
 import { closeSocketMedia } from './socket-media.js';
 import { clearWebrtcFailure } from './webrtc.js';
-import { closeWindow, deselected, popouts, videoMode } from './watch.js';
+import { closeWindow, deselected, ownVideoMode, popouts, setOwnVideoMode, videoMode } from './watch.js';
+
+/** How the log says a video method. */
+const VIDEO_METHOD = Object.freeze({
+  [VIDEO_MODE.h264]: 'H.264 over WebRTC',
+  [VIDEO_MODE.vp8]: 'VP8 over WebRTC',
+  [VIDEO_MODE.jpeg]: 'JPEG pictures over the WebSocket',
+});
 
 /** Brings the page in line with what the capture client says it is doing. */
 export function applyState(s, state) {
   const previous = s.state;
   s.state = state;
-  s.lastStateAt = performance.now();
 
+  chooseOwnVideoMode(state);
   logChanges(previous, state);
   settleRequests(s, previous, state);
   if (sourcesChanged(previous, state)) {
@@ -51,7 +60,7 @@ function logChanges(previous, state) {
   }
   if (!previous || videoMode(previous) !== mode) {
     // What this window uses: the capture client's mode changing does not change a window that chose its own.
-    log(`Video method: ${mode === VIDEO_MODE.jpeg ? 'JPEG pictures over the WebSocket' : 'H.264 over WebRTC'}`);
+    log(`Video method: ${VIDEO_METHOD[mode] ?? mode}`);
   }
   if (sourcesChanged(previous, state)) {
     log(`Streams: ${state.sources.map((source) => `${source.name} (${source.videoWidth} × ${source.videoHeight})`).join(', ') || 'none'}`);
@@ -150,6 +159,26 @@ function forgetGoneSources(state) {
 }
 
 /**
+ * A window that follows the capture client's video method, in a browser that cannot play H.264,
+ * takes VP8 for itself while the capture client sends H.264 (and offers VP8). A window's own
+ * method that the capture client does not offer (VP8, where libvpx cannot be loaded) gives way:
+ * to JPEG pictures in a browser that cannot play H.264, otherwise to the capture client's method.
+ */
+function chooseOwnVideoMode(state) {
+  if (ownVideoMode !== null && !offeredModes(state).includes(ownVideoMode)) {
+    const instead = receivesH264() === false ? VIDEO_MODE.jpeg : null;
+    log(`The capture client does not offer ${VIDEO_MODE_NAME[ownVideoMode] ?? ownVideoMode}: ${instead ? 'showing JPEG pictures' : 'following its video method'} in this window instead.`, 'error');
+    setOwnVideoMode(instead);
+    return;
+  }
+
+  if (ownVideoMode === null && vp8InsteadOf(state)) {
+    log('This browser cannot play H.264 over WebRTC: showing VP8 in this window instead.', 'error');
+    setOwnVideoMode(VIDEO_MODE.vp8);
+  }
+}
+
+/**
  * The WebRTC session is started and ended by the capture client's offer and close messages, not
  * by the state: a state can be older than an offer that follows it. Only a retry is no longer
  * wanted. The pictures over the socket stop with the state.
@@ -157,7 +186,7 @@ function forgetGoneSources(state) {
 function stopUnwantedMedia(s, state) {
   const streaming = state.streaming.state;
   const mode = videoMode(state);
-  if (streaming === STOPPED || mode !== VIDEO_MODE.h264) {
+  if (streaming === STOPPED || !usesWebrtc(mode)) {
     clearWebrtcFailure(s);
   }
   if (streaming === STOPPED || mode !== VIDEO_MODE.jpeg) {

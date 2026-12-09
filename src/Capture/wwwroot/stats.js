@@ -221,7 +221,7 @@ export function measureSocketMedia(s) {
 }
 
 /**
- * H.264 mode: the WebRTC connection's own statistics, with the sound's only for a window that
+ * H.264 and VP8 mode: the WebRTC connection's own statistics, with the sound's only for a window that
  * plays it (<playsAudio>). Null if the connection goes away meanwhile.
  * @returns {Promise<Measurements|null>}
  */

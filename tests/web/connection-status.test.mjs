@@ -83,7 +83,13 @@ test('H.264 is live once the WebRTC connection is up, and says why when it faile
   assert.equal(describeConnection(connected({ rtcFailure: 'the connection was lost' })).status.text, 'The H.264 stream stopped: the connection was lost. Trying again…');
 
   // A failure is old news once a connection is up again.
-  assert.equal(connectionPhase(connected({ rtcFailure: 'the connection was lost', rtcConnected: true })), 'h264');
+  assert.equal(connectionPhase(connected({ rtcFailure: 'the connection was lost', rtcConnected: true })), 'webrtc');
+});
+
+test('VP8 is live once the WebRTC connection is up, and says so', () => {
+  assert.deepEqual(describeConnection(connected({ mode: 'vp8', rtcConnected: true })).status, { state: 'live', text: 'Live · VP8' });
+  assert.equal(describeConnection(connected({ mode: 'vp8', rtcFailure: 'the connection was lost' })).status.text, 'The VP8 stream stopped: the connection was lost. Trying again…');
+  assert.equal(connectionPhase(connected({ mode: 'vp8' })), 'webrtc');
 });
 
 test('a window connected with a person\'s own token says whose it is, and whether they may only watch', () => {

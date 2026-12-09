@@ -43,13 +43,16 @@ export function formatCount(value) {
   return value === undefined ? EMPTY : value.toLocaleString();
 }
 
-/** A WebRTC codec as people know it: "video/H264" + "profile-level-id=42e01f" is "H.264 Constrained Baseline". */
+/** A WebRTC codec as people know it: "video/H264" + "profile-level-id=42e01f" is "H.264 Constrained Baseline"; "video/VP8" is "VP8". */
 export function describeCodec(codec) {
   if (!codec?.mimeType) {
     return EMPTY;
   }
 
   const name = codec.mimeType.split('/')[1];
+  if (name.toUpperCase() === 'VP8') {
+    return 'VP8';
+  }
   if (name.toUpperCase() === 'H264') {
     const match = /profile-level-id=([0-9a-f]{6})/i.exec(codec.sdpFmtpLine ?? '');
     if (!match) {

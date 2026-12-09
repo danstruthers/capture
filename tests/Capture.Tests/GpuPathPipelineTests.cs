@@ -11,8 +11,8 @@ namespace Capture.Tests;
 /// its picture on the GPU (<see cref="FakeGpuScreen"/>) and the real video processor and encoders:
 /// what the encoder is handed, that the video shows the redactions whichever path a picture took,
 /// that pictures switch between the paths without upsetting the stream, that a failure sends the
-/// stream down the CPU path for good, and that the JPEG pictures and the live encoder get the
-/// pictures too. The hardware encoder is the simulated one (<see cref="AsyncTransformSimulator"/>):
+/// stream down the CPU path for good, and that the JPEG pictures, the live encoder and the VP8
+/// encoder get the pictures too. The hardware encoder is the simulated one (<see cref="AsyncTransformSimulator"/>):
 /// the development PC has none.
 /// </summary>
 [Collection(MediaFoundationCollection.Name)]
@@ -195,6 +195,37 @@ public sealed unsafe class GpuPathPipelineTests
         }
 
         run.Pipeline.SetLiveTarget(null);
+    }
+
+    [FactNeeding(Needs.VideoProcessor | Needs.MediaFoundation)]
+    public void The_vp8_encoder_reads_back_its_own_copy_of_the_GPU_paths_pictures_with_the_redaction()
+    {
+        using GpuDevice device = TestGpu.Hardware();
+        var source = new FakeGpuScreen(device, Screen);
+        using Run run = Start(source, GpuPath.On, (config, _) => H264Encoders.CreateSoftware(config));
+        using var vp8 = new BlockingCollection<EncodedVideoFrame>();
+        run.Pipeline.Vp8FrameEncoded += vp8.Add;
+        run.Pipeline.SetDemand(h264: true, jpeg: false, vp8: true);
+        run.Pipeline.SetVp8Target(500_000);
+
+        run.DecodeAndCheck(20);
+        Assert.True(run.Pipeline.IsOnGpuPath, "with VP8 viewers too, H.264 pictures take the GPU path");
+
+        // The VP8 decoder's colours are full range: white in the box, red beside it, as BT.601 luma.
+        using var decoder = new TestVp8Decoder();
+        int decoded = 0;
+        while (decoded < 10)
+        {
+            Assert.True(vp8.TryTake(out EncodedVideoFrame? frame, Patience), "no video from the VP8 encoder");
+            if ((decoder.Pictures > 0 || frame!.IsKeyFrame) && decoder.Decode(frame!))
+            {
+                decoded++;
+                Assert.InRange(decoder.AverageLuma(InBox.Left, InBox.Top, InBox.Width, InBox.Height), WhiteLuma - 10, 255);
+                Assert.InRange(decoder.AverageLuma(BesideBox.Left, BesideBox.Top, BesideBox.Width, BesideBox.Height), RedLuma - 12, RedLuma + 12);
+            }
+        }
+
+        run.Pipeline.SetVp8Target(null);
     }
 
     private static Run Start(FakeGpuScreen source, GpuPath mode, Func<H264EncoderConfig, EncoderPreference, H264Encoder> createEncoder)

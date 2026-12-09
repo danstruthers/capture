@@ -79,8 +79,24 @@ const MEDIA_HEADER_LENGTH = 10;
 export const STOPPED = 'stopped';
 export const PAUSED = 'paused';
 
-/** video.mode, and a window's own choice of it (VideoMode). */
-export const VIDEO_MODE = Object.freeze({ h264: 'h264', jpeg: 'jpeg' });
+/** video.mode, a window's own choice of it, and video.modes, the ones the capture client offers (VideoMode). */
+export const VIDEO_MODE = Object.freeze({ h264: 'h264', vp8: 'vp8', jpeg: 'jpeg' });
+
+/** A video mode's video as people know it: "H.264", "VP8", "JPEG". */
+export const VIDEO_MODE_NAME = Object.freeze({ [VIDEO_MODE.h264]: 'H.264', [VIDEO_MODE.vp8]: 'VP8', [VIDEO_MODE.jpeg]: 'JPEG' });
+
+/** Whether a video mode's media come over WebRTC (H.264 and VP8), rather than over the WebSocket (JPEG). */
+export function usesWebrtc(mode) {
+  return mode === VIDEO_MODE.h264 || mode === VIDEO_MODE.vp8;
+}
+
+/**
+ * The video modes the capture client offers: the state's video.modes (VP8 only where it can be
+ * encoded); H.264 and JPEG from a capture client that does not say.
+ */
+export function offeredModes(state) {
+  return state?.video?.modes ?? [VIDEO_MODE.h264, VIDEO_MODE.jpeg];
+}
 
 /** layout (ScreenLayout). */
 export const LAYOUT = Object.freeze({ separate: 'separate', desktop: 'desktop' });
@@ -158,7 +174,7 @@ export const REDACTION_SOUND_CHOICES = Object.freeze({ [REDACTION_AUDIO.mute]: '
 export const LAYOUT_CHOICES = Object.freeze({ [LAYOUT.separate]: 'Each screen separately', [LAYOUT.desktop]: 'Whole desktop' });
 
 /** The video method. */
-export const VIDEO_MODE_CHOICES = Object.freeze({ [VIDEO_MODE.h264]: 'H.264 over WebRTC', [VIDEO_MODE.jpeg]: 'JPEG pictures' });
+export const VIDEO_MODE_CHOICES = Object.freeze({ [VIDEO_MODE.h264]: 'H.264 over WebRTC', [VIDEO_MODE.vp8]: 'VP8 over WebRTC', [VIDEO_MODE.jpeg]: 'JPEG pictures' });
 
 /** error.code (ErrorCodes): what kind of error it is. */
 export const ERROR_CODE = Object.freeze({ invalid: 'invalid', webrtc: 'webrtc', refused: 'refused' });
@@ -196,7 +212,7 @@ export function pcmSamples(payload) {
 
 /**
  * What a viewer window wants to be sent: these streams (ids), the sound or not, and how it gets
- * its video ("h264", "jpeg", or null for the capture client's video method). maxFps, if given,
+ * its video ("h264", "vp8", "jpeg", or null for the capture client's video method). maxFps, if given,
  * is the most JPEG pictures of each stream it wants a second (0.1 to 60): the overview of several
  * PCs asks for one, and gets the newest picture each time.
  */

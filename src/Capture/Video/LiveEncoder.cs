@@ -14,7 +14,7 @@ namespace Capture.Video;
 /// <item>It is fed by the pipeline's H.264 thread, which never waits for it: a frame it has no room
 /// for (one waits at most) is dropped.</item>
 /// <item>A new bit rate (<see cref="SetTarget"/>) is taken at most every two seconds when lower,
-/// every five seconds when higher, and only when it differs by a fifth or more; each takes a new encoder,
+/// every five seconds when higher, and only when it differs by a fifth or more (<see cref="LiveBitrate"/>); each takes a new encoder,
 /// which starts with a key frame.</item>
 /// <item>When it is no longer wanted (a target of null) it stops by itself after
 /// <see cref="StopDelay"/>, unless it is wanted again meanwhile; then <see cref="Finished"/>.</item>
@@ -38,15 +38,6 @@ internal sealed unsafe class LiveEncoder : IDisposable
     /// <summary>How long it runs on after it is no longer wanted, in case it is wanted again.</summary>
     public static readonly TimeSpan StopDelay = TimeSpan.FromSeconds(10);
 
-    /// <summary>A new bit rate has to differ from the one in use by at least this share to be taken.</summary>
-    internal const double RetuneShare = 0.2;
-
-    /// <summary>The least time between two changes of bit rate, down...</summary>
-    internal static readonly TimeSpan RetuneDown = TimeSpan.FromSeconds(2);
-
-    /// <summary>... and up.</summary>
-    internal static readonly TimeSpan RetuneUp = TimeSpan.FromSeconds(5);
-
     /// <summary>How often the thread looks at the time when no frames come.</summary>
     private const int IdleCheckMs = 250;
 
@@ -61,11 +52,10 @@ internal sealed unsafe class LiveEncoder : IDisposable
     private readonly BlockingCollection<(ComPtr<IMFSample> Sample, long Timestamp)> _queue = new(boundedCapacity: 1);
     private readonly Thread _thread;
     private readonly object _targetLock = new();
+    private readonly LiveBitrate _bitrate; // the encoding thread's: the bit rate in use
 
     private int? _target;           // under _targetLock
     private DateTimeOffset? _unwantedSince; // under _targetLock
-    private int _applied;           // the encoding thread's: the bit rate in use
-    private DateTimeOffset _appliedAt;
     private volatile H264EncoderSlot? _slot; // made and replaced by the encoding thread; asked for key frames from any
     private VideoConverter? _scaler;
     private (int Width, int Height) _scalerSize;
@@ -100,6 +90,7 @@ internal sealed unsafe class LiveEncoder : IDisposable
         _time = time;
         _onFrame = onFrame;
         _target = targetBps;
+        _bitrate = new LiveBitrate(time);
         _thread = new Thread(Run) { IsBackground = true, Name = $"{name}-live" };
         _thread.SetApartmentState(ApartmentState.MTA);
     }
@@ -305,26 +296,16 @@ internal sealed unsafe class LiveEncoder : IDisposable
         _slot.Encode(input);
     }
 
-    /// <summary>The bit rate to encode at now: the target, when it is far enough from the one in use and the last change long enough ago.</summary>
+    /// <summary>The bit rate to encode at now: the target, when it is far enough from the one in use and the last change long enough ago (<see cref="LiveBitrate"/>).</summary>
     private int Retune()
     {
         int target;
         lock (_targetLock)
         {
-            target = _target ?? _applied;
+            target = _target ?? _bitrate.Applied;
         }
 
-        DateTimeOffset now = _time.GetUtcNow();
-        if (_applied == 0)
-        {
-            (_applied, _appliedAt) = (target, now);
-        }
-        else if (Math.Abs(target - _applied) >= RetuneShare * _applied && now - _appliedAt >= (target < _applied ? RetuneDown : RetuneUp))
-        {
-            (_applied, _appliedAt) = (target, now);
-        }
-
-        return _applied;
+        return _bitrate.Follow(target);
     }
 
     private void ReleaseQueued()

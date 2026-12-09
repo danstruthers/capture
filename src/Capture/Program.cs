@@ -149,6 +149,11 @@ internal static class Program
                 encryptTo = EncryptionRecipient.Load(options);
                 certificate = options.Server ? ServerCertificate.Load(options) : null;
                 people = options.Server && options.People is { } peopleFile ? PeopleFile.Load(peopleFile) : null;
+                if (options.Server && options.VideoMode == VideoMode.Vp8 && Vp8Support.Problem is { } vp8Problem)
+                {
+                    throw new ArgumentException($"--video-mode vp8: VP8 cannot be encoded on this PC: {vp8Problem}.");
+                }
+
                 copyTo = RecordingStores.Create(options);
             }
             catch (ArgumentException ex)

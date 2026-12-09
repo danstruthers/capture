@@ -74,7 +74,7 @@ internal sealed class Options
         [
             Value("--fps", "<n>", $"Frames per second, {VideoSettings.MinFps}-{VideoSettings.MaxFps} (default: {DefaultFps}). Viewers can change it while the capture is running.",
                 (o, name, value) => o.Fps = ParseInt(name, value, VideoSettings.MinFps, VideoSettings.MaxFps)),
-            Value("--video-mode", "<mode>", "How viewers get video: h264 (WebRTC) or jpeg (pictures over the WebSocket, for when WebRTC or H.264 cannot be used). Default: h264. Viewers can switch it.",
+            Value("--video-mode", "<mode>", "How viewers get video: h264 (WebRTC), vp8 (WebRTC, for browsers without H.264; a VP8 encoder per stream runs while a viewer gets it) or jpeg (pictures over the WebSocket, for when WebRTC cannot be used). Default: h264. Viewers can switch it. Recordings are H.264 whatever it is.",
                 (o, name, value) => o.VideoMode = ParseEnum<VideoMode>(name, value)),
             Value("--bitrate", "<kbps>", "H.264 bit rate of each stream (default: from its size and the frame rate)",
                 (o, name, value) => o.BitrateKbps = ParseInt(name, value, VideoSettings.MinBitrateKbps, VideoSettings.MaxBitrateKbps)),
@@ -272,7 +272,7 @@ internal sealed class Options
     /// <summary>--fps: the screens' frames per second, at the start; viewers can change it.</summary>
     public int Fps { get; private set; } = DefaultFps;
 
-    /// <summary>--video-mode: how viewers get video at the start, H.264 over WebRTC or JPEG pictures over the WebSocket. The recording is H.264 either way.</summary>
+    /// <summary>--video-mode: how viewers get video at the start, H.264 or VP8 over WebRTC, or JPEG pictures over the WebSocket. The recording is H.264 whatever it is.</summary>
     public VideoMode VideoMode { get; private set; } = VideoMode.H264;
 
     /// <summary>--bitrate: the H.264 bit rate of each stream, in kbit/s; null to work it out from each stream's size and frame rate.</summary>
