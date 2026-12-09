@@ -81,6 +81,9 @@ internal unsafe class FakeFrameSource : IFrameSource
     /// <summary>When set, <see cref="Capture"/> throws it, as a source that broke for good.</summary>
     public Exception? FailWith { get; set; }
 
+    /// <summary>How long <see cref="Dispose"/> takes, as a stream whose encoder has pictures to finish on a busy PC takes to stop.</summary>
+    public TimeSpan DisposeDelay { get; set; }
+
     /// <summary>When true the picture stands still: captures leave it as it is and say so, as a still screen's do.</summary>
     public bool Still { get; set; }
 
@@ -128,6 +131,7 @@ internal unsafe class FakeFrameSource : IFrameSource
         }
 
         IsDisposed = true;
+        Thread.Sleep(DisposeDelay);
         NativeMemory.Free(_pixels);
         _pixels = null;
     }

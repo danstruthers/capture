@@ -32,7 +32,9 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   microphone.
 - **One clock.** Video frames are stamped when captured; audio is placed by the devices' own
   timestamps on the same clock, so sound and pictures line up across all streams, in the files and
-  in the stream.
+  in the stream. When the program stops, every file ends at the moment it was told to: what was
+  captured before then still goes in as the encoders finish it, and nothing captured after, however
+  long the streams take to stop (`Mp4Recorder.EndAt`).
 - **Audio devices** open in the background, side by side, and each joins the mix when it is ready:
   some take seconds to start (a monitor's speakers over HDMI have to wake up), and that holds up
   neither the other devices nor whatever turned audio on. While audio is in use the devices are

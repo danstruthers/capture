@@ -437,6 +437,33 @@ public sealed class CaptureSessionTests : IDisposable
     }
 
     [FactNeeding(Needs.MediaFoundation)]
+    public void A_stream_slow_to_stop_lets_neither_the_sound_nor_the_other_stream_run_on_past_the_stop()
+    {
+        var machine = new FakeSessionHost(screens: 2);
+        machine.AudioDevices.Add("mic", AudioDeviceKind.Input, isDefault: true).Level = 4000;
+        using (CaptureSession session = Session(machine, audio: [AudioSelection.DefaultInput]))
+        {
+            session.Start();
+            WaitForFrames(machine.Screens);
+            Thread.Sleep(1000);
+
+            // The first screen's stream takes 3 s to stop (its encoder finishing on a busy PC), while
+            // the second screen and the sound go on until their turn comes.
+            machine.Screens.Single(screen => screen.Id == "screen1").DisposeDelay = TimeSpan.FromSeconds(3);
+        }
+
+        Mp4File first = Mp4File.Read(Path.Combine(_directory, "take-screen1.mp4"));
+        Mp4File second = Mp4File.Read(Path.Combine(_directory, "take-screen2.mp4"));
+        foreach (Mp4File file in (Mp4File[])[first, second])
+        {
+            Assert.True(file.HasAudio, "the recording has no sound");
+            Assert.True(file.AudioSeconds <= file.VideoSeconds + 0.5, $"{file.AudioSeconds:0.00} s of sound for {file.VideoSeconds:0.00} s of video");
+        }
+
+        Assert.True(second.VideoSeconds <= first.VideoSeconds + 0.5, $"the second screen has {second.VideoSeconds:0.00} s of video, the first {first.VideoSeconds:0.00} s");
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
     public void What_the_person_at_the_PC_is_shown_follows_the_recording()
     {
         var machine = new FakeSessionHost(screens: 1);

@@ -536,6 +536,13 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         }
 
         _disposed = true;
+
+        // The recording ends now. Stopping the streams takes a while (each encoder finishes the
+        // pictures it was given, one stream after another): what was captured before now still
+        // goes into the files, and nothing after, so neither the sound nor a stream that stops
+        // later runs on past this moment.
+        _recorder.EndAt(_clock.Now);
+
         _changed.Set();
         Threads.Stop(_updateThread, TimeSpan.FromSeconds(2), "shutting down without it");
 

@@ -53,7 +53,9 @@ internal sealed record RecordedFile(int Id, string Path, DateTimeOffset Started,
 /// Audio reaches the recorder a little later than the video it belongs with (the mixer waits for
 /// the slowest device). So a file whose video has ended (a new segment or part, a change of
 /// streams, a stop) stays open for audio until the audio has caught up with its end;
-/// <see cref="WantsAudio"/> keeps the audio coming until then.
+/// <see cref="WantsAudio"/> keeps the audio coming until then. When the program stops,
+/// <see cref="EndAt"/> ends every file where the stop was asked for, however long the streams take
+/// to stop after it.
 /// Each frame of audio is placed by its capture time: where the mixer skipped ahead after a stall,
 /// the gap is filled with silence, so the audio never drifts away from the video.
 /// </para>
@@ -95,6 +97,7 @@ internal sealed class Mp4Recorder : IDisposable
     private int _recordingCount;
     private long _recordingBytes;
     private string? _problem;
+    private long? _endsAt; // session time: nothing captured from then on is written (EndAt)
     private bool _disposed;
 
     /// <summary>Sets up a recorder that is not recording yet, and starts its timer, which checks the free space and closes files whose audio has caught up.</summary>
@@ -358,6 +361,24 @@ internal sealed class Mp4Recorder : IDisposable
         }
     }
 
+    /// <summary>
+    /// For the program's shutdown: nothing captured at or after <paramref name="time"/> (session
+    /// time) goes into the files, while what was captured before it still does as it arrives (the
+    /// pictures the encoders have yet to finish, the audio the mixer has yet to hand on), until
+    /// <see cref="Dispose"/> finishes them. The streams stop one after another, and each takes a
+    /// while (its encoder finishes the pictures it was given), so without this the sound, and the
+    /// streams that stop later, would run on past the moment the program was told to stop. An audio
+    /// frame that begins before that moment is written whole (it runs past it by less than a
+    /// frame). A later call cannot move the end later. Threads: any.
+    /// </summary>
+    public void EndAt(long time)
+    {
+        lock (_lock)
+        {
+            _endsAt = Math.Min(_endsAt ?? long.MaxValue, time);
+        }
+    }
+
     /// <summary>Ends the recording and finalizes its files.</summary>
     public void Stop()
     {
@@ -421,17 +442,18 @@ internal sealed class Mp4Recorder : IDisposable
 
     /// <summary>
     /// Adds a frame of the stream <paramref name="sourceId"/> to its file, by its capture time; ignored
-    /// unless recording, and until the stream's first key frame. A key frame may start the stream's
-    /// next file (a new segment, or a stream that changed). Called on the stream's encoder thread.
-    /// A write that fails stops the recording (<see cref="RecordingStatus.Problem"/>) and raises
-    /// <see cref="StateChanged"/>, rather than throwing.
+    /// unless recording, and until the stream's first key frame, and captured before the end set by
+    /// <see cref="EndAt"/>. A key frame may start the stream's next file (a new segment, or a
+    /// stream that changed). Called on the stream's encoder thread. A write that fails stops the
+    /// recording (<see cref="RecordingStatus.Problem"/>) and raises <see cref="StateChanged"/>,
+    /// rather than throwing.
     /// </summary>
     public void WriteVideo(string sourceId, EncodedVideoFrame frame)
     {
         bool failed = false;
         lock (_lock)
         {
-            if (_state == RecordingState.Stopped || _tracks.Find(t => t.Source.Id == sourceId) is not { } track)
+            if (_state == RecordingState.Stopped || AfterTheEndLocked(frame.Timestamp) || _tracks.Find(t => t.Source.Id == sourceId) is not { } track)
             {
                 return;
             }
@@ -473,7 +495,10 @@ internal sealed class Mp4Recorder : IDisposable
         }
     }
 
-    /// <summary>Adds a frame of the recordings' audio (<see cref="AudioFrame.Recorded"/>) to every file, by its capture time.</summary>
+    /// <summary>
+    /// Adds a frame of the recordings' audio (<see cref="AudioFrame.Recorded"/>) to every file, by
+    /// its capture time; one captured at or after the end set by <see cref="EndAt"/> goes nowhere.
+    /// </summary>
     public void WriteAudio(AudioFrame frame)
     {
         bool failed = false;
@@ -491,7 +516,13 @@ internal sealed class Mp4Recorder : IDisposable
 
             try
             {
+                // A file whose video has ended takes audio up to its own end, which comes before this one.
                 WriteClosingAudioLocked(frame);
+                if (AfterTheEndLocked(frame.Timestamp))
+                {
+                    return;
+                }
+
                 foreach (Track track in _tracks)
                 {
                     if (track.Segment is { } segment)
@@ -528,6 +559,9 @@ internal sealed class Mp4Recorder : IDisposable
 
         Task.WaitAll(pending);
     }
+
+    /// <summary>Whether something captured at <paramref name="timestamp"/> comes at or after the end set by <see cref="EndAt"/>.</summary>
+    private bool AfterTheEndLocked(long timestamp) => _endsAt is { } end && timestamp >= end;
 
     private static void RequestKeyFrames(IEnumerable<EncodedStream> sources)
     {

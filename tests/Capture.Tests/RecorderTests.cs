@@ -399,6 +399,38 @@ public sealed class RecorderTests
     }
 
     [Fact]
+    public void At_shutdown_nothing_captured_after_the_end_is_written_though_what_was_captured_before_it_still_is()
+    {
+        var files = new FakeRecordingFiles();
+        Mp4Recorder recorder = files.NewRecorder();
+        Stream[] screens = Attach(recorder, "screen1", "screen2");
+        recorder.Start();
+        screens[0].Frames(from: 0, count: 5);
+        screens[1].Frames(from: 0, count: 5);
+        Audio(recorder, from: 0, to: Ms(300));
+
+        // The program stops at 1 s. The first screen's encoder still has the pictures up to then;
+        // the second screen goes on capturing while the first stops, and so does the sound.
+        recorder.EndAt(Ms(1000));
+        recorder.EndAt(Ms(1500)); // a later end does not move it
+        screens[0].Frames(from: 5, count: 5);
+        screens[1].Frames(from: 5, count: 20);
+        screens[1].Frame(Ms(2500), key: true); // would have begun another file
+        Audio(recorder, from: Ms(320), to: Ms(2500));
+        recorder.Dispose();
+
+        foreach (string name in (string[])["take-screen1.mp4", "take-screen2.mp4"])
+        {
+            FakeRecordingFile file = files.Named(name);
+            Assert.Equal((Ms(900), FrameDuration, false), file.Video[^1]);
+            Assert.Equal(Ms(1000), file.AudioEnd);
+            Assert.Equal(1, file.TimesFinished);
+        }
+
+        Assert.Equal(2, files.Created.Count);
+    }
+
+    [Fact]
     public void Pausing_again_for_another_reason_carries_on_paused_for_that_reason()
     {
         var files = new FakeRecordingFiles();
