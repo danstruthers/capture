@@ -105,6 +105,7 @@ internal sealed unsafe class Mp4File
         HRESULT decode = reader->SetCurrentMediaType(VideoStream, null, rgb);
         Com.Release(rgb);
         Mf.Check(decode, "Decode video to RGB32");
+        KeepEveryFrame(reader);
 
         IMFMediaType* current = null;
         Mf.Check(reader->GetCurrentMediaType(VideoStream, &current), "Read video format");
@@ -162,6 +163,43 @@ internal sealed unsafe class Mp4File
         }
 
         VideoSeconds = end / (double)MediaClock.TicksPerSecond;
+    }
+
+    /// <summary>
+    /// Stops the video processor the reader puts after the decoder from converting the frame rate.
+    /// The file says no frame rate, so the processor works one out from the first frames' times and
+    /// hands out frames evenly at that rate: a recording made on a busy PC, whose first frames came
+    /// irregularly, read back at 4 fps whatever it held. With this every frame comes out, at its own time.
+    /// </summary>
+    private static void KeepEveryFrame(IMFSourceReader* reader)
+    {
+        IMFSourceReaderEx* readerEx = null;
+        Mf.Check(reader->QueryInterface(__uuidof<IMFSourceReaderEx>(), (void**)&readerEx), "IMFSourceReaderEx");
+        try
+        {
+            for (uint index = 0; ; index++)
+            {
+                Guid category;
+                IMFTransform* transform = null;
+                if (readerEx->GetTransformForStream(VideoStream, index, &category, &transform).FAILED)
+                {
+                    break;
+                }
+
+                IMFAttributes* attributes = null;
+                if (transform->GetAttributes(&attributes).SUCCEEDED && attributes is not null)
+                {
+                    Mf.SetUInt32(attributes, MF_XVP_DISABLE_FRC, 1);
+                    Com.Release(attributes);
+                }
+
+                Com.Release(transform);
+            }
+        }
+        finally
+        {
+            Com.Release(readerEx);
+        }
     }
 
     private byte[] CopyFrame(IMFSample* sample)

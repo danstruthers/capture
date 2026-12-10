@@ -200,13 +200,13 @@ public sealed unsafe class LiveEncoderTests
         pipeline.SetLiveTarget(200_000);
         Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref liveFrames) > 0, Patience), "no video from the live encoder");
 
-        // A second of the stream: its own encoder keeps up, and the live encoder's pictures are dropped.
+        // A second's worth of the stream: its own encoder goes on, with its own pictures only, and
+        // the live encoder's are dropped. (On a busy PC more slowly, and its own encoder may drop
+        // some too; but a stuck live encoder that held up the capture or that encoder would stop it.)
         VideoStats before = pipeline.GetStats();
-        Thread.Sleep(1000);
+        Assert.True(SpinWait.SpinUntil(() => pipeline.GetStats().FramesEncoded - before.FramesEncoded >= TestFrames.Fps, Patience), "the stream's own encoder stopped");
         VideoStats after = pipeline.GetStats();
-        Assert.InRange(after.FramesCaptured - before.FramesCaptured, TestFrames.Fps / 2, TestFrames.Fps * 2);
-        Assert.InRange(after.FramesEncoded - before.FramesEncoded, TestFrames.Fps / 2, TestFrames.Fps * 2);
-        Assert.Equal(before.FramesDropped, after.FramesDropped);
+        Assert.InRange(after.FramesEncoded - before.FramesEncoded, TestFrames.Fps, after.FramesCaptured - before.FramesCaptured + 3); // and those in its queue then
         Assert.True(pipeline.LiveFramesDropped >= TestFrames.Fps / 2, $"only {pipeline.LiveFramesDropped} pictures were dropped for the live encoder");
         Assert.Equal(1, Volatile.Read(ref liveFrames));
 

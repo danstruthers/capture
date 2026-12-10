@@ -205,6 +205,8 @@ public sealed class CaptureSessionTests : IDisposable
     public void A_screen_that_stands_still_is_recorded_at_the_full_frame_rate_all_the_same()
     {
         var machine = new FakeSessionHost(screens: 1);
+        long stillFrames;
+        bool keptUp;
         using (CaptureSession session = Session(machine))
         {
             session.Start();
@@ -212,12 +214,30 @@ public sealed class CaptureSessionTests : IDisposable
             WaitForFrames([screen]);
 
             // Most of the recording is the same picture over and over, which is not converted again.
+            VideoStats before = session.GetVideoStats().Single().Stats;
             screen.Still = true;
             Thread.Sleep(2000);
+            VideoStats after = session.GetVideoStats().Single().Stats;
+            long captured = after.FramesCaptured - before.FramesCaptured;
+            Assert.True(captured >= 10, $"only {captured} pictures taken in 2 s");
+            Assert.True(after.FramesUnchanged - before.FramesUnchanged >= captured - 2, $"{after.FramesUnchanged - before.FramesUnchanged} of {captured} pictures the same: the screen did not stand still");
+
+            // Every one goes to the encoder all the same: each is encoded, or dropped only because
+            // the encoder had no room (on a busy PC), never left out for being the same.
+            long Handled(VideoStats stats) => stats.FramesEncoded + stats.FramesDropped;
+            Assert.True(SpinWait.SpinUntil(() => Handled(session.GetVideoStats().Single().Stats) - Handled(before) >= captured, Slow), $"of {captured} pictures, {Handled(session.GetVideoStats().Single().Stats) - Handled(before)} encoded or dropped");
+            stillFrames = session.GetVideoStats().Single().Stats.FramesEncoded - before.FramesEncoded;
+            keptUp = captured >= 28 && session.GetVideoStats().Single().Stats.FramesDropped == before.FramesDropped;
         }
 
+        // The recording has every frame encoded meanwhile, and on a PC that kept up, 15 fps throughout.
         Mp4File file = Mp4File.Read(Path.Combine(_directory, "take.mp4"));
-        Assert.InRange(file.VideoFrames / file.VideoSeconds, 13, 17); // 15 fps throughout
+        if (keptUp)
+        {
+            Assert.InRange(file.VideoFrames / file.VideoSeconds, 13, 17);
+        }
+
+        Assert.True(file.VideoFrames >= stillFrames, $"{file.VideoFrames} frames in the recording, {stillFrames} encoded while the screen stood still");
         Assert.True(file.VideoSeconds >= 2, $"only {file.VideoSeconds:0.0} s of video");
     }
 

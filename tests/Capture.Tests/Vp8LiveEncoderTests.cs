@@ -187,9 +187,8 @@ public sealed class Vp8LiveEncoderTests
 
             Mp4File file = Mp4File.Read(path);
             Assert.Equal((TestFrames.Width, TestFrames.Height), (file.Width, file.Height));
-            // None but the stream's own frames: the VP8 encoder's would make more. (Fewer can be read
-            // back from the file on a busy PC, the live encoder's test shows too, so that is not checked.)
-            Assert.InRange(file.VideoFrames, 1, ownFrames + 1);
+            // The stream's own frames and nothing else: the VP8 encoder's would make more.
+            Assert.InRange(file.VideoFrames, ownFrames - 2, ownFrames + 1); // the last may come after it stopped, or count before it did
             Assert.True(keyFrames <= 3, $"{keyFrames} key frames in about two seconds: the VP8 encoder's are not the recording's, nor asked of its encoder");
         }
         finally
@@ -216,13 +215,13 @@ public sealed class Vp8LiveEncoderTests
         pipeline.SetVp8Target(300_000);
         Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref vp8Frames) > 0, Patience), "no video from the VP8 encoder");
 
-        // A second of the stream: its own encoder keeps up, and the VP8 encoder's pictures are dropped.
+        // A second's worth of the stream: its own encoder goes on, with its own pictures only, and
+        // the VP8 encoder's are dropped. (On a busy PC more slowly, and its own encoder may drop
+        // some too; but a stuck VP8 encoder that held up the capture or that encoder would stop it.)
         VideoStats before = pipeline.GetStats();
-        Thread.Sleep(1000);
+        Assert.True(SpinWait.SpinUntil(() => pipeline.GetStats().FramesEncoded - before.FramesEncoded >= TestFrames.Fps, Patience), "the stream's own encoder stopped");
         VideoStats after = pipeline.GetStats();
-        Assert.InRange(after.FramesCaptured - before.FramesCaptured, TestFrames.Fps / 2, TestFrames.Fps * 2);
-        Assert.InRange(after.FramesEncoded - before.FramesEncoded, TestFrames.Fps / 2, TestFrames.Fps * 2);
-        Assert.Equal(before.FramesDropped, after.FramesDropped);
+        Assert.InRange(after.FramesEncoded - before.FramesEncoded, TestFrames.Fps, after.FramesCaptured - before.FramesCaptured + 3); // and those in its queue then
         Assert.True(pipeline.Vp8FramesDropped >= TestFrames.Fps / 2, $"only {pipeline.Vp8FramesDropped} pictures were dropped for the VP8 encoder");
         Assert.Equal(1, Volatile.Read(ref vp8Frames));
 
