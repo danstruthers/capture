@@ -386,7 +386,8 @@ each VP8 viewer's session: frames ─► TrackSwitch (key frames only) ─► Vp
   take half the time of one, four little less than two for more CPU time in all and a slightly
   worse picture. Measured with a synthetic busy screen (a page of text scrolling 6 pixels a frame
   and a moving picture in a corner) at the stream's default bit rate, on the development PC
-  (Ryzen 7 3700X), libvpx alone (1.9 and 1.17 alike, to within a few percent): at speed 12 on two threads a 1920×1080 picture takes about 14 ms
+  (Ryzen 7 3700X), libvpx alone (1.9 and 1.17 alike, to within a few percent): at speed 12 on
+  two threads a 1920×1080 picture takes about 14 ms
   of CPU (8 ms of time), a 2560×1440 one about 26 ms (15 ms). Speed 8 costs a few percent more
   for much the same picture (PSNR within half a dB); speed 16 a tenth less, and loses up to
   0.6 dB, on text. One thread takes 25 ms of the 33 a frame has at 2560×1440; four take 11 ms
@@ -395,6 +396,17 @@ each VP8 viewer's session: frames ─► TrackSwitch (key frames only) ─► Vp
   the software H.264 encoder on the same pictures 65% and 85%; capturing and converting them, which
   the stream does for any viewer, 45% and 85%). On a busy screen it overshoots the bit rate by about
   a tenth.
+- **Threads starved on a busy PC fall back to one** (`Vp8ThreadWatch`). libvpx's VP8 threads each
+  take rows of the picture and wait for the row above by yielding (`Sleep(0)`) until it is done, so
+  when other programs keep the processors busy, one thread that is not running holds up the others.
+  With 24 busy processes on the 8 processors of the development PC, a 1920×1080 picture took 150
+  to 450 ms on two threads instead of 10 (2 to 7 frames a second, at up to twice the bit rate),
+  while the calling thread used under 25 ms of CPU; on one thread it kept 25 to 30 frames a second
+  at the right bit rate. So the stream's VP8 encoder times each frame against its own thread's CPU
+  time: after two 2-second windows in a row in which encoding took longer than a frame lasts and
+  more than three times that CPU time, it goes on with one thread (a new encoder, so a key frame),
+  for as long as it runs, and logs that once. On a quiet PC the calling thread's time is most of
+  the encoding's, and it never happens.
 - **One VP8 encoder per stream** (`Vp8LiveEncoder`, through `VideoPipeline.SetVp8Target`), for all
   its VP8 viewers. The capture session's update thread asks the server about once a second
   (`StreamServer.Vp8Targets`) which streams VP8 viewers receive and the lowest bit rate any of them

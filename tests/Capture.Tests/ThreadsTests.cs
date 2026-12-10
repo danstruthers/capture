@@ -1,6 +1,6 @@
 namespace Capture.Tests;
 
-/// <summary>Stopping worker threads (<see cref="Threads"/>) and calling handlers (<see cref="HandlerGuard"/>).</summary>
+/// <summary>Stopping worker threads and their processor time (<see cref="Threads"/>), and calling handlers (<see cref="HandlerGuard"/>).</summary>
 public sealed class ThreadsTests
 {
     [Fact]
@@ -19,6 +19,21 @@ public sealed class ThreadsTests
 
         release.Set();
         Assert.True(Threads.Stop(stuck, TimeSpan.FromSeconds(5), "nothing"));
+    }
+
+    [Fact]
+    public void A_thread_s_processor_time_grows_while_it_works_and_not_while_it_sleeps()
+    {
+        TimeSpan start = Threads.CurrentCpuTime();
+        var limit = System.Diagnostics.Stopwatch.StartNew();
+        while (Threads.CurrentCpuTime() - start < TimeSpan.FromMilliseconds(100))
+        {
+            Assert.True(limit.Elapsed < TimeSpan.FromSeconds(30), "spinning did not add to the thread's processor time");
+        }
+
+        TimeSpan before = Threads.CurrentCpuTime();
+        Thread.Sleep(300);
+        Assert.True(Threads.CurrentCpuTime() - before < TimeSpan.FromMilliseconds(100), "sleeping added to the thread's processor time");
     }
 
     [Fact]
