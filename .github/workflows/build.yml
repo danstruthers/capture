@@ -34,7 +34,7 @@ jobs:
 
       # The viewer page's modules that need no page (src/Capture/wwwroot), tested with Node's own
       # test runner: no packages. Node 22 or later reads the pattern itself.
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
 
