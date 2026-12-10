@@ -3,11 +3,11 @@ using Capture.Interop;
 namespace Capture.Video;
 
 /// <summary>
-/// Whether VP8 can be encoded on this PC: whether libvpx (vpxmd.dll, beside the program) loads. It
-/// needs the Visual C++ runtime (VCRUNTIME140.dll), which most PCs have from some other program but
-/// a fresh Windows may not. Without it the capture client offers viewers H.264 and JPEG only: the
-/// state says which (<see cref="Output.VideoInfo.Modes"/>), --video-mode vp8 stops it at startup,
-/// and a viewer that asks for VP8 is told why not. Looked at once, when first asked.
+/// Whether VP8 can be encoded on this PC: whether libvpx (vpx.dll, beside the program) loads. It
+/// needs nothing but Windows (its C runtime is inside it), so it fails only when the file is not
+/// there or not whole. Then the capture client offers viewers H.264 and JPEG only: the state says
+/// which (<see cref="Output.VideoInfo.Modes"/>), --video-mode vp8 stops it at startup, and a viewer
+/// that asks for VP8 is told why not. Looked at once, when first asked.
 /// </summary>
 internal static class Vp8Support
 {
@@ -27,9 +27,9 @@ internal static class Vp8Support
         }
         catch (Exception ex)
         {
-            // DllNotFoundException above all (the library, or the runtime it needs, is not there);
-            // whatever it is, the capture client goes on without VP8.
-            return (null, $"libvpx (vpxmd.dll) could not be loaded ({ex.Message.TrimEnd('.')}); it needs the Microsoft Visual C++ 2015-2022 runtime (x64)");
+            // DllNotFoundException above all (vpx.dll is not beside the program); whatever it is,
+            // the capture client goes on without VP8.
+            return (null, $"libvpx (vpx.dll, beside capture.exe) could not be loaded ({ex.Message.TrimEnd('.')})");
         }
     }
 }

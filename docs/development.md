@@ -57,9 +57,10 @@ capture test puts this PC's own screens together on the GPU and checks the pictu
 `./tests/EndToEnd.ps1` runs two capture clients side by side, `--gpu-path on` and `off`, and
 compares their videos in the viewer.
 
-VP8 for viewers is tested with the libvpx the program ships (`native/libvpx/x64/vpxmd.dll`): the
+VP8 for viewers is tested with the libvpx the program ships (`native/libvpx/x64/vpx.dll`): the
 tests project references SIPSorceryMedia.Encoders for its VP8 decoder (which hands pictures over
-as BGR), through that same library, and not the package's own libvpx 1.9 (`ExcludeAssets="build"`).
+as BGR), through that same library, copied beside the tests as vpxmd.dll, the name the package
+looks for, and not the package's own libvpx 1.9 (`ExcludeAssets="build"`).
 `Vp8EncoderTests` check the structs and constants `Interop/Vpx.cs` declares against
 `native/libvpx/x64/layout.txt`, what `layout.c` printed from the library's headers when it was
 built (a new libvpx whose layout moved fails there first), NV12 to I420 and
@@ -238,10 +239,10 @@ Directory.Build.props     settings every project shares: the version, warnings a
 .github/                  the build workflow (workflows/build.yml) and Dependabot settings (dependabot.yml)
 docs/                     these documents: architecture.md, protocol.md, development.md
 native/libvpx/            libvpx as the program ships it: build.ps1 (with vcpkg), its recipe (port/, triplets/),
-                          layout.c, and what they make, in x64/: vpxmd.dll, layout.txt, LICENSE, PATENTS
+                          layout.c, and what they make, in x64/: vpx.dll, layout.txt, LICENSE, PATENTS
 review/                   the 2026-12-05 review, its findings, the gaps found and the plan worked from
 src/Capture/              the capture client
-  Capture.csproj          the project: its packages; wwwroot built in, capture.json and vpxmd.dll copied beside capture.exe
+  Capture.csproj          the project: its packages; wwwroot built in, capture.json and vpx.dll copied beside capture.exe
   capture.json            the configuration file that ships with it, every setting commented out
   Program.cs              startup: the options, the one-shot commands (--stop, --pause, ...), the exit codes
   Options.cs              the option table behind the parser, the help text and capture.json

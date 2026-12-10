@@ -42,12 +42,12 @@
 
   <ItemGroup>
     <!--
-      libvpx 1.17.0 (vpxmd.dll, 64-bit, VP8 only), for VP8 to viewers whose browsers cannot play
+      libvpx 1.17.0 (vpx.dll, 64-bit, VP8 only), for VP8 to viewers whose browsers cannot play
       H.264 (Interop/Vpx.cs, Video/Vp8Encoder.cs): built by native/libvpx/build.ps1 and kept in the
-      repository, beside the program and in a publish, with its licence and patent grant. It needs
-      the Visual C++ runtime.
+      repository, beside the program and in a publish, with its licence and patent grant. Its C
+      runtime is inside it, so it needs nothing else.
     -->
-    <None Include="..\..\native\libvpx\x64\vpxmd.dll" Link="vpxmd.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\native\libvpx\x64\vpx.dll" Link="vpx.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="..\..\native\libvpx\x64\LICENSE" Link="libvpx-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="..\..\native\libvpx\x64\PATENTS" Link="libvpx-PATENTS.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

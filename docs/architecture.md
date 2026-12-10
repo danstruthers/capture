@@ -362,14 +362,16 @@ each VP8 viewer's session: frames ─► TrackSwitch (key frames only) ─► Vp
 
 - **libvpx** (`Interop/Vpx.cs`, `Vp8Encoder`): libvpx 1.17.0, VP8 only, 64-bit, built with
   Visual C++ by `native/libvpx/build.ps1` (vcpkg at a fixed commit, its recipe made 1.17.0 and VP8
-  only, as a static library, then linked into vpxmd.dll with libvpx's own export lists) and kept
-  in the repository, `native/libvpx/x64`, with its licence and patent grant, which go beside the
-  program. It is called directly. The structs are declared for libvpx 1.17 on 64-bit Windows (a C
-  `long` is 32 bits), with only the fields used named; a test checks them, and the constants,
-  against what `native/libvpx/layout.c` printed from the same headers when the library was built
-  (`Vp8EncoderTests`). Whether the library loads (it needs the Visual C++ runtime) is looked at once
-  (`Vp8Support`); without it the state's `video.modes` leaves `vp8` out, `--video-mode vp8` stops
-  the capture client at startup, and a request for VP8 is refused saying why.
+  only, as a static library with the C runtime inside (/MT), then linked into vpx.dll with
+  libvpx's own export lists, so that it imports from KERNEL32.dll alone) and kept in the
+  repository, `native/libvpx/x64`, with its licence and patent grant, which go beside the program.
+  It is called directly. The structs are declared for libvpx 1.17 on 64-bit Windows (a C `long` is
+  32 bits), with only the fields used named; a test checks them, and the constants, against what
+  `native/libvpx/layout.c` printed from the same headers when the library was built
+  (`Vp8EncoderTests`). Whether the library loads (only a missing or broken file stops it) is
+  looked at once (`Vp8Support`); without it the state's `video.modes` leaves `vp8` out,
+  `--video-mode vp8` stops the capture client at startup, and a request for VP8 is refused saying
+  why.
 - **Settings**: real time (`VPX_DL_REALTIME`, no look-ahead), a fixed speed of 12
   (`VP8E_SET_CPUUSED` -12: a positive value lets libvpx change speed to fit a share of each
   frame's time instead), constant bit rate with WebRTC's buffer (500/600/1000 ms, undershoot 100%,

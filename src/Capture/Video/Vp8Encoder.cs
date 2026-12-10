@@ -62,7 +62,7 @@ internal sealed unsafe class Vp8Encoder : IDisposable
     /// <param name="threads">The threads it encodes on; <see cref="ThreadsFor"/> unless a test says otherwise.</param>
     /// <param name="speed">VP8E_SET_CPUUSED; <see cref="Speed"/> unless a test says otherwise.</param>
     /// <exception cref="InvalidOperationException">libvpx refused the settings.</exception>
-    /// <exception cref="DllNotFoundException">vpxmd.dll, or the Visual C++ runtime it needs, is missing.</exception>
+    /// <exception cref="DllNotFoundException">vpx.dll is missing.</exception>
     public Vp8Encoder(int width, int height, int bitrateBps, int keyFrameInterval, int? threads = null, int speed = Speed)
     {
         Width = width;

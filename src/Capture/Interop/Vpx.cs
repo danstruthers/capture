@@ -3,9 +3,9 @@ using System.Runtime.InteropServices;
 namespace Capture.Interop;
 
 /// <summary>
-/// The parts of libvpx that encoding VP8 takes, from the vpxmd.dll beside the program (libvpx
-/// 1.17.0, VP8 only, built for 64-bit Windows with Visual C++ by native/libvpx/build.ps1, so it
-/// needs the Visual C++ runtime, VCRUNTIME140.dll).
+/// The parts of libvpx that encoding VP8 takes, from the vpx.dll beside the program (libvpx
+/// 1.17.0, VP8 only, built for 64-bit Windows with Visual C++ by native/libvpx/build.ps1, with the
+/// C runtime inside it, so it needs nothing but Windows).
 /// <para>
 /// The structs are laid out as libvpx 1.17's headers have them for 64-bit Windows, where a C
 /// <c>long</c> is 32 bits; only the fields used are named, and the rest is kept as padding. A test
@@ -50,7 +50,7 @@ internal static unsafe partial class Vpx
     /// <summary>vpx_codec_err_t VPX_CODEC_OK.</summary>
     public const int Ok = 0;
 
-    private const string Library = "vpxmd";
+    private const string Library = "vpx";
 
     /// <summary>The VP8 encoder's controls (vp8e_enc_control_id), for <see cref="vpx_codec_control_"/>.</summary>
     public enum Control

@@ -45,8 +45,7 @@ declares the Windows SDK for C#.
 - Windows 10 or later, with an interactive desktop session
 - .NET 10 SDK to build; to run a build elsewhere, the .NET 10 runtime and the ASP.NET Core 10
   runtime (the viewer's web server is ASP.NET Core's Kestrel; see [Publishing](#publishing))
-- A current Chromium-based browser or Firefox for the viewer. VP8, for a browser that cannot play
-  H.264, needs the Microsoft Visual C++ 2015-2022 runtime (x64) on the capture PC.
+- A current Chromium-based browser or Firefox for the viewer
 
 ## Quick start
 
@@ -868,9 +867,8 @@ whatever viewers get, from its own encoder, which VP8 never touches.
   adding to it. A still screen costs about as much: the picture is encoded again at each frame,
   as for H.264, and the encoder spends the bit rate making it sharper. It does not use a hardware
   encoder or the GPU path (with `--gpu-path`, it reads its own copy of the pictures back).
-- It needs libvpx (vpxmd.dll, which comes with the program) and the Microsoft Visual C++
-  2015-2022 runtime (x64), which most PCs have from other programs. Without them, the capture
-  client offers H.264 and JPEG only, the viewer's Video method list leaves VP8 out,
+- It needs libvpx (vpx.dll, which comes with the program and needs nothing else). Without it,
+  the capture client offers H.264 and JPEG only, the viewer's Video method list leaves VP8 out,
   `--video-mode vp8` stops it at startup saying why, and a window that cannot play H.264 falls
   back to JPEG pictures.
 - The tiles of a VP8 window say VP8, its Video panel shows the codec the browser reports, the
@@ -1303,10 +1301,9 @@ the ASP.NET Core runtime, `capture.exe` does not start, and says which framework
 viewer page is built into `capture.exe`. It is published framework-dependent, not as a single file and not trimmed
 (trimming needs a self-contained publish). The folder includes TerraFX.Interop.Windows.dll, about
 29 MB, which declares the whole Windows SDK, about 9 MB of the cloud storage SDKs `--copy-to`
-uses, which a capture client that copies to a folder or a share never loads, and vpxmd.dll
-(libvpx, 0.6 MB), for VP8 to viewers, which needs the Visual C++ runtime on that PC (see
-[Video methods](#video-methods)). `capture --version` and the state's `version` say
-which commit a copy was built from.
+uses, which a capture client that copies to a folder or a share never loads, and vpx.dll
+(libvpx, 0.7 MB), for VP8 to viewers (see [Video methods](#video-methods)).
+`capture --version` and the state's `version` say which commit a copy was built from.
 
 ## For developers
 
@@ -1327,7 +1324,7 @@ MIT: see [LICENSE](LICENSE). The components below have licences of their own.
   of the Windows SDK, used for all the native calls (Media Foundation, Direct3D, Core Audio, Win32).
 - [SIPSorcery](https://github.com/sipsorcery-org/sipsorcery) (WebRTC). Its licence is BSD 3-Clause
   with an additional use restriction; read its `LICENSE.md` before distributing.
-- [libvpx](https://chromium.googlesource.com/webm/libvpx) 1.17.0 (vpxmd.dll; BSD 3-Clause, with
+- [libvpx](https://chromium.googlesource.com/webm/libvpx) 1.17.0 (vpx.dll; BSD 3-Clause, with
   Google's additional patent grant, both beside the program as libvpx-LICENSE.txt and
   libvpx-PATENTS.txt): the VP8 encoder for viewers whose browsers cannot play H.264, VP8 only (no
   VP9), built for the program by `native/libvpx/build.ps1` (see
