@@ -5,8 +5,9 @@ using Capture.Video;
 namespace Capture.Tests;
 
 /// <summary>
-/// VP8 for viewers below the pipeline: libvpx's structs as <see cref="Vpx"/> declares them, against
-/// the bindings the package generated from the same headers; NV12 to I420, with BT.709 made BT.601
+/// VP8 for viewers below the pipeline: libvpx's structs and constants as <see cref="Vpx"/> declares
+/// them, against what the shipped library's headers have (native/libvpx/layout.c's output, made when
+/// it was built); NV12 to I420, with BT.709 made BT.601
 /// (<see cref="Nv12ToI420"/>); and the encoder (<see cref="Vp8Encoder"/>): its frames decode (with
 /// the same package's decoder) to the picture it was given, it makes a key frame when asked, and it
 /// takes another bit rate without one.
@@ -17,49 +18,96 @@ public sealed unsafe class Vp8EncoderTests
     private const int Height = 192;
 
     [Fact]
-    public void The_structs_are_laid_out_as_the_packages_bindings_of_the_same_libvpx_have_them()
+    public void The_structs_and_constants_are_as_the_headers_of_the_shipped_libvpx_have_them()
     {
-        Assert.Equal(Marshal.SizeOf<vpxmd.VpxCodecEncCfg.__Internal>(), sizeof(Vpx.EncoderConfig));
-        string[] configFields =
-        [
-            "g_usage", "g_threads", "g_profile", "g_w", "g_h", "g_error_resilient", "g_pass", "g_lag_in_frames", "rc_dropframe_thresh",
-            "rc_resize_allowed", "rc_end_usage", "rc_target_bitrate", "rc_min_quantizer", "rc_max_quantizer", "rc_undershoot_pct",
-            "rc_overshoot_pct", "rc_buf_sz", "rc_buf_initial_sz", "rc_buf_optimal_sz", "kf_mode", "kf_min_dist", "kf_max_dist",
-        ];
-        foreach (string field in configFields)
+        // What layout.c printed when native/libvpx/build.ps1 built the library.
+        var sizes = new Dictionary<string, int>();
+        var offsets = new Dictionary<string, int>();
+        var values = new Dictionary<string, int>();
+        foreach (string line in File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "libvpx-layout.txt")))
         {
-            Assert.Equal((field, Marshal.OffsetOf<vpxmd.VpxCodecEncCfg.__Internal>(field)), (field, Marshal.OffsetOf<Vpx.EncoderConfig>(field)));
+            string[] parts = line.Split(' ');
+            switch (parts[0])
+            {
+                case "size": sizes[parts[1]] = int.Parse(parts[2]); break;
+                case "offset": offsets[$"{parts[1]}.{parts[2]}"] = int.Parse(parts[3]); break;
+                case "value": values[parts[1]] = int.Parse(parts[2]); break;
+            }
         }
 
-        Assert.Equal(Marshal.OffsetOf<vpxmd.VpxCodecEncCfg.__Internal>("g_timebase"), Marshal.OffsetOf<Vpx.EncoderConfig>(nameof(Vpx.EncoderConfig.g_timebase_num)));
-
-        Assert.Equal(Marshal.SizeOf<vpxmd.VpxImage.__Internal>(), sizeof(Vpx.Image));
-        foreach (string field in new[] { "fmt", "w", "h", "bit_depth", "d_w", "d_h", "x_chroma_shift", "y_chroma_shift", "planeY", "planeU", "planeV", "bps", "img_data", "fb_priv" })
+        // Each field Vpx declares is where libvpx has it. Where C has an array or a struct of two,
+        // Vpx has a field for each part: (the C member, how far into it).
+        void Check<T>(string type, Dictionary<string, (string Member, int Into)>? split = null)
+            where T : unmanaged
         {
-            Assert.Equal((field, Marshal.OffsetOf<vpxmd.VpxImage.__Internal>(field)), (field, Marshal.OffsetOf<Vpx.Image>(field)));
+            Assert.Equal((type, sizes[type]), (type, sizeof(T)));
+            foreach (System.Reflection.FieldInfo field in typeof(T).GetFields())
+            {
+                (string member, int into) = split is not null && split.TryGetValue(field.Name, out var part) ? part : (field.Name, 0);
+                Assert.True(offsets.TryGetValue($"{type}.{member}", out int offset), $"layout.c prints no offset of {type}.{member}");
+                Assert.Equal((type, field.Name, offset + into), (type, field.Name, (int)Marshal.OffsetOf<T>(field.Name)));
+            }
         }
 
-        Assert.Equal(Marshal.OffsetOf<vpxmd.VpxImage.__Internal>("stride"), Marshal.OffsetOf<Vpx.Image>(nameof(Vpx.Image.strideY)));
-
-        Assert.Equal(Marshal.SizeOf<vpxmd.VpxCodecCtx.__Internal>(), sizeof(Vpx.CodecContext));
-        foreach (string field in new[] { "name", "iface", "err", "err_detail", "init_flags", "config", "priv" })
+        Check<Vpx.CodecContext>("vpx_codec_ctx_t");
+        Check<Vpx.EncoderConfig>("vpx_codec_enc_cfg_t", new()
         {
-            Assert.Equal((field, Marshal.OffsetOf<vpxmd.VpxCodecCtx.__Internal>(field)), (field, Marshal.OffsetOf<Vpx.CodecContext>(field)));
-        }
-
-        Assert.Equal(Marshal.SizeOf<vpxmd.VpxCodecCxPkt.__Internal>(), sizeof(Vpx.Packet));
-        nint data = Marshal.OffsetOf<vpxmd.VpxCodecCxPkt.__Internal>("data");
-        foreach (string field in new[] { "buf", "sz", "pts", "duration", "flags", "partition_id" })
+            ["g_timebase_num"] = ("g_timebase", 0),
+            ["g_timebase_den"] = ("g_timebase", 4),
+            ["rc_twopass_stats_in_buf"] = ("rc_twopass_stats_in", 0),
+            ["rc_twopass_stats_in_sz"] = ("rc_twopass_stats_in", 8),
+            ["rc_firstpass_mb_stats_in_buf"] = ("rc_firstpass_mb_stats_in", 0),
+            ["rc_firstpass_mb_stats_in_sz"] = ("rc_firstpass_mb_stats_in", 8),
+        });
+        Check<Vpx.Image>("vpx_image_t", new()
         {
-            Assert.Equal((field, data + Marshal.OffsetOf<vpxmd.VpxCodecCxPkt.Data.Frame.__Internal>(field)), (field, Marshal.OffsetOf<Vpx.Packet>(field)));
-        }
+            ["planeY"] = ("planes", 0),
+            ["planeU"] = ("planes", 8),
+            ["planeV"] = ("planes", 16),
+            ["planeAlpha"] = ("planes", 24),
+            ["strideY"] = ("stride", 0),
+            ["strideU"] = ("stride", 4),
+            ["strideV"] = ("stride", 8),
+            ["strideAlpha"] = ("stride", 12),
+        });
+        Check<Vpx.Packet>("vpx_codec_cx_pkt_t", new()
+        {
+            ["buf"] = ("data.frame.buf", 0),
+            ["sz"] = ("data.frame.sz", 0),
+            ["pts"] = ("data.frame.pts", 0),
+            ["duration"] = ("data.frame.duration", 0),
+            ["flags"] = ("data.frame.flags", 0),
+            ["partition_id"] = ("data.frame.partition_id", 0),
+        });
+
+        Assert.Equal(
+            new Dictionary<string, int>
+            {
+                ["VPX_ENCODER_ABI_VERSION"] = Vpx.EncoderAbiVersion,
+                ["VPX_IMG_FMT_I420"] = Vpx.ImageFormatI420,
+                ["VPX_DL_REALTIME"] = (int)Vpx.DeadlineRealtime,
+                ["VPX_EFLAG_FORCE_KF"] = Vpx.ForceKeyFrame,
+                ["VPX_FRAME_IS_KEY"] = (int)Vpx.FrameIsKey,
+                ["VPX_CODEC_CX_FRAME_PKT"] = Vpx.FramePacket,
+                ["VPX_CBR"] = Vpx.ConstantBitrate,
+                ["VPX_ERROR_RESILIENT_DEFAULT"] = (int)Vpx.ErrorResilientDefault,
+                ["VPX_KF_AUTO"] = Vpx.KeyFramesAuto,
+                ["VPX_CODEC_OK"] = Vpx.Ok,
+                ["VP8E_SET_CPUUSED"] = (int)Vpx.Control.CpuUsed,
+                ["VP8E_SET_NOISE_SENSITIVITY"] = (int)Vpx.Control.NoiseSensitivity,
+                ["VP8E_SET_STATIC_THRESHOLD"] = (int)Vpx.Control.StaticThreshold,
+                ["VP8E_SET_TOKEN_PARTITIONS"] = (int)Vpx.Control.TokenPartitions,
+                ["VP8E_SET_MAX_INTRA_BITRATE_PCT"] = (int)Vpx.Control.MaxIntraBitratePercent,
+                ["VP8E_SET_SCREEN_CONTENT_MODE"] = (int)Vpx.Control.ScreenContentMode,
+            },
+            values);
     }
 
     [Fact]
-    public void The_library_that_loads_is_libvpx_1_9()
+    public void The_library_that_loads_is_libvpx_1_17()
     {
         Assert.Null(Vp8Support.Problem);
-        Assert.StartsWith("v1.9.", Vp8Support.Version);
+        Assert.Equal("v1.17.0", Vp8Support.Version);
     }
 
     [Fact]

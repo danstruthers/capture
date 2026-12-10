@@ -360,16 +360,16 @@ capture thread ─► H.264 queue ─► H.264 thread: convert to NV12 ─┬─
 each VP8 viewer's session: frames ─► TrackSwitch (key frames only) ─► Vp8Packetizer ─► VideoPacer ─► RTP
 ```
 
-- **libvpx** (`Interop/Vpx.cs`, `Vp8Encoder`): the vpxmd.dll of SIPSorceryMedia.Encoders 10.0.4
-  (libvpx 1.9.0, 64-bit, built with Visual C++), called directly: the package's own bindings never
-  call `vpx_codec_control_`, so they cannot set the speed, how screen content is treated or the
-  threads, and allocate an object for every call. The structs are declared for libvpx 1.9 on
-  64-bit Windows (a C `long` is 32 bits), with only the fields used named; a test checks them
-  against the package's generated bindings (`Vp8EncoderTests`). The package's managed assembly is
-  not shipped (`ExcludeAssets`); the tests use its decoder. Whether the library loads (it needs
-  the Visual C++ runtime) is looked at once (`Vp8Support`); without it the state's `video.modes`
-  leaves `vp8` out, `--video-mode vp8` stops the capture client at startup, and a request for VP8
-  is refused saying why.
+- **libvpx** (`Interop/Vpx.cs`, `Vp8Encoder`): libvpx 1.17.0, VP8 only, 64-bit, built with
+  Visual C++ by `native/libvpx/build.ps1` (vcpkg at a fixed commit, its recipe made 1.17.0 and VP8
+  only, as a static library, then linked into vpxmd.dll with libvpx's own export lists) and kept
+  in the repository, `native/libvpx/x64`, with its licence and patent grant, which go beside the
+  program. It is called directly. The structs are declared for libvpx 1.17 on 64-bit Windows (a C
+  `long` is 32 bits), with only the fields used named; a test checks them, and the constants,
+  against what `native/libvpx/layout.c` printed from the same headers when the library was built
+  (`Vp8EncoderTests`). Whether the library loads (it needs the Visual C++ runtime) is looked at once
+  (`Vp8Support`); without it the state's `video.modes` leaves `vp8` out, `--video-mode vp8` stops
+  the capture client at startup, and a request for VP8 is refused saying why.
 - **Settings**: real time (`VPX_DL_REALTIME`, no look-ahead), a fixed speed of 12
   (`VP8E_SET_CPUUSED` -12: a positive value lets libvpx change speed to fit a share of each
   frame's time instead), constant bit rate with WebRTC's buffer (500/600/1000 ms, undershoot 100%,
@@ -384,7 +384,7 @@ each VP8 viewer's session: frames ─► TrackSwitch (key frames only) ─► Vp
   take half the time of one, four little less than two for more CPU time in all and a slightly
   worse picture. Measured with a synthetic busy screen (a page of text scrolling 6 pixels a frame
   and a moving picture in a corner) at the stream's default bit rate, on the development PC
-  (Ryzen 7 3700X), libvpx alone: at speed 12 on two threads a 1920×1080 picture takes about 14 ms
+  (Ryzen 7 3700X), libvpx alone (1.9 and 1.17 alike, to within a few percent): at speed 12 on two threads a 1920×1080 picture takes about 14 ms
   of CPU (8 ms of time), a 2560×1440 one about 26 ms (15 ms). Speed 8 costs a few percent more
   for much the same picture (PSNR within half a dB); speed 16 a tenth less, and loses up to
   0.6 dB, on text. One thread takes 25 ms of the 33 a frame has at 2560×1440; four take 11 ms
@@ -413,7 +413,7 @@ each VP8 viewer's session: frames ─► TrackSwitch (key frames only) ─► Vp
   (`LiveBitrate`: at most every two seconds down and five up, a change of a fifth or more); a new
   bit rate is set on the encoder running (`vpx_codec_enc_config_set`), without a key frame; a new
   size or frame rate takes a new encoder. The thread count and size of a running libvpx encoder are
-  never changed: libvpx 1.9 has known faults there (CVE-2023-5217 among them). It is not a second,
+  never changed, the least tried of what libvpx does (CVE-2023-5217 was there, fixed in 1.13.1). It is not a second,
   reduced encoder: there is one VP8 encoding of a stream, and H.264's `TrackSwitch` switching does
   not apply to VP8 tracks.
 - **Key frames**: a VP8 viewer's PLI or FIR, a new VP8 viewer, a frame its pacer drops, and a

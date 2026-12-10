@@ -23,8 +23,9 @@ namespace Capture.Video;
 /// </list>
 /// <para>
 /// A new bit rate is taken by the running encoder (<see cref="SetBitrate"/>), without a key frame. A
-/// new size takes a new encoder: libvpx 1.9 has known faults when a running VP8 encoder is given
-/// another size or number of threads, so neither is ever changed.
+/// new size takes a new encoder: neither the size nor the number of threads of a running VP8
+/// encoder is ever changed, the least tried of what it does (where CVE-2023-5217 was, fixed in
+/// libvpx 1.13.1).
 /// </para>
 /// <para>Not thread-safe: one thread uses it.</para>
 /// </summary>

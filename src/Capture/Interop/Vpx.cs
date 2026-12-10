@@ -3,23 +3,25 @@ using System.Runtime.InteropServices;
 namespace Capture.Interop;
 
 /// <summary>
-/// The parts of libvpx that encoding VP8 takes, from the vpxmd.dll that the SIPSorceryMedia.Encoders
-/// package puts beside the program (libvpx 1.9.0, built for 64-bit Windows with Visual C++, so it
-/// needs the Visual C++ runtime, VCRUNTIME140.dll). Declared here rather than used through the
-/// package's own bindings: those cannot set an encoder's speed, its threads or how it treats screen
-/// content (they never call vpx_codec_control_), and they allocate an object for every call.
+/// The parts of libvpx that encoding VP8 takes, from the vpxmd.dll beside the program (libvpx
+/// 1.17.0, VP8 only, built for 64-bit Windows with Visual C++ by native/libvpx/build.ps1, so it
+/// needs the Visual C++ runtime, VCRUNTIME140.dll).
 /// <para>
-/// The structs are laid out as libvpx 1.9's headers have them for 64-bit Windows, where a C
+/// The structs are laid out as libvpx 1.17's headers have them for 64-bit Windows, where a C
 /// <c>long</c> is 32 bits; only the fields used are named, and the rest is kept as padding. A test
-/// checks them against the package's own bindings, which were generated from the same headers. The
-/// names are libvpx's, except that an image's planes and strides, arrays in C, are a field each
-/// (planeY, strideY...), as the package's bindings have them.
+/// checks them, and the constants, against what native/libvpx/layout.c printed when the library
+/// was built, so a libvpx whose layout moved fails there. The names are libvpx's, except that an
+/// image's planes and strides, arrays in C, are a field each (planeY, strideY...), and so are the
+/// parts of a timebase and of a buffer.
 /// </para>
 /// </summary>
 internal static unsafe partial class Vpx
 {
-    /// <summary>VPX_ENCODER_ABI_VERSION of libvpx 1.9: 14 + VPX_CODEC_ABI_VERSION (9). An encoder made with another is refused.</summary>
-    public const int EncoderAbiVersion = 23;
+    /// <summary>
+    /// VPX_ENCODER_ABI_VERSION of libvpx 1.17: 18 + VPX_CODEC_ABI_VERSION (9) +
+    /// VPX_EXT_RATECTRL_ABI_VERSION (12). An encoder made with another is refused.
+    /// </summary>
+    public const int EncoderAbiVersion = 39;
 
     /// <summary>VPX_IMG_FMT_I420: 8-bit Y, then U and V at half the width and height.</summary>
     public const int ImageFormatI420 = 0x102;
@@ -72,7 +74,7 @@ internal static unsafe partial class Vpx
         ScreenContentMode = 31,
     }
 
-    /// <summary>const char *vpx_codec_version_str(void): "v1.9.0".</summary>
+    /// <summary>const char *vpx_codec_version_str(void): "v1.17.0".</summary>
     [LibraryImport(Library)]
     public static partial nint vpx_codec_version_str();
 
@@ -122,7 +124,7 @@ internal static unsafe partial class Vpx
     [LibraryImport(Library)]
     public static partial nint vpx_codec_error_detail(CodecContext* ctx);
 
-    /// <summary>The library's version, "v1.9.0"; throws (DllNotFoundException and the like) when it cannot be loaded.</summary>
+    /// <summary>The library's version, "v1.17.0"; throws (DllNotFoundException and the like) when it cannot be loaded.</summary>
     public static string Version() => Marshal.PtrToStringAnsi(vpx_codec_version_str()) ?? "unknown";
 
     /// <summary>Why a call failed, for people: libvpx's name for the error and, given the encoder, its detail.</summary>
@@ -155,8 +157,8 @@ internal static unsafe partial class Vpx
         public nint priv;
     }
 
-    /// <summary>vpx_codec_enc_cfg_t, 384 bytes: an encoder's settings.</summary>
-    [StructLayout(LayoutKind.Sequential, Size = 384)]
+    /// <summary>vpx_codec_enc_cfg_t, 504 bytes: an encoder's settings.</summary>
+    [StructLayout(LayoutKind.Sequential, Size = 504)]
     public struct EncoderConfig
     {
         public uint g_usage;

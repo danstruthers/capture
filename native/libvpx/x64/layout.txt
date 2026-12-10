@@ -1,0 +1,89 @@
+size vpx_codec_ctx_t 56
+offset vpx_codec_ctx_t name 0
+offset vpx_codec_ctx_t iface 8
+offset vpx_codec_ctx_t err 16
+offset vpx_codec_ctx_t err_detail 24
+offset vpx_codec_ctx_t init_flags 32
+offset vpx_codec_ctx_t config 40
+offset vpx_codec_ctx_t priv 48
+size vpx_codec_enc_cfg_t 504
+offset vpx_codec_enc_cfg_t g_usage 0
+offset vpx_codec_enc_cfg_t g_threads 4
+offset vpx_codec_enc_cfg_t g_profile 8
+offset vpx_codec_enc_cfg_t g_w 12
+offset vpx_codec_enc_cfg_t g_h 16
+offset vpx_codec_enc_cfg_t g_bit_depth 20
+offset vpx_codec_enc_cfg_t g_input_bit_depth 24
+offset vpx_codec_enc_cfg_t g_timebase 28
+offset vpx_codec_enc_cfg_t g_error_resilient 36
+offset vpx_codec_enc_cfg_t g_pass 40
+offset vpx_codec_enc_cfg_t g_lag_in_frames 44
+offset vpx_codec_enc_cfg_t rc_dropframe_thresh 48
+offset vpx_codec_enc_cfg_t rc_resize_allowed 52
+offset vpx_codec_enc_cfg_t rc_scaled_width 56
+offset vpx_codec_enc_cfg_t rc_scaled_height 60
+offset vpx_codec_enc_cfg_t rc_resize_up_thresh 64
+offset vpx_codec_enc_cfg_t rc_resize_down_thresh 68
+offset vpx_codec_enc_cfg_t rc_end_usage 72
+offset vpx_codec_enc_cfg_t rc_twopass_stats_in 80
+offset vpx_codec_enc_cfg_t rc_firstpass_mb_stats_in 96
+offset vpx_codec_enc_cfg_t rc_target_bitrate 112
+offset vpx_codec_enc_cfg_t rc_min_quantizer 116
+offset vpx_codec_enc_cfg_t rc_max_quantizer 120
+offset vpx_codec_enc_cfg_t rc_undershoot_pct 124
+offset vpx_codec_enc_cfg_t rc_overshoot_pct 128
+offset vpx_codec_enc_cfg_t rc_buf_sz 132
+offset vpx_codec_enc_cfg_t rc_buf_initial_sz 136
+offset vpx_codec_enc_cfg_t rc_buf_optimal_sz 140
+offset vpx_codec_enc_cfg_t rc_2pass_vbr_bias_pct 144
+offset vpx_codec_enc_cfg_t rc_2pass_vbr_minsection_pct 148
+offset vpx_codec_enc_cfg_t rc_2pass_vbr_maxsection_pct 152
+offset vpx_codec_enc_cfg_t rc_2pass_vbr_corpus_complexity 156
+offset vpx_codec_enc_cfg_t kf_mode 160
+offset vpx_codec_enc_cfg_t kf_min_dist 164
+offset vpx_codec_enc_cfg_t kf_max_dist 168
+size vpx_image_t 136
+offset vpx_image_t fmt 0
+offset vpx_image_t cs 4
+offset vpx_image_t range 8
+offset vpx_image_t w 12
+offset vpx_image_t h 16
+offset vpx_image_t bit_depth 20
+offset vpx_image_t d_w 24
+offset vpx_image_t d_h 28
+offset vpx_image_t r_w 32
+offset vpx_image_t r_h 36
+offset vpx_image_t x_chroma_shift 40
+offset vpx_image_t y_chroma_shift 44
+offset vpx_image_t planes 48
+offset vpx_image_t stride 80
+offset vpx_image_t bps 96
+offset vpx_image_t user_priv 104
+offset vpx_image_t img_data 112
+offset vpx_image_t img_data_owner 120
+offset vpx_image_t self_allocd 124
+offset vpx_image_t fb_priv 128
+size vpx_codec_cx_pkt_t 136
+offset vpx_codec_cx_pkt_t kind 0
+offset vpx_codec_cx_pkt_t data.frame.buf 8
+offset vpx_codec_cx_pkt_t data.frame.sz 16
+offset vpx_codec_cx_pkt_t data.frame.pts 24
+offset vpx_codec_cx_pkt_t data.frame.duration 32
+offset vpx_codec_cx_pkt_t data.frame.flags 36
+offset vpx_codec_cx_pkt_t data.frame.partition_id 40
+value VPX_ENCODER_ABI_VERSION 39
+value VPX_IMG_FMT_I420 258
+value VPX_DL_REALTIME 1
+value VPX_EFLAG_FORCE_KF 1
+value VPX_FRAME_IS_KEY 1
+value VPX_CODEC_CX_FRAME_PKT 0
+value VPX_CBR 1
+value VPX_ERROR_RESILIENT_DEFAULT 1
+value VPX_KF_AUTO 1
+value VPX_CODEC_OK 0
+value VP8E_SET_CPUUSED 13
+value VP8E_SET_NOISE_SENSITIVITY 15
+value VP8E_SET_STATIC_THRESHOLD 17
+value VP8E_SET_TOKEN_PARTITIONS 18
+value VP8E_SET_MAX_INTRA_BITRATE_PCT 26
+value VP8E_SET_SCREEN_CONTENT_MODE 31

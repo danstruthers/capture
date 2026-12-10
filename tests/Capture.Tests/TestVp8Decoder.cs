@@ -5,8 +5,8 @@ using SIPSorceryMedia.Encoders;
 namespace Capture.Tests;
 
 /// <summary>
-/// Decodes VP8 frames with the VP8 decoder of SIPSorceryMedia.Encoders (the package whose libvpx the
-/// capture client encodes with), so that a test can look at what a VP8 stream shows: the colours of
+/// Decodes VP8 frames with the VP8 decoder of SIPSorceryMedia.Encoders, through the libvpx the
+/// capture client encodes with, so that a test can look at what a VP8 stream shows: the colours of
 /// the last picture decoded, which the package hands over as 24-bit BGR (from BT.601, full range).
 /// </summary>
 internal sealed class TestVp8Decoder : IDisposable

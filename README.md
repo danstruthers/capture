@@ -1304,7 +1304,7 @@ viewer page is built into `capture.exe`. It is published framework-dependent, no
 (trimming needs a self-contained publish). The folder includes TerraFX.Interop.Windows.dll, about
 29 MB, which declares the whole Windows SDK, about 9 MB of the cloud storage SDKs `--copy-to`
 uses, which a capture client that copies to a folder or a share never loads, and vpxmd.dll
-(libvpx, 1.7 MB), for VP8 to viewers, which needs the Visual C++ runtime on that PC (see
+(libvpx, 0.6 MB), for VP8 to viewers, which needs the Visual C++ runtime on that PC (see
 [Video methods](#video-methods)). `capture --version` and the state's `version` say
 which commit a copy was built from.
 
@@ -1327,15 +1327,11 @@ MIT: see [LICENSE](LICENSE). The components below have licences of their own.
   of the Windows SDK, used for all the native calls (Media Foundation, Direct3D, Core Audio, Win32).
 - [SIPSorcery](https://github.com/sipsorcery-org/sipsorcery) (WebRTC). Its licence is BSD 3-Clause
   with an additional use restriction; read its `LICENSE.md` before distributing.
-- [SIPSorceryMedia.Encoders](https://github.com/sipsorcery-org/SIPSorceryMedia.Encoders) (BSD
-  3-Clause), for the build of [libvpx](https://chromium.googlesource.com/webm/libvpx) 1.9.0 it
-  brings (vpxmd.dll; BSD 3-Clause, with Google's additional patent grant): the VP8 encoder for
-  viewers whose browsers cannot play H.264. The program calls the library itself; the package's
-  .NET assembly is not shipped. libvpx 1.9.0 dates from 2020 and has known faults fixed since,
-  none in what the program uses: CVE-2023-5217 (a running VP8 encoder given another number of
-  threads; the program never changes them, nor the size, of one running) and CVE-2024-5197
-  (pictures of absurd sizes; the program's are at most 4096×2304), besides others in VP9 and in
-  the decoder, which it does not use.
+- [libvpx](https://chromium.googlesource.com/webm/libvpx) 1.17.0 (vpxmd.dll; BSD 3-Clause, with
+  Google's additional patent grant, both beside the program as libvpx-LICENSE.txt and
+  libvpx-PATENTS.txt): the VP8 encoder for viewers whose browsers cannot play H.264, VP8 only (no
+  VP9), built for the program by `native/libvpx/build.ps1` (see
+  [docs/development.md](docs/development.md)).
 - [Concentus](https://github.com/lostromb/concentus) (BSD 3-Clause, as the Opus reference library
   it is ported from): the Opus encoder for viewers' sound over WebRTC. SIPSorcery depends on the
   same version.

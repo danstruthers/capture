@@ -1,2 +1,7 @@
 * text=auto
 *.ps1 text eol=crlf
+# vcpkg's libvpx recipe (made 1.17.0 and VP8 only), with its own line endings: its patches must apply as they are.
+native/libvpx/port/** -text
+
+# Built libraries, as they are.
+*.dll binary

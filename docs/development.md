@@ -57,10 +57,12 @@ capture test puts this PC's own screens together on the GPU and checks the pictu
 `./tests/EndToEnd.ps1` runs two capture clients side by side, `--gpu-path on` and `off`, and
 compares their videos in the viewer.
 
-VP8 for viewers is tested with the libvpx the program ships: the tests project references
-SIPSorceryMedia.Encoders too, for its VP8 decoder (which hands pictures over as BGR) and so that
-vpxmd.dll is beside the tests. `Vp8EncoderTests` check the structs `Interop/Vpx.cs` declares
-against the package's generated bindings (a new libvpx would fail there first), NV12 to I420 and
+VP8 for viewers is tested with the libvpx the program ships (`native/libvpx/x64/vpxmd.dll`): the
+tests project references SIPSorceryMedia.Encoders for its VP8 decoder (which hands pictures over
+as BGR), through that same library, and not the package's own libvpx 1.9 (`ExcludeAssets="build"`).
+`Vp8EncoderTests` check the structs and constants `Interop/Vpx.cs` declares against
+`native/libvpx/x64/layout.txt`, what `layout.c` printed from the library's headers when it was
+built (a new libvpx whose layout moved fails there first), NV12 to I420 and
 the BT.709 to BT.601 conversion against the two matrices worked out exactly, and that the
 encoder's frames decode to its picture; `Vp8LiveEncoderTests` run a pipeline (no H.264 while only
 VP8 is wanted, the retune rules on a moved clock, key frames, the redactions and PAUSED card in the
@@ -217,6 +219,15 @@ braces, `_camelCase` private fields). Shared project settings are in `Directory.
 which also has NuGet check every package, including those that come through other packages,
 against the published advisories. Dependabot proposes package updates weekly.
 
+libvpx is not a package, so neither NuGet's advisories nor Dependabot see it: its releases
+(<https://chromium.googlesource.com/webm/libvpx>, the CHANGELOG) are followed by hand. The build
+does not make it; `native/libvpx/x64` holds the library as `native/libvpx/build.ps1` made it, which
+needs Git and Visual Studio's C++ workload and takes about 15 minutes. For a newer libvpx: set its
+version and the SHA-512 of its GitHub archive in `native/libvpx/port` (`vcpkg.json`,
+`portfile.cmake`) and in `build.ps1`, run it, and run the tests: `Vp8EncoderTests` compare
+`Interop/Vpx.cs` with the new `layout.txt`, and fail where a struct or `VPX_ENCODER_ABI_VERSION`
+moved, which libvpx's releases that say they are "ABI incompatible" do.
+
 ## Layout
 
 ```
@@ -226,8 +237,11 @@ Directory.Build.props     settings every project shares: the version, warnings a
 .gitattributes            how Git treats line endings
 .github/                  the build workflow (workflows/build.yml) and Dependabot settings (dependabot.yml)
 docs/                     these documents: architecture.md, protocol.md, development.md
+native/libvpx/            libvpx as the program ships it: build.ps1 (with vcpkg), its recipe (port/, triplets/),
+                          layout.c, and what they make, in x64/: vpxmd.dll, layout.txt, LICENSE, PATENTS
+review/                   the 2026-12-05 review, its findings, the gaps found and the plan worked from
 src/Capture/              the capture client
-  Capture.csproj          the project: its packages; wwwroot built in, capture.json copied beside capture.exe
+  Capture.csproj          the project: its packages; wwwroot built in, capture.json and vpxmd.dll copied beside capture.exe
   capture.json            the configuration file that ships with it, every setting commented out
   Program.cs              startup: the options, the one-shot commands (--stop, --pause, ...), the exit codes
   Options.cs              the option table behind the parser, the help text and capture.json
@@ -282,6 +296,7 @@ tests/web/                tests of the page's modules that need no page (node --
 tests/EndToEnd.ps1        the capture client and the viewer in headless Edge, driven through every control
 tests/Churn.ps1           a few hundred viewers come and go
 tests/TestCommon.ps1      what the two scripts share
+tools/drive-claude.mjs    runs Claude Code through the Agent SDK (npm install in tools/ first)
 ```
 
 ## Changing the code

@@ -17,10 +17,16 @@
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" />
     <!--
-      The program's own (src/Capture/Capture.csproj): here for its VP8 decoder, which the tests decode
-      the VP8 encoder's frames with, and for libvpx (vpxmd.dll) in the tests' folder.
+      For its VP8 decoder, which the tests decode the VP8 encoder's frames with, through the libvpx
+      the program ships (its decoder's ABI is the same in libvpx 1.9 and 1.17). Not its own libvpx
+      1.9 (its build step would copy that over the program's): ExcludeAssets="build".
     -->
-    <PackageReference Include="SIPSorceryMedia.Encoders" Version="10.0.4" />
+    <PackageReference Include="SIPSorceryMedia.Encoders" Version="10.0.4" ExcludeAssets="build" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The layout of libvpx's structs as the shipped library's headers have them (native/libvpx/build.ps1), which Vp8EncoderTests checks Interop/Vpx.cs against. -->
+    <None Include="..\..\native\libvpx\x64\layout.txt" Link="libvpx-layout.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

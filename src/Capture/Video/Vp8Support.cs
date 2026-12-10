@@ -16,7 +16,7 @@ internal static class Vp8Support
     /// <summary>Why VP8 cannot be encoded here, for people; null when it can.</summary>
     public static string? Problem => s_probe.Value.Problem;
 
-    /// <summary>libvpx's version ("v1.9.0"); null when it cannot be loaded.</summary>
+    /// <summary>libvpx's version ("v1.17.0"); null when it cannot be loaded.</summary>
     public static string? Version => s_probe.Value.Version;
 
     private static (string? Version, string? Problem) Probe()
