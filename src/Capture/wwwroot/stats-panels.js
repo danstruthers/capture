@@ -81,6 +81,7 @@ function showVideoSummary(video, delivery) {
     'Frames shown': formatCount(video.framesDecoded),
     'Frames dropped': formatCount(video.framesDropped),
     'Key frames': formatCount(video.keyFramesDecoded),
+    'Key frames asked': formatCount(video.keyFramesAsked),
     'Packets lost': formatCount(video.packetsLost),
     'Jitter': video.jitterMs === undefined ? EMPTY : `${video.jitterMs} ms`,
   });

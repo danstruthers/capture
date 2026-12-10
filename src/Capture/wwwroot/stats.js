@@ -82,6 +82,7 @@ export function summarizeVideo(perSource, shownIds) {
     framesDecoded: sum('framesDecoded'),
     framesDropped: sum('framesDropped'),
     keyFramesDecoded: sum('keyFramesDecoded'),
+    keyFramesAsked: sum('keyFramesAsked'),
     packetsLost: sum('packetsLost'),
     jitterMs: jitters.length === 0 ? undefined : Math.max(...jitters),
   };
@@ -141,6 +142,7 @@ export function describeDelivery(delivery, formatBitRate) {
  * @property {number} [framesDropped]
  * @property {number} [framesReceived]   JPEG only: pictures that arrived (some replaced before they were shown)
  * @property {number} [keyFramesDecoded] WebRTC only
+ * @property {number} [keyFramesAsked]   WebRTC only: the key frames the browser asked for (PLI and FIR), after losing packets
  * @property {number} [packetsReceived]  WebRTC only
  * @property {number} [packetsLost]      WebRTC only
  * @property {number} [jitterMs]         WebRTC only
@@ -272,6 +274,7 @@ export async function measurePeer(s, playsAudio) {
       framesDecoded: video.framesDecoded,
       framesDropped: video.framesDropped,
       keyFramesDecoded: video.keyFramesDecoded,
+      keyFramesAsked: video.pliCount === undefined && video.firCount === undefined ? undefined : (video.pliCount ?? 0) + (video.firCount ?? 0),
       packetsReceived: video.packetsReceived,
       packetsLost: video.packetsLost,
       jitterMs: wholeMilliseconds(video.jitter),

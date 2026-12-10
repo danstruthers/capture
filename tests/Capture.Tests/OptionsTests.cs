@@ -563,6 +563,17 @@ public sealed class OptionsTests : IDisposable
     }
 
     [Fact]
+    public void The_test_only_dropped_video_option_works_on_the_command_line_only_and_is_not_in_the_help()
+    {
+        Assert.Equal(0.05, Load("--test-drop-video", "5").ToCongestionSettings().DroppedVideo, precision: 6);
+        Assert.Equal(0, Load().ToCongestionSettings().DroppedVideo);
+        Assert.Equal(0.05, Load("--test-drop-video", "5").ToCongestionSettings().For(viewerOnThisPc: true).DroppedVideo, precision: 6); // with congestion control or without
+        Assert.DoesNotContain("--test-drop-video", Options.Usage, StringComparison.Ordinal);
+        Assert.DoesNotContain("testDropVideo", Options.FileKeys);
+        Assert.Throws<ArgumentException>(() => Load("--test-drop-video", "-1"));
+    }
+
+    [Fact]
     public void The_logon_task_is_installed_with_the_options_beside_it_which_are_checked_as_for_a_start()
     {
         Options install = Load("--install-logon-task", "--port", "9000", "--no-tray");

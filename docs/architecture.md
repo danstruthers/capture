@@ -307,6 +307,15 @@ each viewer's WebRTC session:
   as after a pause), which is asked for: of a live encoder at most every half second, of the
   stream's own encoder at most every two seconds, as each costs the recording a key frame. A key
   frame is never dropped, and takes the place of what its track has waiting.
+- **Key frames a browser asks for**: the offer asks each browser to send PLI and FIR when it has
+  lost a picture (`a=rtcp-fb:<pt> nack pli` and `ccm fir` for each video format, which SIPSorcery
+  cannot be told to offer, so `WebRtcPeer.WithKeyFrameRequests` adds them to its offer). Without
+  them a browser that lost a packet showed a broken or frozen picture until the stream's next key
+  frame, up to `--gop` later. Generic `nack` (send that packet again) is not offered: nothing here
+  keeps packets to send twice. A request goes to the encoder the track carries, with congestion
+  control or without, and as often as the limits above allow: the recording's at most every two
+  seconds, a live or VP8 encoder every half second. The viewer page's Video panel counts them
+  (Key frames asked).
 - **The live encoder** (`LiveEncoder`, through `VideoPipeline.SetLiveTarget`): when the estimate of
   a viewer falls below 85% of its ceiling, its session wants the reduced streams
   (`WebRtcPeer.LiveTargets`). The capture session's update thread asks the server about once a

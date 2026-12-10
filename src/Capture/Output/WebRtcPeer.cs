@@ -31,6 +31,13 @@ internal sealed record CongestionSettings(bool Enabled = true, double ForcedLoss
     /// </summary>
     public bool ThisPcToo { get; init; }
 
+    /// <summary>
+    /// For tests only (--test-drop-video): the share of video packets (0 to 1) that never go out,
+    /// each still taking its sequence number, as on a network that loses them, so that the browser
+    /// sees the gap, cannot decode what follows, and asks for a key frame. Congestion control or not.
+    /// </summary>
+    public double DroppedVideo { get; init; }
+
     /// <summary>The settings for one viewer: off for a viewer on this PC, unless <see cref="ThisPcToo"/>.</summary>
     public CongestionSettings For(bool viewerOnThisPc) => viewerOnThisPc && Enabled && !ThisPcToo ? this with { Enabled = false } : this;
 }
@@ -314,6 +321,47 @@ internal sealed class WebRtcPeer
     }
 
     /// <summary>
+    /// An offer (SDP) with, for each H.264 or VP8 format of its video sections, the RTCP feedback a
+    /// browser needs before it asks for a key frame: <c>nack pli</c> (Picture Loss Indication) and
+    /// <c>ccm fir</c> (Full Intra Request), where the offer has not got them. Without them a browser
+    /// that lost a packet cannot say so, and shows a broken or frozen picture until the next key
+    /// frame the stream makes by itself. Generic <c>nack</c> (asking for packets again) is not
+    /// offered: nothing here sends a packet twice, and a browser waiting for one would only show the
+    /// loss later.
+    /// </summary>
+    internal static string WithKeyFrameRequests(string sdp)
+    {
+        string newline = sdp.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        string[] lines = sdp.Split(newline);
+        var result = new List<string>(lines.Length + 8);
+        bool video = false;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string line = lines[i];
+            result.Add(line);
+            if (line.StartsWith("m=", StringComparison.Ordinal))
+            {
+                video = line.StartsWith("m=video ", StringComparison.Ordinal);
+            }
+            else if (video && line.StartsWith("a=rtpmap:", StringComparison.Ordinal)
+                && (line.Contains(" H264/", StringComparison.OrdinalIgnoreCase) || line.Contains(" VP8/", StringComparison.OrdinalIgnoreCase)))
+            {
+                string payloadType = line["a=rtpmap:".Length..line.IndexOf(' ')];
+                foreach (string feedback in (string[])["nack pli", "ccm fir"])
+                {
+                    string attribute = $"a=rtcp-fb:{payloadType} {feedback}";
+                    if (!lines.Contains(attribute))
+                    {
+                        result.Add(attribute);
+                    }
+                }
+            }
+        }
+
+        return string.Join(newline, result);
+    }
+
+    /// <summary>
     /// Makes the offer and sends it, followed by the ICE candidates gathered meanwhile. If the
     /// offer cannot be made, closes the connection and throws.
     /// </summary>
@@ -330,6 +378,10 @@ internal sealed class WebRtcPeer
             Close("the offer could not be made");
             throw;
         }
+
+        // What the browser is offered also asks it for key frame requests, which SIPSorcery
+        // cannot be told to offer; it handles them all the same (OnRtcpReport).
+        offer.sdp = WithKeyFrameRequests(offer.sdp);
 
         Log.Debug($"SDP offer for {_viewer}:\n{offer.sdp}");
 
@@ -411,7 +463,7 @@ internal sealed class WebRtcPeer
                 {
                     foreach ((byte[] payload, bool marker) in packets)
                     {
-                        stream.SendRtpRaw(payload, timestamp, marker ? 1 : 0, video.PayloadType);
+                        SendPacket(video, stream, payload, timestamp, marker);
                     }
                 }
                 else if (_pacer.Enqueue(sourceId, frame.IsKeyFrame, timestamp, packets) == PacedFrame.Dropped)
@@ -586,15 +638,10 @@ internal sealed class WebRtcPeer
                 Log.Debug($"Client {_viewer} requested a key frame of {video.Source.Id}.");
                 lock (_sendLock)
                 {
-                    if (_congestion is null && Codec == WebRtcVideoCodec.H264)
-                    {
-                        _requestKeyFrame(video.Source.Id, VideoEncoding.Full);
-                    }
-                    else
-                    {
-                        // Of the encoder the track carries; no more often than a viewer that drops frames asks, as each costs the recording (or the VP8 viewers) a key frame.
-                        AskForKeyFrame(video, Carried(video), Now);
-                    }
+                    // Of the encoder the track carries, with congestion control or without; no more
+                    // often than a viewer that drops frames asks, as each costs the recording (or
+                    // the VP8 viewers) a key frame, and a browser on a lossy network asks often.
+                    AskForKeyFrame(video, Carried(video), Now);
                 }
             }
         }
@@ -782,6 +829,21 @@ internal sealed class WebRtcPeer
         Codec == WebRtcVideoCodec.Vp8 ? VideoEncoding.Vp8 : video.Switch.Reduced ? VideoEncoding.Reduced : VideoEncoding.Full;
 
     /// <summary>
+    /// Sends one RTP packet of a track; with <see cref="CongestionSettings.DroppedVideo"/> (tests
+    /// only), some never go, each still taking its sequence number. Under <c>_sendLock</c>.
+    /// </summary>
+    private void SendPacket(VideoTrack video, VideoStream stream, byte[] payload, uint timestamp, bool marker)
+    {
+        if (_congestionSettings.DroppedVideo > 0 && Random.Shared.NextDouble() < _congestionSettings.DroppedVideo)
+        {
+            video.Track.GetNextSeqNum(); // lost on the way: the browser sees the gap
+            return;
+        }
+
+        stream.SendRtpRaw(payload, timestamp, marker ? 1 : 0, video.PayloadType);
+    }
+
+    /// <summary>
     /// Asks for a key frame of one of a stream's encodings for a track, unless one was asked for
     /// lately: of the recording's encoder at most every <see cref="FullKeyFrameInterval"/>, of an
     /// encoder that serves only viewers (the live and VP8 encoders) every <see cref="LiveKeyFrameInterval"/>.
@@ -843,7 +905,7 @@ internal sealed class WebRtcPeer
                         {
                             try
                             {
-                                stream.SendRtpRaw(packet.Payload, packet.Timestamp, packet.Marker ? 1 : 0, video.PayloadType);
+                                SendPacket(video, stream, packet.Payload, packet.Timestamp, packet.Marker);
                             }
                             catch (Exception ex)
                             {

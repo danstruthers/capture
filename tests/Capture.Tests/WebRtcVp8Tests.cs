@@ -49,8 +49,112 @@ public sealed class WebRtcVp8Tests : IDisposable
 
         // Each video section's mid is tied to its stream, whichever the codec.
         Assert.Equal(["screen1", "screen2"], vp8Offer.GetProperty("sources").EnumerateObject().Select(source => source.Value.GetString()).Order());
+
+        // Either way the browser is asked to say when it has lost a picture, for each video format.
+        foreach ((string sdp, string codec) in (IEnumerable<(string, string)>)[(vp8Offer.GetProperty("sdp").GetString()!, "VP8"), (h264Offer.GetProperty("sdp").GetString()!, "H264")])
+        {
+            string[] lines = sdp.Split("\r\n");
+            int[] payloadTypes = [.. lines.Where(line => line.StartsWith("a=rtpmap:", StringComparison.Ordinal) && line.Contains($" {codec}/", StringComparison.Ordinal)).Select(line => int.Parse(line["a=rtpmap:".Length..line.IndexOf(' ')]))];
+            Assert.Equal(2, payloadTypes.Length);
+            Assert.All(payloadTypes, payloadType =>
+            {
+                Assert.Single(lines, $"a=rtcp-fb:{payloadType} nack pli");
+                Assert.Single(lines, $"a=rtcp-fb:{payloadType} ccm fir");
+                Assert.DoesNotContain($"a=rtcp-fb:{payloadType} nack", lines); // no asking for packets again: none is sent twice
+            });
+        }
+
         vp8Viewer.Close("test");
         h264Viewer.Close("test");
+    }
+
+    [Fact]
+    public void Without_congestion_control_a_browser_that_asks_often_gets_a_key_frame_of_the_recordings_encoder_every_two_seconds_at_most()
+    {
+        StreamServer server = _servers.Create(mode: VideoMode.H264, congestion: new CongestionSettings(Enabled: false) { Time = _clock });
+        server.SetSources([Stream()]);
+        using var browser = new StandInBrowser(audio: false, videoTracks: 1);
+        var socket = new FakeViewerSocket();
+        ViewerConnection connection = server.Open(socket)!;
+        browser.Connect(connection, socket);
+        WebRtcPeer peer = connection.Peer!;
+        uint ssrc = peer.SsrcOf("screen1");
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref _fullKeyFramesAsked) > 0, TestTimeouts.Brief), "no key frame was asked for the new viewer");
+        int asked = Volatile.Read(ref _fullKeyFramesAsked);
+
+        byte[] pli = new RTCPFeedback(BrowserSsrc, ssrc, PSFBFeedbackTypesEnum.PLI).GetBytes();
+        byte[] fir = new RTCPFeedback(BrowserSsrc, ssrc, PSFBFeedbackTypesEnum.FIR).GetBytes();
+        peer.OnRtcpReport(SDPMediaTypesEnum.video, new RTCPCompoundPacket([.. ReceiverReport(ssrc, 0), .. pli]));
+        peer.OnRtcpReport(SDPMediaTypesEnum.video, new RTCPCompoundPacket([.. ReceiverReport(ssrc, 0), .. pli]));
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        peer.OnRtcpReport(SDPMediaTypesEnum.video, new RTCPCompoundPacket([.. ReceiverReport(ssrc, 0), .. fir]));
+        Assert.Equal(asked + 1, Volatile.Read(ref _fullKeyFramesAsked));
+
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        peer.OnRtcpReport(SDPMediaTypesEnum.video, new RTCPCompoundPacket([.. ReceiverReport(ssrc, 0), .. pli]));
+        Assert.Equal(asked + 2, Volatile.Read(ref _fullKeyFramesAsked));
+        Assert.Equal(0, Volatile.Read(ref _liveKeyFramesAsked));
+        connection.Close("test");
+    }
+
+    [Fact]
+    public void Key_frame_requests_are_added_to_each_video_format_once_and_nowhere_else()
+    {
+        string offer = string.Join("\r\n",
+            "v=0",
+            "m=audio 9 UDP/TLS/RTP/SAVP 111",
+            "a=rtpmap:111 OPUS/48000/2",
+            "m=video 9 UDP/TLS/RTP/SAVP 100",
+            "a=rtpmap:100 H264/90000",
+            "a=rtcp-fb:100 nack pli",
+            "a=fmtp:100 packetization-mode=1",
+            "m=video 9 UDP/TLS/RTP/SAVP 101",
+            "a=rtpmap:101 VP8/90000",
+            "");
+
+        string with = WebRtcPeer.WithKeyFrameRequests(offer);
+
+        Assert.Equal(
+            string.Join("\r\n",
+                "v=0",
+                "m=audio 9 UDP/TLS/RTP/SAVP 111",
+                "a=rtpmap:111 OPUS/48000/2",
+                "m=video 9 UDP/TLS/RTP/SAVP 100",
+                "a=rtpmap:100 H264/90000",
+                "a=rtcp-fb:100 ccm fir",
+                "a=rtcp-fb:100 nack pli",
+                "a=fmtp:100 packetization-mode=1",
+                "m=video 9 UDP/TLS/RTP/SAVP 101",
+                "a=rtpmap:101 VP8/90000",
+                "a=rtcp-fb:101 nack pli",
+                "a=rtcp-fb:101 ccm fir",
+                ""),
+            with);
+        Assert.Equal(with, WebRtcPeer.WithKeyFrameRequests(with));
+    }
+
+    [Fact]
+    public void Video_dropped_for_a_test_leaves_gaps_in_the_sequence_numbers_as_a_lossy_network_does()
+    {
+        StreamServer server = _servers.Create(mode: VideoMode.Vp8, congestion: new CongestionSettings(Enabled: false) { DroppedVideo = 0.5 });
+        server.SetSources([Stream()]);
+        using var browser = new StandInBrowser(audio: false, videoTracks: 1, videoCodec: VideoCodecsEnum.VP8);
+        var socket = new FakeViewerSocket();
+        ViewerConnection connection = server.Open(socket)!;
+        browser.Connect(connection, socket);
+
+        // 40 packets' worth, without pacing: about half arrive, numbered as if all had been sent.
+        server.SendVideo("screen1", new EncodedVideoFrame { Data = new byte[40 * 1000], Timestamp = 0, Duration = 1, IsKeyFrame = true }, VideoEncoding.Vp8);
+        var received = new List<RTPPacket>();
+        while (browser.NextVideo(TimeSpan.FromMilliseconds(500)) is { } packet)
+        {
+            received.Add(packet);
+        }
+
+        Assert.InRange(received.Count, 5, 35);
+        int span = (ushort)(received[^1].Header.SequenceNumber - received[0].Header.SequenceNumber) + 1;
+        Assert.True(span > received.Count, $"{received.Count} packets, numbered across {span}: no gap");
+        connection.Close("test");
     }
 
     [Fact]

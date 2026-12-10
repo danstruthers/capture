@@ -960,6 +960,10 @@ recorded, as with `--no-congestion-control`.
   picture in one burst, so that a key frame does not overflow a slow link. A picture that would
   have to wait more than half a second is left out, and that stream starts again for the viewer
   at its next key frame, which is asked for.
+- A viewer's browser that loses a packet on the way asks for a key frame (PLI), and gets one: of
+  the recording's encoder at most every two seconds, of the encoders that serve only viewers every
+  half second. Until then it shows the last picture it could decode. The Video panel's Key frames
+  asked counts its requests. (This holds with `--no-congestion-control` too.)
 - When a viewer's network cannot take a stream as it is recorded (the estimate falls below 85% of
   it), the capture client starts a second encoder for that stream, for the viewers that need it,
   at the lowest bit rate any of them takes. When the bit rate is low for the picture's size, it

@@ -39,7 +39,7 @@ test('a candidate is its type and address', () => {
 test('the Video panel sums the streams shown, over those that know each number', () => {
   const perSource = {
     screen1: { codec: 'H.264 High', framesPerSecond: 30, bitsPerSecond: 1000, framesDecoded: 10, jitterMs: 4 },
-    screen2: { codec: 'H.264 High', framesPerSecond: 25, bitsPerSecond: 3000, framesDecoded: 5, packetsLost: 2, jitterMs: 9 },
+    screen2: { codec: 'H.264 High', framesPerSecond: 25, bitsPerSecond: 3000, framesDecoded: 5, keyFramesAsked: 3, packetsLost: 2, jitterMs: 9 },
     popped: { codec: 'H.264 High', framesPerSecond: 60, bitsPerSecond: 9999 },
   };
   assert.deepEqual(summarizeVideo(perSource, ['screen1', 'screen2']), {
@@ -50,6 +50,7 @@ test('the Video panel sums the streams shown, over those that know each number',
     framesDecoded: 15,
     framesDropped: undefined,
     keyFramesDecoded: undefined,
+    keyFramesAsked: 3,
     packetsLost: 2,
     jitterMs: 9,
   });

@@ -222,6 +222,8 @@ internal sealed class Options
     [
         Value("--test-rtcp-loss", "<percent>", "Count every receiver report from a WebRTC viewer as saying at least this much of the video was lost, as on a network that loses it, to test congestion control; a viewer on this PC is then treated as one elsewhere.",
             (o, name, value) => o.TestRtcpLoss = ParseDouble(name, value, 0, 100) / 100, commandLineOnly: true),
+        Value("--test-drop-video", "<percent>", "Drop this much of the video sent to WebRTC viewers, as a network that loses it, so that their browsers ask for key frames.",
+            (o, name, value) => o.TestDropVideo = ParseDouble(name, value, 0, 100) / 100, commandLineOnly: true),
     ];
 
     /// <summary>Each option by each of its names, the --no- forms of the on/off options included.</summary>
@@ -450,8 +452,14 @@ internal sealed class Options
     /// </summary>
     public double TestRtcpLoss { get; private set; }
 
+    /// <summary>
+    /// --test-drop-video, for tests only and not in the help: the share of the video packets (0 to
+    /// 1) sent to WebRTC viewers that never go out (<see cref="CongestionSettings.DroppedVideo"/>).
+    /// </summary>
+    public double TestDropVideo { get; private set; }
+
     /// <summary>How WebRTC viewers' sessions cope with slow networks, as these options set it.</summary>
-    public CongestionSettings ToCongestionSettings() => new(CongestionControl, TestRtcpLoss) { ThisPcToo = TestRtcpLoss > 0 };
+    public CongestionSettings ToCongestionSettings() => new(CongestionControl, TestRtcpLoss) { ThisPcToo = TestRtcpLoss > 0, DroppedVideo = TestDropVideo };
 
     /// <summary>Whether viewers may control the capture; with --no-remote-control they may only watch.</summary>
     public bool RemoteControl { get; private set; } = true;

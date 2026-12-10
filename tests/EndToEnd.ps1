@@ -10,7 +10,8 @@
     frame rate and the bit rate, switching to JPEG pictures and back, the camera, choosing which
     audio devices are recorded, redactions drawn with the mouse and paused screens and devices,
     pausing, stopping and starting the stream, switching between separate screens and the whole
-    desktop, the overview of several PCs, reconnecting, VP8 for viewers (--video-mode vp8, beside
+    desktop, the overview of several PCs, reconnecting, key frames asked for by a browser that
+    loses video packets (--test-drop-video), VP8 for viewers (--video-mode vp8, beside
     an H.264 window, and a window made to say it cannot play H.264), a window's own picture with another window
     of the script's own in front of it (--window-source window), and capture --stop. Before that, a recording
     encrypted to a certificate made for the run, and capture --decrypt; and people with tokens of
@@ -1114,6 +1115,53 @@ function Test-CongestionControl {
     Assert-That 'the recording has the desktop at its full size, as if nobody watched' ($full -and $size -and $size.Width -eq $full.videoWidth -and $size.Height -eq $full.videoHeight) "recording $($recording.Name): $($size.Width)x$($size.Height); the stream $($full.videoWidth)x$($full.videoHeight)"
 }
 
+# Checks that a browser that loses video packets asks for a key frame, and gets one, on a capture
+# client of its own that drops 0.5% of the video packets it sends (a test-only option, not in the
+# help: --test-drop-video), each still taking its sequence number, so that the browser sees the
+# gap. Key frames come by themselves only every 30 s here (--gop 30), so a window that goes on
+# decoding has had the ones it asked for: one window in H.264 (from the recording's encoder, at
+# most every 2 s) and one in VP8 (from the VP8 encoder).
+function Test-KeyFrameRequests {
+    Write-Host 'A browser that loses video packets asks for key frames (PLI)'
+    $port = $CapturePort + 7
+    $folder = Join-Path $work 'lossy'
+    $log = Join-Path $work 'lossy.log'
+    $process = Start-Capture @('--config', $config, '--port', $port, '--layout', 'separate', '--no-audio', '--fps', '15', '--max-width', '1280', '--gop', '30', '--output-dir', $folder, '-o', 'lossy.mp4', '--stats', '0', '--duration', '180', '--token', $token, '--encoder', $Encoder, '--test-drop-video', '0.5') $log
+    $script:processes += $process
+    $tabs = @{}
+    try {
+        Wait-Port $port $process
+        foreach ($case in @(@{ Name = 'lossy-h264'; Query = ''; Codec = 'H.264' }, @{ Name = 'lossy-vp8'; Query = '&video=vp8'; Codec = 'VP8' })) {
+            $tab = Open-Tab $case.Name "http://localhost:$port/?token=$token$($case.Query)" "http://localhost:$port/?token=*$($case.Query)"
+            if (-not $tab) { continue }
+            $tabs[$case.Name] = $tab
+            $first = "${stats}?.tiles?.[0]"
+            Assert-Eventually "the $($case.Codec) window plays over WebRTC" "${stats}?.sources?.[$first]?.codec?.startsWith('$($case.Codec)') && $stats.sources[$first].framesDecoded > 10" 30
+            Assert-Eventually "its browser loses packets and asks for key frames" "$stats.sources[$first].packetsLost > 0 && $stats.sources[$first].keyFramesAsked > 0" 30
+            Assert-Eventually "and gets them: more key frames than the stream makes by itself" "$stats.sources[$first].keyFramesDecoded >= 3" 30
+            # A browser that decodes in software can drop frames for some seconds after a loss.
+            $decoded = [int](Get-Js "$stats.sources[$first].framesDecoded")
+            Assert-Eventually "the $($case.Codec) window goes on decoding" "$stats.sources[$first].framesDecoded >= $($decoded + 10)" 20
+            $pageErrors = Get-Js 'captureViewer.errors.join(" / ")'
+            Assert-That "the $($case.Name) page had no JavaScript errors" ([string]::IsNullOrEmpty($pageErrors)) $pageErrors
+            # One window at a time, so that each browser decodes on a PC not also busy with the other.
+            $script:pages[$case.Name].Dispose(); $script:pages.Remove($case.Name)
+            Invoke-RestMethod "http://127.0.0.1:$DebugPort/json/close/$($tab.id)" | Out-Null
+            $tabs.Remove($case.Name)
+            Use-Page 'main'
+        }
+    }
+    finally {
+        foreach ($name in @($tabs.Keys)) {
+            if ($script:pages[$name]) { $script:pages[$name].Dispose(); $script:pages.Remove($name) }
+            Invoke-RestMethod "http://127.0.0.1:$DebugPort/json/close/$($tabs[$name].id)" | Out-Null
+        }
+        Use-Page 'main'
+        Start-Capture @('--stop', '--port', $port) -Wait | Out-Null
+        $process.WaitForExit(15000) | Out-Null
+    }
+}
+
 # Opens a page in a tab of its own and attaches to it under a name; returns the tab, or null (and a
 # failed check) if the page did not open.
 function Open-Tab([string]$name, [string]$url, [string]$urlPattern) {
@@ -1451,6 +1499,7 @@ try {
     Test-PageHelpers
     Test-Reconnecting
     Test-CongestionControl
+    Test-KeyFrameRequests
     Test-Vp8
     Test-GpuPath
     Test-WindowSource

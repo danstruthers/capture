@@ -115,7 +115,10 @@ again from a full key frame once it has recovered. The end-to-end test runs a ca
 its own with `--test-rtcp-loss 50`, an option for tests only that the help does not show (every
 receiver report from the browser counts as saying half the video was lost), and checks that Edge
 is switched to a smaller stream and goes on decoding it, and that the recording has the stream at
-its full size.
+its full size. Another capture client of its own runs with `--test-drop-video 0.5`, also for tests
+only (0.5% of the video packets are never sent, each still taking its sequence number, so the
+browser sees the gap), and `--gop 30`: an H.264 window and a VP8 window each lose packets, ask for
+key frames (PLI), get more than the stream makes by itself, and go on decoding.
 
 The capture session is tested on a stand-in machine (`FakeSessionHost`: screens and cameras that
 exist only in the test, with the real encoder and recorder; a test can make a camera one that
