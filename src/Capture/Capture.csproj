@@ -33,7 +33,7 @@
     -->
     <PackageReference Include="AWSSDK.S3" Version="4.1.2" />
     <PackageReference Include="Azure.Storage.Blobs" Version="12.30.2" />
-    <PackageReference Include="Google.Cloud.Storage.V1" Version="5.0.0" />
+    <PackageReference Include="Google.Cloud.Storage.V1" Version="5.1.0" />
   </ItemGroup>
 
   <ItemGroup>
