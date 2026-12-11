@@ -221,7 +221,7 @@ internal static class Program
                 copyTo?.Dispose();
                 Log.Flush(TimeSpan.FromSeconds(1)); // so that this comes after what was logged
                 Console.Error.WriteLine($"capture: {ex.Message}");
-                Console.Error.WriteLine("Run 'capture --list-devices to see the screens, cameras and audio devices.");
+                Console.Error.WriteLine("Run 'capture --list-devices' to see the screens, cameras and audio devices.");
                 return 2;
             }
 
