@@ -286,7 +286,8 @@ each viewer's WebRTC session:
 
 - **The estimate** (`CongestionController`, one per viewer's session in `WebRtcPeer`) comes from
   what the browser sends back about the video: each RTCP receiver report's share of packets lost
-  and the round trip (from the LSR and DLSR of the report, RFC 3550 6.4.1). More than 10% lost in
+  and the round trip (from the LSR and DLSR of the report, RFC 3550 6.4.1); a report about several
+  of the viewer's tracks counts once, with the worst loss among them. More than 10% lost in
   two reports in a row cuts the estimate by half the lesser share of the two, a round trip far
   above the lowest of the last 30 seconds in two reports in a row cuts it by 15% (each at most once
   a round trip and 300 ms); one such report alone only stops it growing, since a report can cover

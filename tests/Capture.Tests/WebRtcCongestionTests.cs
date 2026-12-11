@@ -49,6 +49,26 @@ public sealed class WebRtcCongestionTests : IDisposable
     }
 
     [Fact]
+    public void One_stream_that_loses_much_brings_the_estimate_down_though_the_other_in_the_same_reports_loses_nothing()
+    {
+        WebRtcPeer peer = NewPeer(Stream("screen1", 1), Stream("screen2", 2));
+        uint lossy = peer.SsrcOf("screen1");
+        uint clean = peer.SsrcOf("screen2");
+        long before = peer.EstimateBps!.Value;
+
+        // Each report covers both: the lossy one first, then the clean one, as a browser may list them.
+        Report(peer, ReceiverReport((lossy, 0.25), (clean, 0)));
+        Assert.Equal(before, peer.EstimateBps);
+        Report(peer, ReceiverReport((lossy, 0.25), (clean, 0))); // a quarter lost, twice in a row: cut by an eighth
+        Assert.Equal(before * 7 / 8, peer.EstimateBps);
+
+        // Both clean: it grows again.
+        Report(peer, ReceiverReport((lossy, 0), (clean, 0)));
+        Assert.True(peer.EstimateBps > before * 7 / 8);
+        peer.Close("test");
+    }
+
+    [Fact]
     public void A_round_trip_that_grows_far_beyond_its_lowest_brings_the_estimate_down_without_loss()
     {
         WebRtcPeer peer = NewPeer();
@@ -181,17 +201,17 @@ public sealed class WebRtcCongestionTests : IDisposable
     private const byte Reduced = 0xE0;
 
     /// <summary>A stream whose live encoder (as a pipeline's would be) makes <see cref="_live"/>, counting the key frames asked of either.</summary>
-    private EncodedStream Stream() => new(
-        "screen1",
-        1,
+    private EncodedStream Stream(string id = "screen1", int number = 1) => new(
+        id,
+        number,
         () => TestFrames.Config,
         () => Interlocked.Increment(ref _fullKeyFramesAsked),
         () => _live,
         () => Interlocked.Increment(ref _liveKeyFramesAsked));
 
     /// <summary>A peer of its own, never connected: enough to take reports.</summary>
-    private WebRtcPeer NewPeer() =>
-        new(1, [Stream()], hasAudio: false, new RTCConfiguration(), "packetization-mode=1", "test viewer", _ => { }, (_, _) => { }, new CongestionSettings { Time = _clock });
+    private WebRtcPeer NewPeer(params EncodedStream[] streams) =>
+        new(1, streams.Length > 0 ? streams : [Stream()], hasAudio: false, new RTCConfiguration(), "packetization-mode=1", "test viewer", _ => { }, (_, _) => { }, new CongestionSettings { Time = _clock });
 
     /// <summary>A frame of the stream's own encoder (<see cref="Full"/>) or of its live encoder (<see cref="Reduced"/>): one NAL unit whose second byte says which.</summary>
     private static void Send(StreamServer server, byte which, bool key)
@@ -223,7 +243,11 @@ public sealed class WebRtcCongestionTests : IDisposable
 
     /// <summary>A receiver report from the browser about one stream: the share of its packets lost since the last, and no sender report seen yet.</summary>
     private static byte[] ReceiverReport(uint ssrc, double lost) =>
-        new RTCPReceiverReport(BrowserSsrc, [new ReceptionReportSample(ssrc, (byte)Math.Round(lost * 256), 10, 1000, 0, 0, 0)]).GetBytes();
+        ReceiverReport((ssrc, lost));
+
+    /// <summary>A receiver report from the browser about several streams at once, in this order.</summary>
+    private static byte[] ReceiverReport(params (uint Ssrc, double Lost)[] streams) =>
+        new RTCPReceiverReport(BrowserSsrc, [.. streams.Select(stream => new ReceptionReportSample(stream.Ssrc, (byte)Math.Round(stream.Lost * 256), 10, 1000, 0, 0, 0))]).GetBytes();
 
     /// <summary>
     /// A receiver report without loss that, arriving at <see cref="Report"/>'s time, shows a round

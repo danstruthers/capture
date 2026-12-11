@@ -740,7 +740,11 @@ internal sealed class WebRtcPeer
             CongestionController congestion = _congestion!;
             congestion.SetCeiling(Ceiling(now), now);
             DateTimeOffset wallClock = _time.GetUtcNow();
-            bool reported = false;
+            // One observation per report, however many of the viewer's tracks it covers: the worst
+            // loss among them, with that track's round trip (or another's, when it has none). Fed
+            // one track at a time, a clean track after a lossy one would reset the count of lossy
+            // reports in a row, and the estimate would never be cut while one stream lost much.
+            (double Lost, double? RoundTripMs)? worst = null;
             foreach (ReceptionReportSample sample in samples)
             {
                 if (!_videos.Values.Any(video => video.Track.Ssrc == sample.SSRC))
@@ -749,14 +753,23 @@ internal sealed class WebRtcPeer
                 }
 
                 double lost = Math.Max(sample.FractionLost / 256.0, _congestionSettings.ForcedLoss);
-                congestion.OnReport(now, lost, RoundTripMs(sample.LastSenderReportTimestamp, sample.DelaySinceLastSenderReport, wallClock));
-                reported = true;
+                double? roundTrip = RoundTripMs(sample.LastSenderReportTimestamp, sample.DelaySinceLastSenderReport, wallClock);
+                if (worst is not { } so || lost > so.Lost)
+                {
+                    worst = (lost, roundTrip ?? worst?.RoundTripMs);
+                }
+                else if (so.RoundTripMs is null && roundTrip is not null)
+                {
+                    worst = (so.Lost, roundTrip);
+                }
             }
 
-            if (!reported)
+            if (worst is not { } observed)
             {
                 return false;
             }
+
+            congestion.OnReport(now, observed.Lost, observed.RoundTripMs);
 
             if (_pacer is not null)
             {
