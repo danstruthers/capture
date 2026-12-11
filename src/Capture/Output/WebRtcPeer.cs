@@ -738,7 +738,14 @@ internal sealed class WebRtcPeer
         {
             long now = Now;
             CongestionController congestion = _congestion!;
-            congestion.SetCeiling(Ceiling(now), now);
+            // A pause in what the viewer is sent (still pictures send next to nothing) leaves the
+            // ceiling as it was: else it would become every track's sum, the estimate would look
+            // far short of it, and the viewer would be reduced for no reason of its network.
+            if (Received(now).Any())
+            {
+                congestion.SetCeiling(Ceiling(now), now);
+            }
+
             DateTimeOffset wallClock = _time.GetUtcNow();
             // One observation per report, however many of the viewer's tracks it covers: the worst
             // loss among them, with that track's round trip (or another's, when it has none). Fed

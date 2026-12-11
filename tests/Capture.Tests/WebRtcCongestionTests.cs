@@ -69,6 +69,36 @@ public sealed class WebRtcCongestionTests : IDisposable
     }
 
     [Fact]
+    public void A_pause_in_what_a_viewer_is_sent_does_not_reduce_it()
+    {
+        StreamServer server = _servers.Create(mode: VideoMode.H264, congestion: new CongestionSettings { Time = _clock });
+        server.SetSources([Stream("screen1", 1), Stream("screen2", 2)]);
+        using var browser = new StandInBrowser(audio: false, videoTracks: 2);
+        var socket = new FakeViewerSocket();
+        ViewerConnection connection = server.Open(socket)!;
+        browser.Connect(connection, socket);
+        WebRtcPeer peer = connection.Peer!;
+        uint ssrc = peer.SsrcOf("screen1");
+
+        // Only the first stream is sent (the other's picture is still), and some of it lost: the
+        // estimate comes down a little, not as far as the reduced streams.
+        Send(server, Full, key: true);
+        Report(peer, ReceiverReport(ssrc, lost: 0.25));
+        Send(server, Full, key: false);
+        Report(peer, ReceiverReport(ssrc, lost: 0.25));
+        Assert.Equal(875_000, peer.EstimateBps);
+        Assert.Empty(server.LiveTargets());
+
+        // Then nothing at all for a while (the first one's picture is still too). The viewer's
+        // network has shown nothing new: it stays on the full streams.
+        _clock.Advance(TimeSpan.FromSeconds(3));
+        Report(peer, ReceiverReport(ssrc, lost: 0));
+        Assert.Empty(server.LiveTargets());
+        Assert.True(peer.EstimateBps > 875_000);
+        connection.Close("test");
+    }
+
+    [Fact]
     public void A_round_trip_that_grows_far_beyond_its_lowest_brings_the_estimate_down_without_loss()
     {
         WebRtcPeer peer = NewPeer();
