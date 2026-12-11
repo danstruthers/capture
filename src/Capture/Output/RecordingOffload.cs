@@ -531,7 +531,16 @@ internal sealed class RecordingOffload : IDisposable
             File.Delete(local);
             if (journal is not null)
             {
-                File.Delete(journalPath);
+                // On its own: the recording is moved by now, whatever becomes of its event log here
+                // (a copy of which is at the destination).
+                try
+                {
+                    File.Delete(journalPath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Log.Warn($"{Path.GetFileName(journalPath)} could not be deleted from {_folder} after its recording was moved ({ex.Message}); it can be deleted by hand.");
+                }
             }
         }
 

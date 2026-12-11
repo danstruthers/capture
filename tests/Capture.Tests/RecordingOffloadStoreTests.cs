@@ -48,6 +48,24 @@ public sealed class RecordingOffloadStoreTests : IDisposable
     }
 
     [Fact]
+    public void A_moved_file_whose_event_log_cannot_be_deleted_here_is_moved_all_the_same()
+    {
+        string local = Recorded("take.mp4");
+        string journal = RecordingJournal.PathFor(local);
+        using RecordingOffload offload = Offload(OffloadMode.Move);
+        using (new FileStream(journal, FileMode.Open, FileAccess.Read, FileShare.Read)) // read, as it is, but not deleted
+        {
+            offload.RunOnce();
+        }
+
+        Assert.False(File.Exists(local));
+        Assert.True(File.Exists(journal)); // left, and the log says so
+        Assert.Equal(new MovedFile("fake://recordings/take.mp4", 300_000), offload.MovedTo(local));
+        Assert.Equal((0, 1, null), (offload.GetStatus().Waiting, offload.GetStatus().Offloaded, offload.GetStatus().LastError));
+        Assert.True(_store.Objects.ContainsKey("take.events.json"));
+    }
+
+    [Fact]
     public void A_file_the_destination_fails_to_take_stays_here_and_is_tried_again_after_a_wait()
     {
         string local = Recorded("take.mp4");
