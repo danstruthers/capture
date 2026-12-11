@@ -139,7 +139,9 @@ internal sealed unsafe class GraphicsCaptureWindow : IWindowContent
     /// <inheritdoc/>
     public string? Follow(nint window)
     {
-        if (window == _window && _session is not null && !_closed->HasClosed)
+        // A device lost to a graphics card reset is noticed here, not only in Draw: after one, the
+        // pool may give no more frames, and Draw is never called. Started again on a new device.
+        if (window == _window && _session is not null && !_closed->HasClosed && _gpu is { IsLost: false })
         {
             return null;
         }
