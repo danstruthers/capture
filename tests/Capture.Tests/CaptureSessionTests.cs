@@ -165,6 +165,40 @@ public sealed class CaptureSessionTests : IDisposable
     }
 
     [FactNeeding(Needs.MediaFoundation)]
+    public void A_camera_still_opening_when_the_session_is_disposed_is_let_go_with_the_rest_when_it_opens_and_never_recorded()
+    {
+        var machine = new FakeSessionHost(1, "Test Camera", "Document camera");
+        using var opening = new ManualResetEventSlim();
+        using var opened = new ManualResetEventSlim();
+        machine.OpeningCamera = device =>
+        {
+            if (device.Id == "camera-id-1")
+            {
+                opening.Set();
+                opened.Wait(); // a camera that takes its time
+            }
+        };
+
+        CaptureSession session = Session(machine, "--camera", "Test Camera");
+        session.Start();
+        WaitForFrames(machine.Opened);
+        Task change = Task.Run(() => session.Configure(Configure("""{"cameras":[{"device":"camera-id-1"}]}""")));
+        Assert.True(opening.Wait(Patience), "the camera was not opened");
+
+        // Disposing waits 2 s for the change of streams, then finishes the recording without it.
+        session.Dispose();
+        string[] files = [.. Directory.GetFiles(_directory, "*.mp4").Select(Path.GetFileName).Order()!];
+        Assert.Equal(["take-camera.mp4", "take-screen1.mp4"], files);
+
+        // When the camera has opened, the change lets go of every stream, its own too, and records nothing more.
+        opened.Set();
+        Assert.True(change.Wait(Patience), "the change of cameras did not end");
+        Assert.All(machine.Opened, source => Assert.True(source.IsDisposed, source.Id));
+        Assert.Equal(3, machine.Opened.Count);
+        Assert.Equal(files, Directory.GetFiles(_directory, "*.mp4").Select(Path.GetFileName).Order()!);
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
     public void The_bit_rate_and_JPEG_quality_set_from_a_viewer_apply_to_every_stream_and_to_new_ones()
     {
         var machine = new FakeSessionHost(screens: 2);

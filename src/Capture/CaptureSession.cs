@@ -81,6 +81,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private string? _screenCheckFailure;
     private int _faulted;
     private volatile bool _disposed;
+    private int _streamsDisposed; // 1 once the streams are disposed of: by Dispose, or by a change of streams it gave up waiting for
 
     /// <param name="screens">The screens to capture, as the options name them (<see cref="DisplayInfo.Select(IReadOnlyCollection{int})"/>).</param>
     /// <param name="audioSelection">What to record audio from (<see cref="AudioSelection"/>), when audio is on.</param>
@@ -481,42 +482,49 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     {
         lock (_layoutLock)
         {
-            // Checked under the lock that Dispose takes to dispose the streams: streams built after that would never be disposed.
-            RefuseIfShuttingDown();
-
-            IReadOnlyList<DisplayInfo> displays = LookUpDisplays();
-            if (layout == _layout && displays.SequenceEqual(_displays))
+            try
             {
-                return;
-            }
+                // Checked under the lock that Dispose takes to dispose the streams: streams built after that would never be disposed.
+                RefuseIfShuttingDown();
 
-            Log.Info(layout == _layout ? "The screens have changed; setting the streams up again." : $"Switching to the {Describe(layout)} layout.");
-
-            // Build the new streams before taking down the old ones, so a failure leaves things as they were.
-            // A screen can only be duplicated once at a time, so the new streams take each screen's
-            // desktop duplication over from the old ones when they start capturing.
-            VideoPipeline[] created = CreateScreenPipelines(layout, displays);
-
-            // The old streams' last frames still reach the recorder and the viewers while they shut down.
-            foreach (VideoPipeline pipeline in _screens)
-            {
-                pipeline.Dispose();
-            }
-
-            _layout = layout;
-            _displays = displays;
-            _privacyControl.PlaceFixed(); // those given on a screen move with it
-            foreach (VideoPipeline pipeline in created)
-            {
-                Wire(pipeline);
-                if (_started)
+                IReadOnlyList<DisplayInfo> displays = LookUpDisplays();
+                if (layout == _layout && displays.SequenceEqual(_displays))
                 {
-                    pipeline.Start();
+                    return;
                 }
-            }
 
-            _screens = created;
-            Publish();
+                Log.Info(layout == _layout ? "The screens have changed; setting the streams up again." : $"Switching to the {Describe(layout)} layout.");
+
+                // Build the new streams before taking down the old ones, so a failure leaves things as they were.
+                // A screen can only be duplicated once at a time, so the new streams take each screen's
+                // desktop duplication over from the old ones when they start capturing.
+                VideoPipeline[] created = CreateScreenPipelines(layout, displays);
+
+                // The old streams' last frames still reach the recorder and the viewers while they shut down.
+                foreach (VideoPipeline pipeline in _screens)
+                {
+                    pipeline.Dispose();
+                }
+
+                _layout = layout;
+                _displays = displays;
+                _privacyControl.PlaceFixed(); // those given on a screen move with it
+                foreach (VideoPipeline pipeline in created)
+                {
+                    Wire(pipeline);
+                    if (_started)
+                    {
+                        pipeline.Start();
+                    }
+                }
+
+                _screens = created;
+                Publish();
+            }
+            finally
+            {
+                DisposeStreamsIfLeft();
+            }
         }
 
         OnStateChanged();
@@ -526,7 +534,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// Shuts the capture down and finishes the recording: stops the update thread (waiting up to 2 s),
     /// then the streams, the audio, the recorder, the offload, the retention and the server, in that
     /// order, so that the last frames reach the files. Blocks until they are closed; the streams are
-    /// skipped if a change of streams holds them for more than 2 s. Later calls do nothing.
+    /// left to a change of streams that holds them for more than 2 s, which disposes of them when it
+    /// ends, and publishes nothing more. Later calls do nothing.
     /// </summary>
     public void Dispose()
     {
@@ -566,9 +575,12 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         {
             try
             {
-                foreach (VideoPipeline pipeline in _pipelines)
+                if (Interlocked.Exchange(ref _streamsDisposed, 1) == 0) // else a change it waited for did it (DisposeStreamsIfLeft)
                 {
-                    Step(pipeline.Id, pipeline.Dispose);
+                    foreach (VideoPipeline pipeline in _pipelines)
+                    {
+                        Step(pipeline.Id, pipeline.Dispose);
+                    }
                 }
             }
             finally
@@ -578,7 +590,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         }
         else
         {
-            Log.Warn("A change of streams is still under way; finishing the recording without waiting for it.");
+            Log.Warn("A change of streams is still under way; finishing the recording without waiting for it (the streams are let go when it ends).");
         }
 
         // The recorder before the server: closing a viewer that has stopped reading can take a
@@ -845,6 +857,11 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     {
         VideoPipeline[] pipelines = [.. _screens, .. _cameras.Pipelines];
         _pipelines = pipelines;
+        if (_disposed)
+        {
+            return; // a change of streams Dispose gave up waiting for: the recorder and the server are closed, or closing
+        }
+
         EncodedStream[] streams = [.. pipelines.Select(pipeline => pipeline.Stream)];
 
         // With the first camera inset in the streams of the screens, it is recorded there, not on its own.
@@ -920,10 +937,33 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     {
         lock (_layoutLock)
         {
-            // Checked under the lock that Dispose takes to dispose the streams: streams built after that would never be disposed.
-            RefuseIfShuttingDown();
-            _cameras.Check(changes);
-            _cameras.Apply(changes);
+            try
+            {
+                // Checked under the lock that Dispose takes to dispose the streams: streams built after that would never be disposed.
+                RefuseIfShuttingDown();
+                _cameras.Check(changes);
+                _cameras.Apply(changes);
+            }
+            finally
+            {
+                DisposeStreamsIfLeft();
+            }
+        }
+    }
+
+    /// <summary>
+    /// At the end of a change of streams, under <c>_layoutLock</c>: Dispose waits only so long for
+    /// one (opening cameras can take seconds), and if it gave up, the streams, the change's own
+    /// included, are disposed of here instead. Whichever comes last of the two does it, once.
+    /// </summary>
+    private void DisposeStreamsIfLeft()
+    {
+        if (_disposed && Interlocked.Exchange(ref _streamsDisposed, 1) == 0)
+        {
+            foreach (VideoPipeline pipeline in _pipelines)
+            {
+                pipeline.Dispose();
+            }
         }
     }
 

@@ -93,6 +93,9 @@ internal sealed class FakeSessionHost
     /// <summary>Cameras that cannot be opened, by id, with why (as when another program has one); a test adds them.</summary>
     public ConcurrentDictionary<string, string> Unusable { get; } = new();
 
+    /// <summary>Called as each camera is opened, before it is: a test can hold an opening up.</summary>
+    public Action<CameraDevice>? OpeningCamera { get; set; }
+
     /// <summary>When set, looking up the screens fails as when Windows lists none at all for a moment.</summary>
     public bool NoScreensForAMoment { get; set; }
 
@@ -107,10 +110,13 @@ internal sealed class FakeSessionHost
         : new WindowCapturer(area, Keep(new FakeScreen(CaptureArea.ForDesktop(area.Displays))), Windows, new WindowFollower(Windows, area.Window!, TimeSpan.Zero));
 
     /// <summary>A stand-in camera, in its place among the cameras; one <see cref="Unusable"/> fails as the real one would.</summary>
-    private FakeCamera OpenCamera(CameraDevice device, CameraSlot slot, (int Width, int Height)? maxSize) =>
-        Unusable.TryGetValue(device.Id, out string? why)
+    private FakeCamera OpenCamera(CameraDevice device, CameraSlot slot, (int Width, int Height)? maxSize)
+    {
+        OpeningCamera?.Invoke(device);
+        return Unusable.TryGetValue(device.Id, out string? why)
             ? throw new InvalidOperationException(why)
             : Keep(new FakeCamera(device, maxSize ?? (int.MaxValue, int.MaxValue), slot));
+    }
 
     private IReadOnlyList<DisplayInfo> SelectDisplays(IReadOnlyCollection<int>? numbers) =>
         ScreensMissing is { } missing ? throw new ArgumentException(missing)
