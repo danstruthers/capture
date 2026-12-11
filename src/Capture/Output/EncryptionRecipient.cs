@@ -155,17 +155,22 @@ internal static class CertificateStores
     public static X509Certificate2? FindForEncryption(string thumbprint) =>
         Find(ForEncryption, certificate => certificate.Thumbprint.Equals(thumbprint, StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>A certificate in "My" by its SHA-1 thumbprint; null if there is none.</summary>
+    /// <summary>A certificate in "My" by its SHA-1 thumbprint, to decrypt with: one that has its private key, if any does; null if there is none.</summary>
     public static X509Certificate2? FindPersonal(string thumbprint) =>
-        Find(Personal, certificate => certificate.Thumbprint.Equals(thumbprint, StringComparison.OrdinalIgnoreCase));
+        Find(Personal, certificate => certificate.Thumbprint.Equals(thumbprint, StringComparison.OrdinalIgnoreCase), withPrivateKey: true);
 
-    /// <summary>A certificate in "My" by its SHA-256 thumbprint, as an encrypted file's header names it; null if there is none.</summary>
+    /// <summary>A certificate in "My" by its SHA-256 thumbprint, as an encrypted file's header names it, to decrypt with: one that has its private key, if any does; null if there is none.</summary>
     public static X509Certificate2? FindPersonalBySha256(byte[] thumbprint) =>
-        Find(Personal, certificate => certificate.GetCertHash(HashAlgorithmName.SHA256).AsSpan().SequenceEqual(thumbprint));
+        Find(Personal, certificate => certificate.GetCertHash(HashAlgorithmName.SHA256).AsSpan().SequenceEqual(thumbprint), withPrivateKey: true);
 
-    /// <summary>The first certificate that matches, in the stores in order; the others it opened are disposed of.</summary>
-    private static X509Certificate2? Find((StoreName Name, StoreLocation Location)[] stores, Func<X509Certificate2, bool> matches)
+    /// <summary>
+    /// The first certificate that matches, in the stores in order; with <paramref name="withPrivateKey"/>,
+    /// the first that also has its private key, if any does (a copy without it in one store does not
+    /// hide one with it in the next), else the first that matches. The others it opened are disposed of.
+    /// </summary>
+    private static X509Certificate2? Find((StoreName Name, StoreLocation Location)[] stores, Func<X509Certificate2, bool> matches, bool withPrivateKey = false)
     {
+        X509Certificate2? first = null;
         foreach ((StoreName name, StoreLocation location) in stores)
         {
             using var store = new X509Store(name, location);
@@ -181,9 +186,13 @@ internal static class CertificateStores
             X509Certificate2? found = null;
             foreach (X509Certificate2 certificate in store.Certificates)
             {
-                if (found is null && matches(certificate))
+                if (found is null && matches(certificate) && (!withPrivateKey || certificate.HasPrivateKey))
                 {
                     found = certificate;
+                }
+                else if (first is null && withPrivateKey && matches(certificate))
+                {
+                    first = certificate; // kept in case none has its private key
                 }
                 else
                 {
@@ -193,10 +202,11 @@ internal static class CertificateStores
 
             if (found is not null)
             {
+                first?.Dispose();
                 return found;
             }
         }
 
-        return null;
+        return first;
     }
 }
