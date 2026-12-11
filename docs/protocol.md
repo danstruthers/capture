@@ -102,6 +102,35 @@ The stream number is a handle: look it up in the state's `sources[].number` rath
 meaning into it. A client ignores binary messages of a type it does not know, as it ignores
 unknown fields and message types in JSON.
 
+## Over a SIP call
+
+A client can also reach a capture client registered with a SIP server (`--sip`) by calling its SIP
+user, through that server, instead of opening the WebSocket. The INVITE's SDP offers one WebRTC
+data channel (`m=application … UDP/DTLS/SCTP webrtc-datachannel`) and no other media, with all its
+ICE candidates in the offer: the call has no way to send candidates found later. The token goes in
+an `X-Capture-Token` header, and what would be the rest of the WebSocket address's query string
+(`select`, `audio`, `video`) in `X-Capture-Query`, as in `X-Capture-Query: select=screen2&audio=0`.
+
+The capture client answers `200` with its side of the connection, its candidates in the SDP. Or it
+refuses the call before answering, with the reason phrase written for the person: `403` without
+one of its tokens, `486` when it has as many clients as it takes, `488` for an offer without a data
+channel (without one, a phone's plain RTP offer: below). Once the client opens a data channel labelled `viewer` on the answered call, everything
+above happens over it: text messages are the same JSON, and binary ones the same framing. The
+channel carries the state, the requests, and the signaling of the media sessions, whose video and
+sound go in sessions of their own as for any client. A message larger than the client's
+`a=max-message-size` (64 KB when its offer gives none) cannot go over the channel: a JPEG picture
+or block of sound that large is left out. Either side ends the call with a `BYE`. The channel or
+the connection closing ends it too, as does the capture client letting the client go.
+[`sip-socket.js`](../src/Capture/wwwroot/sip-socket.js) is the viewer page's side, and
+[`SipEndpoint.cs`](../src/Capture/Output/SipEndpoint.cs) the capture client's.
+
+A phone's call, as a PBX bridges one, offers plain RTP (`RTP/AVP`) sound, and maybe video, instead
+of a data channel; the token comes in the same header. The capture client answers with Opus or
+G.711 mu-law sound and, if the offer takes H.264, one H.264 video track (packetization mode 1,
+`profile-level-id=42e01f`). The track carries the stream named by `select` in `X-Capture-Query`,
+or else the first screen, from that stream's live encoder. It sends media and never uses what the
+phone sends, but a PLI or FIR asking for a key frame.
+
 ## HTTP control requests
 
 A program that would rather not hold a WebSocket open can send one `command`, `configure` or

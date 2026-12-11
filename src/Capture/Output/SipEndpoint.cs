@@ -1,0 +1,282 @@
+using System.Collections.Concurrent;
+using System.Net;
+using SIPSorcery.Net;
+using SIPSorcery.SIP;
+using SIPSorcery.SIP.App;
+using AppLog = Capture.Log;
+
+namespace Capture.Output;
+
+/// <summary>A call to the capture client: a viewer page's (<see cref="SipViewerCall"/>) or a phone's (<see cref="SipPhoneCall"/>).</summary>
+internal interface ISipCall
+{
+    /// <summary>Ends the call, once, whichever side or whatever ended it. Threads: any.</summary>
+    void End(string reason);
+}
+
+/// <summary>
+/// The capture client as a SIP user agent (--sip): it registers with a SIP server (such as
+/// Kamailio) and answers the calls that reach it through it.
+/// <para>
+/// A viewer page calls with an offer of one WebRTC data channel and nothing else
+/// (<see cref="SipViewerCall"/>). Once the channel is open the page talks over it exactly as it
+/// would over the WebSocket of the capture client's own server: the state, its requests, and the
+/// signaling of its media sessions, whose video and sound go directly between the two as they do
+/// for any viewer. The server carries only the call's signaling, so a page served anywhere can
+/// watch without reaching the capture client's web server.
+/// </para>
+/// <para>
+/// A phone calls, through a PBX such as FreeSWITCH, with an offer of plain RTP sound
+/// (<see cref="SipPhoneCall"/>): it hears the sound and, if it takes H.264, sees one stream.
+/// </para>
+/// <para>
+/// The caller gives its token in a header (<see cref="TokenHeader"/>), and what it wants up front
+/// in another (<see cref="QueryHeader"/>, the query string a WebSocket address would have). A call
+/// the server would refuse a WebSocket for is refused before it is answered: 403 without a token
+/// of this capture client's, 486 when it has as many clients as it takes.
+/// </para>
+/// <para>
+/// Registration is over one TCP connection (unless the account says UDP), which the SIP server
+/// sends calls back on, so neither NAT nor Docker in between stops them. It is renewed every
+/// <see cref="RegistrationSeconds"/>, and retried while the server cannot be reached.
+/// </para>
+/// </summary>
+internal sealed class SipEndpoint : IDisposable
+{
+    /// <summary>The header a caller gives the token in: the same token as ?token= in a WebSocket's address.</summary>
+    internal const string TokenHeader = "X-Capture-Token";
+
+    /// <summary>The header with the rest of what a caller would put in a WebSocket's address: select=screen2&amp;audio=0&amp;video=vp8.</summary>
+    internal const string QueryHeader = "X-Capture-Query";
+
+    /// <summary>
+    /// How long a registration lasts before it is renewed: short, so that a capture client that
+    /// stopped without unregistering (a crash, a power cut) is soon no longer called.
+    /// </summary>
+    internal const int RegistrationSeconds = 120;
+
+    private readonly SipAccount _account;
+    private readonly StreamServer _server;
+    private readonly SIPTransport _transport = new();
+    private readonly SIPRegistrationUserAgent _registration;
+    private readonly ConcurrentDictionary<ISipCall, byte> _calls = new();
+    private volatile bool _disposed;
+    private int _registered; // 1 while registered, so that each change is logged once
+
+    /// <param name="account">Who to register as, and where.</param>
+    /// <param name="server">The server whose viewers callers become.</param>
+    public SipEndpoint(SipAccount account, StreamServer server)
+    {
+        _account = account;
+        _server = server;
+        IPAddress any = account.IsIPv6 ? IPAddress.IPv6Any : IPAddress.Any;
+        _transport.AddSIPChannel(account.Transport == SipTransportKind.Udp
+            ? new SIPUDPChannel(new IPEndPoint(any, 0))
+            : new SIPTCPChannel(new IPEndPoint(any, 0)));
+        _transport.SIPTransportRequestReceived += OnRequest;
+
+        _registration = new SIPRegistrationUserAgent(
+            _transport,
+            account.User,
+            account.Password,
+            account.Server,
+            RegistrationSeconds,
+            maxRegistrationAttemptTimeout: 5,
+            registerFailureRetryInterval: 10,
+            maxRegisterAttempts: 3,
+            exitOnUnequivocalFailure: false,
+            sendUsernameInContactHeader: true);
+        _registration.RegistrationSuccessful += (_, _) => OnRegistered();
+        _registration.RegistrationFailed += (_, response, error) => OnNotRegistered(response, error);
+        _registration.RegistrationTemporaryFailure += (_, response, error) => OnNotRegistered(response, error);
+    }
+
+    /// <summary>Whether the SIP server has the capture client registered now.</summary>
+    public bool IsRegistered => _registration.IsRegistered;
+
+    /// <summary>Calls in progress: for tests.</summary>
+    internal int CallCount => _calls.Count;
+
+    /// <summary>Starts registering, and answering what comes.</summary>
+    public void Start()
+    {
+        AppLog.Info($"Registering with the SIP server at {_account.Server} as {_account.AddressOfRecord}.");
+        _registration.Start();
+    }
+
+    /// <summary>Hangs up every call, unregisters (without waiting long for the server) and closes the connection.</summary>
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        foreach (ISipCall call in _calls.Keys)
+        {
+            call.End("capture stopped");
+        }
+
+        try
+        {
+            _registration.Stop();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug($"Unregistering from the SIP server: {ex.Message}");
+        }
+
+        _transport.Shutdown();
+    }
+
+    /// <summary>For a call: it is over.</summary>
+    internal void Remove(ISipCall call) => _calls.TryRemove(call, out _);
+
+    private void OnRegistered()
+    {
+        if (Interlocked.Exchange(ref _registered, 1) == 0)
+        {
+            AppLog.Info($"Registered with the SIP server as {_account.AddressOfRecord}: viewers can call {_account.User}.");
+        }
+    }
+
+    private void OnNotRegistered(SIPResponse? response, string error)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        string why = response is null ? error : $"{(int)response.Status} {response.ReasonPhrase}";
+        if (Interlocked.Exchange(ref _registered, 0) == 1)
+        {
+            AppLog.Warn($"No longer registered with the SIP server ({why}); viewers cannot call until it is reached again.");
+        }
+        else
+        {
+            AppLog.Debug($"Registering with the SIP server failed ({why}); trying again.");
+        }
+    }
+
+    /// <summary>A request outside the calls in progress (each call's own user agent sees those of its dialog).</summary>
+    private async Task OnRequest(SIPEndPoint local, SIPEndPoint remote, SIPRequest request)
+    {
+        try
+        {
+            switch (request.Method)
+            {
+                case SIPMethodsEnum.INVITE when request.Header.To.ToTag is null:
+                    await OnInvite(request);
+                    break;
+                case SIPMethodsEnum.OPTIONS when request.Header.To.ToTag is null:
+                    await Reply(request, SIPResponseStatusCodesEnum.Ok);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"Could not handle a SIP {request.Method} from {remote}: {ex.Message}");
+        }
+    }
+
+    private async Task OnInvite(SIPRequest invite)
+    {
+        string caller = invite.Header.From?.FromURI?.ToString() ?? "a caller";
+        if (_disposed)
+        {
+            await Reply(invite, SIPResponseStatusCodesEnum.ServiceUnavailable, "The capture client is stopping");
+            return;
+        }
+
+        bool viewerPage = OffersDataChannel(invite.Body);
+        if (!viewerPage && !OffersPlainAudio(invite.Body))
+        {
+            AppLog.Warn($"Refused a SIP call from {caller}: it offered neither a WebRTC data channel (a viewer page) nor plain RTP sound (a phone).");
+            await Reply(invite, SIPResponseStatusCodesEnum.NotAcceptableHere, "Only viewer pages and phones can call");
+            return;
+        }
+
+        string? token = Header(invite, TokenHeader);
+        if (_server.Admit(token) is { } refusal)
+        {
+            AppLog.Warn($"Refused a SIP call from {caller}: {refusal}");
+            bool full = ViewerAccess.IdentityOf(token, _server.Settings).Rights != ViewerRights.None;
+            await Reply(invite, full ? SIPResponseStatusCodesEnum.BusyHere : SIPResponseStatusCodesEnum.Forbidden, refusal);
+            return;
+        }
+
+        string? query = Header(invite, QueryHeader);
+        if (viewerPage)
+        {
+            var call = new SipViewerCall(this, _server, _transport, invite, token, query, caller);
+            _calls[call] = 0;
+            await call.AnswerAsync();
+        }
+        else
+        {
+            SipViewerCall.ParseQuery(query).TryGetValue("select", out string? select);
+            var call = new SipPhoneCall(this, _server, _transport, invite, ViewerAccess.IdentityOf(token, _server.Settings), select, caller);
+            _calls[call] = 0;
+            await call.AnswerAsync();
+        }
+    }
+
+    /// <summary>Whether an INVITE's SDP offers a WebRTC data channel, as a viewer page's does.</summary>
+    internal static bool OffersDataChannel(string? sdp)
+    {
+        if (string.IsNullOrEmpty(sdp))
+        {
+            return false;
+        }
+
+        try
+        {
+            return SDP.ParseSDPDescription(sdp).Media.Any(media => media.Media == SDPMediaTypesEnum.application && media.Transport.Contains("SCTP", StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Whether an INVITE's SDP offers sound over plain RTP (RTP/AVP), as a phone's does, through FreeSWITCH.</summary>
+    internal static bool OffersPlainAudio(string? sdp)
+    {
+        if (string.IsNullOrEmpty(sdp))
+        {
+            return false;
+        }
+
+        try
+        {
+            return SDP.ParseSDPDescription(sdp).Media.Any(media => media.Media == SDPMediaTypesEnum.audio && media.Port != 0 && media.Transport.Trim().Equals("RTP/AVP", StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The value of a header SIPSorcery does not know (X-...), or null.</summary>
+    internal static string? Header(SIPRequest request, string name)
+    {
+        foreach (string header in request.Header.UnknownHeaders)
+        {
+            int colon = header.IndexOf(':');
+            if (colon > 0 && header.AsSpan(0, colon).Trim().Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return header[(colon + 1)..].Trim();
+            }
+        }
+
+        return null;
+    }
+
+    private Task Reply(SIPRequest request, SIPResponseStatusCodesEnum status, string? reason = null) =>
+        _transport.SendResponseAsync(SIPResponse.GetResponse(request, status, reason is null ? null : SipReason(reason)));
+
+    /// <summary>A reason phrase from a message: one line (a line break becomes a space), without the characters a SIP reason phrase cannot hold.</summary>
+    internal static string SipReason(string message) =>
+        string.Join(' ', new string([.. message.Select(c => c is >= ' ' and <= '~' ? c : ' ')]).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+}

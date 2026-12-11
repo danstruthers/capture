@@ -405,7 +405,7 @@ internal sealed class ViewerConnection
         Log.Info($"Client {Name} left ({reason}). Clients: {_server.ClientCount}");
     }
 
-    private bool IsSelected(string sourceId)
+    internal bool IsSelected(string sourceId)
     {
         lock (_selectionLock)
         {

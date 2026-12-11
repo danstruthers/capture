@@ -571,6 +571,43 @@ client with exit code 2. Each SDK's types appear only in its own store class, an
 `RecordingStores` makes each kind in a method of its own, so that a capture client copying to a
 folder or a share never loads an SDK.
 
+## Viewers through a SIP server (`--sip`)
+
+`SipEndpoint` (owned by `StreamServer`, started and disposed with it) is a SIPSorcery user agent:
+it registers with the SIP server (`SIPRegistrationUserAgent`, every 120 s, retrying while the server
+cannot be reached) over one TCP connection, which the server sends calls back on, so NAT or Docker
+in between does not stop them. A call whose offer has a WebRTC data channel is a viewer page's. It
+is checked as a WebSocket is (`StreamServer.Admit`: the token from `X-Capture-Token`) before it is
+answered, and refused with a SIP status that carries the reason. Then `SipViewerCall` answers it
+with an `RTCPeerConnection` of its own, through a `SIPUserAgent` for that call.
+
+The data channel the page opens becomes an `IViewerSocket` (`DataChannelViewerSocket`), which
+`StreamServer.Open` makes a viewer exactly as it does a WebSocket: the query values come from
+`X-Capture-Query`, its address is where ICE settled on the page's side, and it counts as on this PC
+when that address is one of this PC's. So nothing past the socket knows the difference: the media
+sessions are offered, answered and given candidates over the channel, and run as separate WebRTC
+sessions as they do for any viewer. Ending is one step whichever side starts it
+(`SipViewerCall.End`, once): a BYE from the page, the channel or the connection closing, or the
+viewer let go (whose socket's `Disconnect` ends the call) closes the viewer, hangs up and closes the
+connection.
+
+A call that offers plain RTP sound (`RTP/AVP`) instead is a phone's, as FreeSWITCH bridges one:
+`SipPhoneCall` answers it with a SIPSorcery `RTPSession` (no ICE, no DTLS), with the viewers' audio
+formats and, if the offer takes H.264, one H.264 track. Once answered it is one of the server's
+clients (`StreamServer.AddPhone`), counted among the viewers. Its stream counts as wanted in H.264
+(`WantsH264`), so the stream is captured. Its live encoder is set to `SipPhoneCall.VideoBitrateBps`
+(`LiveTargets`, with or without congestion control), which `LiveEncoding.Choose` makes smaller to
+suit. `SendVideo` gives it that encoder's frames, from a key frame on, packetized as for WebRTC
+(`H264Packetizer`), and `SendAudio` gives it the sound in the codec it agreed on, from the same
+Opus or G.711 the WebRTC viewers get. A PLI or FIR from the phone asks the live encoder for a key
+frame, through the same limit as viewers' (`StreamServer.RequestKeyFrame`).
+
+The page's side, `sip-socket.js`, is a `SipSocket` that looks like a WebSocket (`readyState`,
+`onopen`, `onmessage`, `onclose`, `send`, `close`). It speaks just enough SIP over WebSocket to
+call: the INVITE with its offer, once its candidates are gathered; the ACK along the route the
+answer recorded; BYE and CANCEL; and answers to the server's BYE and OPTIONS. `connection.js` makes
+one instead of a WebSocket for an address with `?call=`.
+
 ## Who may connect
 
 A client gives a token in the address it connects to (`?token=`). `ViewerAccess.IdentityOf` says

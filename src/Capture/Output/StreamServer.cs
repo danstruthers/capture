@@ -60,6 +60,7 @@ internal sealed class ListenFailedException(string message, Exception inner) : E
 /// <param name="Certificate">The certificate, with its private key, to serve HTTPS and WSS with (--cert); null for HTTP and WS.</param>
 /// <param name="People">The people file (--people): people with tokens of their own, each with a role; null for none. With one, a client needs a token even if <paramref name="Token"/> is null.</param>
 /// <param name="Congestion">How WebRTC viewers' sessions cope with slow networks (--no-congestion-control); as they do unless given.</param>
+/// <param name="Sip">The SIP server to register with, and as whom (--sip), so that viewers can call the capture client through it (<see cref="SipEndpoint"/>); null for none.</param>
 internal sealed record StreamSettings(
     IPAddress BindAddress,
     int Port,
@@ -71,7 +72,8 @@ internal sealed record StreamSettings(
     string? ViewToken = null,
     X509Certificate2? Certificate = null,
     PeopleFile? People = null,
-    CongestionSettings? Congestion = null)
+    CongestionSettings? Congestion = null,
+    SipAccount? Sip = null)
 {
     /// <summary>Whether the server serves HTTPS and WSS (only), rather than HTTP and WS.</summary>
     public bool Secure => Certificate is not null;
@@ -115,12 +117,14 @@ internal sealed class StreamServer : IDisposable
     private static readonly TimeSpan ServerStopTimeout = TimeSpan.FromSeconds(1.5);
 
     private readonly ConcurrentDictionary<ViewerConnection, byte> _connections = new();
+    private readonly ConcurrentDictionary<SipPhoneCall, byte> _phones = new(); // phones' calls through the SIP server, answered
     private readonly object _peopleLock = new(); // Open and OnPeopleChanged, in step
     private readonly ViewerKeyFrames _viewerKeyFrames; // on the clock the peers go by (CongestionSettings.Time)
     private readonly object _stateLock = new();
     private readonly StreamDownsampler _downsampler = new(); // on the mixer's thread only (SendAudio)
     private readonly OpusStreamEncoder _opusEncoder = new(); // likewise
     private WebApplication? _server;
+    private SipEndpoint? _sip;
     private StreamingState _state;
     private VideoMode _mode;
     private volatile EncodedStream[] _sources = [];
@@ -169,14 +173,17 @@ internal sealed class StreamServer : IDisposable
         }
     }
 
-    /// <summary>Clients connected, whether or not they are being sent anything.</summary>
-    public int ClientCount => _connections.Count;
+    /// <summary>Clients connected, whether or not they are being sent anything: viewers, and phones calling through the SIP server.</summary>
+    public int ClientCount => _connections.Count + _phones.Count;
 
-    /// <summary>Viewers being sent media right now.</summary>
-    public int ViewerCount => _connections.Keys.Count(connection => connection.ReceivesAnything);
+    /// <summary>The clients connected now: for tests.</summary>
+    internal IReadOnlyCollection<ViewerConnection> Connections => [.. _connections.Keys];
+
+    /// <summary>Viewers being sent media right now, phones calling through the SIP server among them.</summary>
+    public int ViewerCount => _connections.Keys.Count(connection => connection.ReceivesAnything) + (State == StreamingState.Streaming ? _phones.Count : 0);
 
     /// <summary>Whether any viewer is being sent the sound now, so that the audio has to be captured for it.</summary>
-    public bool WantsAudio => HasAudio && _connections.Keys.Any(connection => connection.ReceivesAudio);
+    public bool WantsAudio => HasAudio && (_connections.Keys.Any(connection => connection.ReceivesAudio) || (State == StreamingState.Streaming && !_phones.IsEmpty));
 
     /// <summary>How the server was set up: its address, its tokens, its certificate and so on.</summary>
     internal StreamSettings Settings { get; }
@@ -191,17 +198,19 @@ internal sealed class StreamServer : IDisposable
     internal IReadOnlyList<EncodedStream> Sources => _sources;
 
     /// <summary>Viewers receiving the given stream.</summary>
-    public int ViewersOf(string sourceId) => _connections.Keys.Count(connection => connection.Receives(sourceId));
+    public int ViewersOf(string sourceId) => _connections.Keys.Count(connection => connection.Receives(sourceId)) + (State == StreamingState.Streaming ? _phones.Keys.Count(phone => phone.SourceId == sourceId) : 0);
 
     /// <summary>Who is connected, by name (null for the shared tokens) and role, in no particular order: for GET /health.</summary>
     public IReadOnlyList<ConnectedClient> ConnectedClients =>
-        [.. _connections.Keys.Select(connection => connection.Identity).Select(who => new ConnectedClient(who.Name, who.Role))];
+        [.. _connections.Keys.Select(connection => connection.Identity).Concat(_phones.Keys.Select(phone => phone.Identity)).Select(who => new ConnectedClient(who.Name, who.Role))];
 
     // Each viewer gets its video in its own mode (ViewerConnection.Mode): the capture client's
     // mode, unless the viewer chose another. So a stream may be wanted as H.264 and as JPEG at once.
 
     /// <summary>Whether any viewer is being sent this stream as H.264, over WebRTC, now.</summary>
-    public bool WantsH264(string sourceId) => _connections.Keys.Any(connection => connection.Mode == VideoMode.H264 && connection.Receives(sourceId));
+    public bool WantsH264(string sourceId) =>
+        _connections.Keys.Any(connection => connection.Mode == VideoMode.H264 && connection.Receives(sourceId))
+        || (State == StreamingState.Streaming && _phones.Keys.Any(phone => phone.SourceId == sourceId)); // a phone's stream comes from its live encoder, fed by the stream's capture
 
     /// <summary>
     /// What each stream's VP8 encoder should make for the viewers that are sent it as VP8 now: by
@@ -267,6 +276,12 @@ internal sealed class StreamServer : IDisposable
         }
 
         _server = server;
+
+        if (Settings.Sip is { } account)
+        {
+            _sip = new SipEndpoint(account, this);
+            _sip.Start();
+        }
     }
 
     /// <summary>Answers one request: the viewer's WebSocket at /, or one of the HTTP endpoints.</summary>
@@ -419,18 +434,39 @@ internal sealed class StreamServer : IDisposable
         {
             connection.SendVideo(sourceId, frame, encoding);
         }
+
+        foreach (SipPhoneCall phone in _phones.Keys)
+        {
+            phone.SendVideo(sourceId, frame, encoding);
+        }
     }
 
     /// <summary>
     /// What each stream's live encoder should make for the WebRTC viewers whose networks cannot take
-    /// the stream as it is: by stream id, the lowest bit rate any of them takes of it. A stream no
-    /// such viewer receives is not listed. Empty without congestion control.
+    /// the stream as it is, and for the phones calling through the SIP server, whose video always
+    /// comes from it (<see cref="SipPhoneCall.VideoBitrateBps"/>): by stream id, the lowest bit rate
+    /// any of them takes of it. A stream none of them receives is not listed. Without congestion
+    /// control, only the phones' streams.
     /// </summary>
     public IReadOnlyDictionary<string, int> LiveTargets()
     {
-        return Settings.CongestionControl && State == StreamingState.Streaming
-            ? Lowest((connection, _) => connection.LiveTargets())
-            : new Dictionary<string, int>();
+        if (State != StreamingState.Streaming)
+        {
+            return new Dictionary<string, int>();
+        }
+
+        Dictionary<string, int> targets = Settings.CongestionControl ? Lowest((connection, _) => connection.LiveTargets()) : [];
+
+        // A phone's video always comes from the live encoder, congestion control or not.
+        foreach (SipPhoneCall phone in _phones.Keys)
+        {
+            if (phone.SourceId is { } id && Find(id) is not null)
+            {
+                targets[id] = targets.TryGetValue(id, out int lowest) ? Math.Min(lowest, SipPhoneCall.VideoBitrateBps) : SipPhoneCall.VideoBitrateBps;
+            }
+        }
+
+        return targets;
     }
 
     /// <summary>
@@ -473,7 +509,7 @@ internal sealed class StreamServer : IDisposable
     /// <summary>Sends a frame of the mix to every viewer that hears it, in the form each takes, while streaming. Called on the mixer's thread only.</summary>
     public void SendAudio(AudioFrame frame)
     {
-        if (State != StreamingState.Streaming || _connections.IsEmpty)
+        if (State != StreamingState.Streaming || (_connections.IsEmpty && _phones.IsEmpty))
         {
             return;
         }
@@ -505,6 +541,23 @@ internal sealed class StreamServer : IDisposable
                     samples ??= _downsampler.Process(frame);
                     muLaw ??= MuLaw(samples);
                     connection.SendAudio(WebRtcAudioCodec.G711, muLaw, frame.Timestamp);
+                    break;
+            }
+        }
+
+        // Phones calling through the SIP server likewise, in the codec each agreed on.
+        foreach (SipPhoneCall phone in _phones.Keys)
+        {
+            switch (phone.AudioCodec)
+            {
+                case WebRtcAudioCodec.Opus:
+                    opus ??= _opusEncoder.Encode(frame);
+                    phone.SendAudio(WebRtcAudioCodec.Opus, opus, frame.Timestamp);
+                    break;
+                case WebRtcAudioCodec.G711:
+                    samples ??= _downsampler.Process(frame);
+                    muLaw ??= MuLaw(samples);
+                    phone.SendAudio(WebRtcAudioCodec.G711, muLaw, frame.Timestamp);
                     break;
             }
         }
@@ -566,6 +619,9 @@ internal sealed class StreamServer : IDisposable
 
         void Stop()
         {
+            // No more calls: those in progress end with their viewers, just below.
+            _sip?.Dispose();
+
             foreach (ViewerConnection connection in _connections.Keys)
             {
                 connection.Close("capture stopped");
@@ -618,7 +674,7 @@ internal sealed class StreamServer : IDisposable
                 : "The token in the address is not this capture client's. Open the address it shows at startup.";
         }
 
-        return _connections.Count >= MaxClients
+        return ClientCount >= MaxClients
             ? $"The capture client already has {MaxClients} clients connected, the most it takes. Close a viewer window and try again."
             : null;
     }
@@ -747,6 +803,81 @@ internal sealed class StreamServer : IDisposable
     /// </summary>
     internal WebRtcPeer CreatePeer(int session, string viewer, Action<string> signal, bool viewerOnThisPc = false, WebRtcVideoCodec codec = WebRtcVideoCodec.H264)
     {
+        // profile-level-id: the profile, with level 3.1. That level is lower than large streams
+        // need, but browsers decode what they are sent whatever level was declared (the end-to-end
+        // test plays a 4096x1316 desktop stream in Edge).
+        string profile = Settings.Profile switch
+        {
+            H264Profile.High => "64001f",
+            H264Profile.Main => "4d001f",
+            _ => "42e01f",
+        };
+
+        return new WebRtcPeer(
+            session,
+            _sources,
+            HasAudio,
+            IceConfiguration(),
+            $"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id={profile}",
+            viewer,
+            signal,
+            RequestKeyFrame,
+            (Settings.Congestion ?? CongestionSettings.Default).For(viewerOnThisPc),
+            codec);
+    }
+
+    /// <summary>
+    /// Asks a stream for a key frame of one of its encodings, for a viewer or a phone that has to
+    /// start decoding afresh: no more often than <see cref="ViewerKeyFrames"/> allows, however many
+    /// ask, since each costs the recording's encoder (or the live or VP8 one) a large frame.
+    /// </summary>
+    internal void RequestKeyFrame(string sourceId, VideoEncoding encoding)
+    {
+        if (!_viewerKeyFrames.Allow(sourceId, encoding))
+        {
+            return;
+        }
+
+        switch (encoding)
+        {
+            case VideoEncoding.Reduced:
+                Find(sourceId)?.RequestLiveKeyFrame();
+                break;
+            case VideoEncoding.Vp8:
+                Find(sourceId)?.RequestVp8KeyFrame();
+                break;
+            default:
+                Find(sourceId)?.RequestKeyFrame();
+                break;
+        }
+    }
+
+    /// <summary>A phone's call through the SIP server was answered: it is a client now.</summary>
+    internal void AddPhone(SipPhoneCall phone)
+    {
+        _phones[phone] = 0;
+        Changed?.Invoke();
+    }
+
+    /// <summary>A phone's call ended; false if it was not a client (never answered, or removed already).</summary>
+    internal bool RemovePhone(SipPhoneCall phone)
+    {
+        if (!_phones.TryRemove(phone, out _))
+        {
+            return false;
+        }
+
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>
+    /// How a WebRTC connection of this server finds its way to the other side: a viewer's media
+    /// sessions (<see cref="CreatePeer"/>), and the connection a viewer calling through the SIP
+    /// server talks over (<see cref="SipEndpoint"/>).
+    /// </summary>
+    internal RTCConfiguration IceConfiguration()
+    {
         var configuration = new RTCConfiguration
         {
             X_UseRtpFeedbackProfile = true,
@@ -769,47 +900,7 @@ internal sealed class StreamServer : IDisposable
             configuration.iceServers = [new RTCIceServer { urls = stun }];
         }
 
-        // profile-level-id: the profile, with level 3.1. That level is lower than large streams
-        // need, but browsers decode what they are sent whatever level was declared (the end-to-end
-        // test plays a 4096x1316 desktop stream in Edge).
-        string profile = Settings.Profile switch
-        {
-            H264Profile.High => "64001f",
-            H264Profile.Main => "4d001f",
-            _ => "42e01f",
-        };
-
-        return new WebRtcPeer(
-            session,
-            _sources,
-            HasAudio,
-            configuration,
-            $"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id={profile}",
-            viewer,
-            signal,
-            (id, encoding) =>
-            {
-                // However many viewers ask: the recording's encoder especially (ViewerKeyFrames).
-                if (!_viewerKeyFrames.Allow(id, encoding))
-                {
-                    return;
-                }
-
-                switch (encoding)
-                {
-                    case VideoEncoding.Reduced:
-                        Find(id)?.RequestLiveKeyFrame();
-                        break;
-                    case VideoEncoding.Vp8:
-                        Find(id)?.RequestVp8KeyFrame();
-                        break;
-                    default:
-                        Find(id)?.RequestKeyFrame();
-                        break;
-                }
-            },
-            (Settings.Congestion ?? CongestionSettings.Default).For(viewerOnThisPc),
-            codec);
+        return configuration;
     }
 
     private EncodedStream? Find(string sourceId) => Array.Find(_sources, source => source.Id == sourceId);

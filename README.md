@@ -823,8 +823,11 @@ matches the program, and nothing needs installing in the browser. (How the page 
   Pop-out windows stay open and reconnect on their own. If the video stream itself fails, the
   page says so on the status line and over the screens, and asks for a new one the same way.
 - `?url=ws://host:8081/` connects to another capture client instead, which has to allow this
-  page's origin (`--allow-origin`). The page can also be opened as a file; it then connects
-  only when asked, to `ws://localhost:8081/` unless `?url=` says otherwise.
+  page's origin (`--allow-origin`). A copy of the page served by another web server needs it (or
+  `?sip=`, below): otherwise it takes the server it came from for the capture client. Opened as a
+  file, the page does not run at all, since browsers do not load its scripts from files.
+- `?sip=ws://host:8080/&call=capture` calls a capture client through a SIP server instead, on
+  load: see [Watching through a SIP server](#watching-through-a-sip-server).
 - In the browser console, `captureViewer.stats` and `captureViewer.state` hold the latest numbers.
   A JavaScript error the page did not handle is shown in its log as "Page error: …", and kept in
   `captureViewer.errors`.
@@ -1045,6 +1048,68 @@ viewer** then opens the page without one: add yours to the address). With `--tok
 for whoever uses them. A file with nobody whose role is `control` is allowed, for a team that only
 watches, with a warning. The overview of several PCs takes a person's token like any other; one
 whose role is `view` is the one to give it.
+
+## Watching through a SIP server
+
+A capture client can also be reached through a SIP server such as Kamailio, so that viewers need
+not reach its own address at all. Start it with `--sip capture@10.1.10.39` (`"sip"` in
+`capture.json`): it registers with the SIP server at `10.1.10.39` as the user `capture`, over TCP
+(add `;transport=udp` for UDP, `:5070` for another port), and renews the registration every two
+minutes. For a server that asks for a password, give `--sip-password`, or better the
+`CAPTURE_SIP_PASSWORD` environment variable or `"sipPassword"` in `capture.json`. The log says
+when it is registered, and if it loses the registration.
+
+The viewer page then comes from anywhere: copy `src/Capture/wwwroot` to any web server and open
+
+```text
+http://<that web server>/index.html?sip=ws://10.1.10.39:8080/&call=capture&token=<token>
+```
+
+`sip` is the SIP server's WebSocket (SIP over WebSocket, RFC 7118; `wss://` for a server with TLS,
+which a page served over HTTPS needs), and `call` is the capture client's SIP user. The page calls
+it, and the call carries one WebRTC data channel. Over that channel the page talks to the capture
+client exactly as it would over the capture client's WebSocket: everything under
+[The viewer](#the-viewer) works, pop-outs included, and the video and sound go directly between the
+two as for any viewer (UDP, so the firewall note above applies). The SIP server carries only the
+call's setting up and hanging up.
+
+The token goes in a header of the call, so `--sip`, like `--bind`, makes a token a must: one is
+made up at each start unless given. A call without the right token is refused (SIP 403), and so is
+one past 16 clients (486); the page shows why. Two things are left out: the page lists no
+recordings, since those are downloaded from the capture client's own web server, which such a page
+need not reach; and it cannot answer a SIP server that asks *it* for a password (it only calls, and
+never registers), so the server has to accept calls from the page without one.
+
+**Phones.** A phone (a desk phone or a softphone) can watch too, through a PBX such as FreeSWITCH
+that bridges its call to the capture client's SIP user, adding the token in an `X-Capture-Token`
+header. The token is best a view-only one (`--view-token`): the PBX decides who may dial, and every
+phone shares the token. For example, a FreeSWITCH extension that a phone dials:
+
+```xml
+<extension name="capture_watch">
+  <condition field="destination_number" expression="^7100$">
+    <action application="set" data="sip_h_X-Capture-Token=the-view-only-token"/>
+    <action application="bridge" data="sofia/external/capture@kamailio:5060"/>
+  </condition>
+</extension>
+```
+
+The phone hears the sound (Opus or G.711) and, if it offers H.264 video, sees the first screen
+(`sip_h_X-Capture-Query=select=screen2` in the extension names another). Its video comes from that
+stream's second, live encoder at 1.5 Mbit/s, smaller to suit: a 2560 x 1440 screen becomes
+1280 x 720. It is sent as it comes, with no pacing for the phone's network. It has the stream's H.264 profile, so keep
+`--profile baseline` (the default) for phones, which ask for that; and with `--max-live-encoders 0`
+a phone gets no picture, only the sound. Media go over plain RTP
+between the capture client and the PBX, unencrypted, so keep that on a network you trust. A phone
+counts as a viewer and a client (of the 16) while its call lasts, and the log says who called and
+what they get.
+
+What the SIP server has to do: accept SIP over WebSocket; reach a WebSocket client (the page), and
+a client behind NAT that registered over TCP (the capture client behind Docker, say), on the
+connection each came from, for the rest of the call (for Kamailio, `add_contact_alias()` on their
+requests and replies, and `handle_ruri_alias()` for requests within a call); and keep a TCP
+connection open for at least the two minutes a registration lasts (Kamailio's
+`tcp_connection_lifetime`).
 
 ## Overview of several PCs
 

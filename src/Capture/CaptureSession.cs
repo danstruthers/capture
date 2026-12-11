@@ -162,7 +162,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             {
                 _viewerToken = FullToken(options);
                 var settings = new StreamSettings(
-                    options.Bind, options.Port, options.AllowedOrigins, options.Stun, options.Profile, options.RemoteControl, _viewerToken, options.ViewToken, certificate, people, options.ToCongestionSettings());
+                    options.Bind, options.Port, options.AllowedOrigins, options.Stun, options.Profile, options.RemoteControl, _viewerToken, options.ViewToken, certificate, people, options.ToCongestionSettings(), options.SipAccountWithPassword);
                 StreamingState initial = options.Stream ? StreamingState.Streaming : StreamingState.Stopped;
                 _server = new StreamServer(settings, this, initial, options.VideoMode, _audio is not null);
                 _server.Changed += OnStateChanged;
@@ -709,7 +709,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// not with a people file (--people), whose people have tokens of their own. Otherwise none.
     /// </summary>
     internal static string? FullToken(Options options) =>
-        options.Token ?? (options.People is null && (options.ListensBeyondThisPc || options.ViewToken is not null) ? ViewerAccess.NewToken() : null);
+        options.Token ?? (options.People is null && (options.ReachableBeyondThisPc || options.ViewToken is not null) ? ViewerAccess.NewToken() : null);
 
     private StreamServer Server() =>
         _server ?? throw new RefusedException("The capture client was started without its server (--no-server).");

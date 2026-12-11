@@ -172,6 +172,10 @@ internal sealed class Options
                 (o, name, value) => o.AllowedOrigins.Add(ParseText(name, value).TrimEnd('/')), o => o.AllowedOrigins.Clear()),
             Value("--stun", "<url>", "STUN server, e.g. stun:stun.l.google.com:19302",
                 (o, name, value) => o.Stun = ParseText(name, value)),
+            Value("--sip", "<user@host[:port]>", "Register with this SIP server as this user (capture@10.1.10.39, or sip:capture@10.1.10.39:5060), over TCP unless ;transport=udp is added, so that viewer pages reach the capture client through the server rather than at its own address: a page given ?url=ws://<the server's WebSocket>/?call=<user>&token=<token>. Like --bind, it lets in viewers from beyond this PC, so a token is a must: one is made up at each start unless given. none for no SIP.",
+                (o, name, value) => o.Sip = IsNone(value) ? null : ParseSip(name, value)),
+            Value("--sip-password", "<password>", $"The password of the --sip user, for a SIP server that asks for one. Setting the {SipPasswordVariable} environment variable instead keeps it off the command line.",
+                (o, _, value) => o.SipPassword = value),
             Switch("--congestion-control", "Send WebRTC viewers each stream as it is recorded, as fast as it comes, whatever their network takes. Without this, each viewer's video is paced to what its network takes, and a viewer whose network cannot take a stream gets it from a second encoder at a lower bit rate (and size or frame rate); the recording stays as it is.",
                 (o, on) => o.CongestionControl = on, shownOff: true),
             Value("--max-live-encoders", "<n>", "The most of those second encoders running at once (default: one for each stream that needs one); 0 for none, when viewers on slow networks get the stream as it is, paced, with frames left out when it does not fit. Each takes CPU, or a hardware encoder's session.",
@@ -435,6 +439,25 @@ internal sealed class Options
 
     /// <summary>--allow-origin: other web origins whose pages may connect, without a trailing slash; "*" allows any. The page this program serves is always allowed.</summary>
     public List<string> AllowedOrigins { get; } = [];
+
+    /// <summary>The environment variable that holds the --sip user's password when --sip-password does not.</summary>
+    public const string SipPasswordVariable = "CAPTURE_SIP_PASSWORD";
+
+    /// <summary>--sip: who the capture client registers as with a SIP server, and where that is; null for no SIP. Without its password: see <see cref="SipAccountWithPassword"/>.</summary>
+    public SipAccount? Sip { get; private set; }
+
+    /// <summary>--sip-password: the password of the <see cref="Sip"/> user; null to use <see cref="SipPasswordVariable"/>, if it is set.</summary>
+    public string? SipPassword { get; private set; }
+
+    /// <summary><see cref="Sip"/> with its password, from --sip-password or else <see cref="SipPasswordVariable"/>; null for no SIP.</summary>
+    public SipAccount? SipAccountWithPassword => Sip is null ? null : Sip with { Password = SipPassword ?? Environment.GetEnvironmentVariable(SipPasswordVariable) };
+
+    /// <summary>
+    /// Whether viewers can reach the capture client from beyond this PC: its server listens beyond
+    /// the loopback address, or it is registered with a SIP server, through which they call it.
+    /// Either way a token is a must.
+    /// </summary>
+    public bool ReachableBeyondThisPc => ListensBeyondThisPc || Sip is not null;
 
     /// <summary>--stun: the STUN server offered to WebRTC, e.g. stun:stun.l.google.com:19302; null for none.</summary>
     public string? Stun { get; private set; }
@@ -949,6 +972,19 @@ internal sealed class Options
     /// <summary>The most characters a --token or --view-token may have.</summary>
     internal const int MaxTokenLength = 128;
 
+    /// <summary>--sip: [sip:]user@host[:port][;transport=tcp|udp] (<see cref="SipAccount.Parse"/>).</summary>
+    private static SipAccount ParseSip(string name, string text)
+    {
+        try
+        {
+            return SipAccount.Parse(text);
+        }
+        catch (FormatException ex)
+        {
+            throw new ArgumentException($"{name} must be a SIP user and server, such as capture@10.1.10.39 or sip:capture@10.1.10.39:5060;transport=udp: {ex.Message} (got '{text}').");
+        }
+    }
+
     /// <summary>A token goes into the address as it is, so it may only use characters that need no escaping in a URL.</summary>
     private static string ParseToken(string name, string text)
     {
@@ -1296,6 +1332,16 @@ internal sealed class Options
         if (CertificatePassword is not null && CertificateFile is null)
         {
             throw new ArgumentException("--cert-password is the password of a --cert file, and no --cert was given.");
+        }
+
+        if (SipPassword is not null && Sip is null)
+        {
+            throw new ArgumentException("--sip-password is the password of a --sip user, and no --sip was given.");
+        }
+
+        if (Sip is not null && !Server)
+        {
+            throw new ArgumentException("--sip lets viewers reach the capture client's server through a SIP server, and with --no-server there is none.");
         }
 
         if (Encrypts && Container != ContainerFormat.Fmp4)
