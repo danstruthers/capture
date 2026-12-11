@@ -98,6 +98,42 @@ public sealed class WebRtcVp8Tests : IDisposable
     }
 
     [Fact]
+    public void Two_browsers_that_ask_at_once_get_one_key_frame_of_the_recordings_encoder_between_them()
+    {
+        StreamServer server = _servers.Create(mode: VideoMode.H264, congestion: new CongestionSettings(Enabled: false) { Time = _clock });
+        server.SetSources([Stream()]);
+        var peers = new List<(WebRtcPeer Peer, uint Ssrc, ViewerConnection Connection, StandInBrowser Browser)>();
+        for (int i = 0; i < 2; i++)
+        {
+            var browser = new StandInBrowser(audio: false, videoTracks: 1);
+            var socket = new FakeViewerSocket();
+            ViewerConnection connection = server.Open(socket)!;
+            browser.Connect(connection, socket);
+            peers.Add((connection.Peer!, connection.Peer!.SsrcOf("screen1"), connection, browser));
+        }
+
+        // Each new viewer had one; then both lose a picture, twice two seconds apart.
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref _fullKeyFramesAsked) >= 2, TestTimeouts.Brief), "no key frame was asked for the new viewers");
+        int asked = Volatile.Read(ref _fullKeyFramesAsked);
+        for (int round = 1; round <= 2; round++)
+        {
+            foreach ((WebRtcPeer peer, uint ssrc, _, _) in peers)
+            {
+                peer.OnRtcpReport(SDPMediaTypesEnum.video, new RTCPCompoundPacket([.. ReceiverReport(ssrc, 0), .. new RTCPFeedback(BrowserSsrc, ssrc, PSFBFeedbackTypesEnum.PLI).GetBytes()]));
+            }
+
+            Assert.Equal(asked + round, Volatile.Read(ref _fullKeyFramesAsked));
+            _clock.Advance(ViewerKeyFrames.FullInterval);
+        }
+
+        foreach ((_, _, ViewerConnection connection, StandInBrowser browser) in peers)
+        {
+            connection.Close("test");
+            browser.Dispose();
+        }
+    }
+
+    [Fact]
     public void Key_frame_requests_are_added_to_each_video_format_once_and_nowhere_else()
     {
         string offer = string.Join("\r\n",

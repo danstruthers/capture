@@ -116,6 +116,7 @@ internal sealed class StreamServer : IDisposable
 
     private readonly ConcurrentDictionary<ViewerConnection, byte> _connections = new();
     private readonly object _peopleLock = new(); // Open and OnPeopleChanged, in step
+    private readonly ViewerKeyFrames _viewerKeyFrames; // on the clock the peers go by (CongestionSettings.Time)
     private readonly object _stateLock = new();
     private readonly StreamDownsampler _downsampler = new(); // on the mixer's thread only (SendAudio)
     private readonly OpusStreamEncoder _opusEncoder = new(); // likewise
@@ -134,6 +135,7 @@ internal sealed class StreamServer : IDisposable
         HasAudio = hasAudio;
         _state = initialState;
         _mode = initialMode;
+        _viewerKeyFrames = new ViewerKeyFrames((settings.Congestion ?? CongestionSettings.Default).Time);
         if (settings.People is { } people)
         {
             people.Changed += OnPeopleChanged;
@@ -793,6 +795,12 @@ internal sealed class StreamServer : IDisposable
             signal,
             (id, encoding) =>
             {
+                // However many viewers ask: the recording's encoder especially (ViewerKeyFrames).
+                if (!_viewerKeyFrames.Allow(id, encoding))
+                {
+                    return;
+                }
+
                 switch (encoding)
                 {
                     case VideoEncoding.Reduced:

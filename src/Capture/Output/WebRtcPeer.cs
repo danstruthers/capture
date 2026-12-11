@@ -127,12 +127,6 @@ internal sealed class WebRtcPeer
     /// <summary>A stream (or the sound) not sent for this long no longer counts towards what the viewer receives.</summary>
     private static readonly TimeSpan IdleAfter = TimeSpan.FromSeconds(2);
 
-    /// <summary>The least time between two key frames asked of a stream's own encoder for one track: they cost the recording.</summary>
-    private static readonly TimeSpan FullKeyFrameInterval = TimeSpan.FromSeconds(2);
-
-    /// <summary>The least time between two key frames asked of a live encoder, or the VP8 encoder, for one track.</summary>
-    private static readonly TimeSpan LiveKeyFrameInterval = TimeSpan.FromMilliseconds(500);
-
     /// <summary>NTP time (RFC 3550's sender and receiver reports) counts from here.</summary>
     private static readonly DateTimeOffset NtpEpoch = new(1900, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
@@ -845,15 +839,16 @@ internal sealed class WebRtcPeer
 
     /// <summary>
     /// Asks for a key frame of one of a stream's encodings for a track, unless one was asked for
-    /// lately: of the recording's encoder at most every <see cref="FullKeyFrameInterval"/>, of an
-    /// encoder that serves only viewers (the live and VP8 encoders) every <see cref="LiveKeyFrameInterval"/>.
+    /// lately for it: of the recording's encoder at most every <see cref="ViewerKeyFrames.FullInterval"/>, of an
+    /// encoder that serves only viewers (the live and VP8 encoders) every <see cref="ViewerKeyFrames.LiveInterval"/>.
+    /// The server holds all the stream's viewers together to the same (<see cref="ViewerKeyFrames"/>).
     /// Under <c>_sendLock</c>.
     /// </summary>
     private void AskForKeyFrame(VideoTrack video, VideoEncoding encoding, long now)
     {
         bool full = encoding == VideoEncoding.Full;
         long askedAt = full ? video.FullKeyFrameAskedAt : video.LiveKeyFrameAskedAt;
-        if (now - askedAt < (full ? FullKeyFrameInterval : LiveKeyFrameInterval).Ticks)
+        if (now - askedAt < (full ? ViewerKeyFrames.FullInterval : ViewerKeyFrames.LiveInterval).Ticks)
         {
             return;
         }

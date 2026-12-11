@@ -316,8 +316,10 @@ each viewer's WebRTC session:
   frame, up to `--gop` later. Generic `nack` (send that packet again) is not offered: nothing here
   keeps packets to send twice. A request goes to the encoder the track carries, with congestion
   control or without, and as often as the limits above allow: the recording's at most every two
-  seconds, a live or VP8 encoder every half second. The viewer page's Video panel counts them
-  (Key frames asked).
+  seconds, a live or VP8 encoder every half second. The limits hold for each stream's encoders
+  whatever the number of viewers asking (`ViewerKeyFrames`), not only for each viewer: six viewers
+  on poor networks would otherwise put three key frames a second into the recording. The viewer
+  page's Video panel counts them (Key frames asked).
 - **The live encoder** (`LiveEncoder`, through `VideoPipeline.SetLiveTarget`): when the estimate of
   a viewer falls below 85% of its ceiling, its session wants the reduced streams
   (`WebRtcPeer.LiveTargets`). The capture session's update thread asks the server about once a
