@@ -883,7 +883,7 @@ public sealed class CaptureSessionTests : IDisposable
         Assert.Equal(15, session.GetState().Video.FrameRate); // the frame rate in the same request was not applied either
 
         // A camera added that cannot be used is not added.
-        Assert.Contains("Spare camera cannot be used: it is in use by another program", Refusal("""{"cameras":[{"device":"camera-id-3"}]}"""));
+        Assert.Equal("camera3: Spare camera cannot be used: it is in use by another program", Refusal("""{"cameras":[{"device":"camera-id-3"}]}"""));
         Assert.Equal(["camera", "camera2"], session.GetState().Cameras.Streams.Select(stream => stream.Id));
 
         // Up to the most there can be, and no more.

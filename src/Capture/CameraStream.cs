@@ -89,7 +89,7 @@ internal sealed class CameraStream(
         else if (Device?.Id != id)
         {
             CameraDevice device = listCameras().FirstOrDefault(camera => camera.Id == id)
-                ?? throw new RefusedException("That camera is not connected (any more).");
+                ?? throw new RefusedException($"{Slot}: that camera is not connected (any more).");
             int opened = fps ?? _frameRate;
             Replace(device, opened);
             if (opened != _frameRate)
@@ -218,7 +218,7 @@ internal sealed class CameraStream(
                 _problem = problem;
             }
 
-            throw new RefusedException(problem, ex);
+            throw new RefusedException($"{Slot}: {problem}", ex);
         }
 
         _pipeline?.Dispose();
