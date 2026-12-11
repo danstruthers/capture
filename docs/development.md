@@ -22,6 +22,13 @@ chooses streams, changes the frame rate and leaves (closing, or dropping the con
 midway), a few hundred times, then checks that no client is left over and that the capture
 client's handles, threads and memory are about where they were.
 
+Both scripts check a real capture client, which falls behind when other programs keep every
+processor busy (fewer frames, later replies), so they watch how busy the PC is throughout. Before
+starting they wait, up to `-MaxWaitMinutes` (10; 0 not to wait), for it to be under 60% busy. A
+check that waits for something waits up to three times as long while it is over 85%. Each failed
+check says how busy the PC was, and the end says how busy it was on the whole and how many checks
+failed while it was over 90%: run those again on a quieter PC before taking them as the program's.
+
 The round-trip tests encode synthetic frames, record them and decode the MP4 files again to check
 the picture (colours, orientation), frame counts, durations, audio, one file per stream, and new
 files after a change of streams, in both MP4 layouts; and that a fragmented file read before it

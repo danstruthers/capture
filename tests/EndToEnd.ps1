@@ -48,7 +48,12 @@ param(
 
     # This PC is meant to have everything the checks use (two screens, a camera, audio devices): a
     # check that would be skipped for want of one fails instead. For the development PC.
-    [switch]$Require
+    [switch]$Require,
+
+    # How long to wait, at most, for other programs to leave the PC under 60% busy before starting
+    # (0: not at all). Checks that wait for something wait longer while the PC is busy, and each
+    # failed check says how busy it was, whatever this is.
+    [int]$MaxWaitMinutes = 10
 )
 
 $ErrorActionPreference = 'Stop'
@@ -155,8 +160,11 @@ function Get-Js([string]$expression) {
 
 # Passes as soon as the JavaScript condition is true; fails if it is not within the timeout. An
 # exception (say, a stream that has not appeared yet) counts as not true yet; the last one is reported.
+# While the PC is busy (over 85% for the last 5 s) it waits on, up to three times the timeout.
 function Assert-Eventually([string]$what, [string]$condition, [int]$timeoutSeconds = 15) {
-    $deadline = (Get-Date).AddSeconds($timeoutSeconds)
+    $started = Get-Date
+    $deadline = $started.AddSeconds($timeoutSeconds)
+    $patience = $started.AddSeconds(3 * $timeoutSeconds)
     $lastError = $null
     do {
         try {
@@ -167,8 +175,8 @@ function Assert-Eventually([string]$what, [string]$condition, [int]$timeoutSecon
             $lastError = $_.Exception.Message
         }
         Start-Sleep -Milliseconds 250
-    } while ((Get-Date) -lt $deadline)
-    Assert-That $what $false "still false after $timeoutSeconds s: $condition$(if ($lastError) { " ($lastError)" })"
+    } while ((Get-Date) -lt $deadline -or ((Get-Date) -lt $patience -and (Get-Load 5) -ge 85))
+    Assert-That $what $false "still false after $([math]::Round(((Get-Date) - $started).TotalSeconds)) s: $condition$(if ($lastError) { " ($lastError)" })"
 }
 
 function Write-Skipped([string]$what) {
@@ -1462,6 +1470,7 @@ function Test-StopOption {
     Assert-That 'capture --stop stops the capture client, which exits with 0' ($stop.ExitCode -eq 0 -and $stopped -and $script:capture.ExitCode -eq 0) "--stop exit code $($stop.ExitCode); capture $(if ($stopped) { "exit code $($script:capture.ExitCode)" } else { 'still running' })"
 }
 
+Wait-QuietPc $MaxWaitMinutes
 try {
     Test-MissingDevices
     Test-HelpAndDeviceList
