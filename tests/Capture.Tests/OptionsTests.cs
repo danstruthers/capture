@@ -543,11 +543,14 @@ public sealed class OptionsTests : IDisposable
         Assert.Null(defaults.MaxLiveEncoders);
 
         Assert.False(Load("--no-congestion-control").ToCongestionSettings().Enabled);
-        Options file = Options.Load(["--config", Config("""{ "congestionControl": false, "maxLiveEncoders": 0 }""")]);
-        Assert.False(file.CongestionControl);
-        Assert.Equal(0, file.MaxLiveEncoders);
+        Assert.False(Options.Load(["--config", Config("""{ "congestionControl": false }""")]).CongestionControl);
+        Assert.Equal(0, Options.Load(["--config", Config("""{ "maxLiveEncoders": 0 }""")]).MaxLiveEncoders);
         Assert.Equal(2, Load("--max-live-encoders", "2").MaxLiveEncoders);
         Assert.Throws<ArgumentException>(() => Load("--max-live-encoders", "-1"));
+
+        // Without congestion control no live encoder runs: a limit on them would be ignored.
+        Assert.StartsWith("--max-live-encoders limits", Assert.Throws<ArgumentException>(() => Load("--no-congestion-control", "--max-live-encoders", "2")).Message);
+        Assert.Throws<ArgumentException>(() => Options.Load(["--config", Config("""{ "congestionControl": false, "maxLiveEncoders": 0 }""")]));
     }
 
     [Fact]
@@ -911,6 +914,9 @@ public sealed class OptionsTests : IDisposable
         Assert.True(Options.Load(["--decrypt", "a.mp4.enc", "--output-dir", _directory]).OutputDirectoryGiven);
 
         Assert.Contains("cannot go with --stop", Assert.Throws<ArgumentException>(() => Options.Load(["--decrypt", "a.mp4.enc", "--stop"])).Message);
+        Assert.Equal("--new-token cannot go with --decrypt.", Assert.Throws<ArgumentException>(() => Options.Load(["--decrypt", "a.mp4.enc", "--new-token"])).Message);
+        Assert.Equal("--new-token cannot go with --stop.", Assert.Throws<ArgumentException>(() => Options.Load(["--new-token", "--stop"])).Message);
+        Assert.True(Options.Load(["--new-token"]).NewTokenRequest);
         Assert.Contains("give one of them", Assert.Throws<ArgumentException>(() => Options.Load(["--decrypt", "a.mp4.enc", "--cert", "k.pfx", "--cert-thumbprint", new string('A', 40)])).Message);
         Assert.Contains("command line", Assert.Throws<ArgumentException>(() => Load("--config", Config("""{ "decrypt": "a.mp4.enc" }"""))).Message);
         Assert.Contains("Unknown option 'a.mp4.enc'", Assert.Throws<ArgumentException>(() => Load("a.mp4.enc")).Message);

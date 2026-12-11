@@ -1186,8 +1186,27 @@ internal sealed class Options
 
     private void Validate()
     {
-        if (Help || ShowVersion || NewTokenRequest)
+        if (Help || ShowVersion)
         {
+            return;
+        }
+
+        if (NewTokenRequest)
+        {
+            // It only prints a token and ends: whatever else was asked for would not be done.
+            string? other = (DecryptFiles.Count > 0 ? "--decrypt" : null)
+                ?? (InstallLogonTask ? "--install-logon-task" : null)
+                ?? (UninstallLogonTask ? "--uninstall-logon-task" : null)
+                ?? (Stop ? "--stop" : null)
+                ?? (PauseRequest is not null ? "--pause" : null)
+                ?? (ResumeRequest ? "--resume" : null)
+                ?? (MarkRequest is not null ? "--mark" : null)
+                ?? (ListDevices ? "--list-devices" : null);
+            if (other is not null)
+            {
+                throw new ArgumentException($"--new-token cannot go with {other}.");
+            }
+
             return;
         }
 
@@ -1251,6 +1270,11 @@ internal sealed class Options
         if (!Record && (!RemoteControl || !Server) && !Stream)
         {
             throw new ArgumentException("With recording and streaming both off at launch and remote control disabled, nothing could ever start.");
+        }
+
+        if (!CongestionControl && MaxLiveEncoders is not null)
+        {
+            throw new ArgumentException("--max-live-encoders limits the encoders for viewers on slow networks, and with --no-congestion-control none runs: give one or the other.");
         }
 
         // The tokens are not repeated back: they are secrets, and the error may end up in a log.
