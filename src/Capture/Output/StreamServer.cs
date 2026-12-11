@@ -115,6 +115,7 @@ internal sealed class StreamServer : IDisposable
     private static readonly TimeSpan ServerStopTimeout = TimeSpan.FromSeconds(1.5);
 
     private readonly ConcurrentDictionary<ViewerConnection, byte> _connections = new();
+    private readonly object _peopleLock = new(); // Open and OnPeopleChanged, in step
     private readonly object _stateLock = new();
     private readonly StreamDownsampler _downsampler = new(); // on the mixer's thread only (SendAudio)
     private readonly OpusStreamEncoder _opusEncoder = new(); // likewise
@@ -636,18 +637,33 @@ internal sealed class StreamServer : IDisposable
     internal ViewerConnection? Open(IViewerSocket socket)
     {
         string? token = socket.QueryValue("token");
-        ClientIdentity who = ViewerAccess.IdentityOf(token, Settings);
-        if (Admit(token, who) is { } refusal)
+        ClientIdentity who;
+        string? refusal;
+        ViewerConnection? connection = null;
+
+        // Known by the people list in force and registered in one step, so that a change to the
+        // people file (OnPeopleChanged) comes either before, and the client is known by the new
+        // list, or after, and it sees the client.
+        lock (_peopleLock)
+        {
+            who = ViewerAccess.IdentityOf(token, Settings);
+            refusal = Admit(token, who);
+            if (refusal is null)
+            {
+                connection = new ViewerConnection(this, socket, who);
+                _connections[connection] = 0;
+            }
+        }
+
+        if (connection is null)
         {
             // Said before closing, so that the viewer can show why and stop trying.
             AppLog.Warn($"Refused client {socket.RemoteEndPoint}: {refusal}");
-            socket.SendText(ViewerProtocol.Error(refusal, code: ErrorCodes.Refused));
+            socket.SendText(ViewerProtocol.Error(refusal!, code: ErrorCodes.Refused));
             socket.Disconnect();
             return null;
         }
 
-        var connection = new ViewerConnection(this, socket, who);
-        _connections[connection] = 0;
         AppLog.Info(who.Name is { } name
             ? $"{name} connected from {connection.Address} ({who.Role.ToString().ToLowerInvariant()}). Clients: {_connections.Count}"
             : $"Client {connection.Name} connected{(who == ClientIdentity.ViewOnlyToken ? " with the view-only token" : string.Empty)}. Clients: {_connections.Count}");
@@ -674,29 +690,44 @@ internal sealed class StreamServer : IDisposable
     /// person is no longer in it, or now has a role that does less; otherwise it is known by its
     /// name and role in the new list. (A client let go for a lower role that connects again gets in
     /// with that role.) Clients with the shared tokens are left alone.
+    /// <para>
+    /// It goes by the list in force when it runs, not the one it is handed: two changes close
+    /// together can be handed over in either order, and the last word has to be the file's. And
+    /// it runs in step with <see cref="Open"/>, so that no client slips in under the list before.
+    /// </para>
     /// </summary>
     private void OnPeopleChanged(PeopleList before, PeopleList after)
     {
-        foreach (ViewerConnection connection in _connections.Keys)
+        var leaving = new List<(ViewerConnection Connection, string Why)>();
+        lock (_peopleLock)
         {
-            if (connection.Identity.Person is not { } person)
+            PeopleList current = Settings.People?.Current ?? after;
+            foreach (ViewerConnection connection in _connections.Keys)
             {
-                continue;
-            }
+                if (connection.Identity.Person is not { } person)
+                {
+                    continue;
+                }
 
-            Person? now = after.FindByHash(person.TokenSha256);
-            if (now is null)
-            {
-                connection.Close("no longer in the people file");
+                Person? now = current.FindByHash(person.TokenSha256);
+                if (now is null)
+                {
+                    leaving.Add((connection, "no longer in the people file"));
+                }
+                else if (now.Role < person.Role)
+                {
+                    leaving.Add((connection, "their role in the people file is now view; they may connect again to watch"));
+                }
+                else if (now != person)
+                {
+                    connection.Identity = ClientIdentity.Of(now);
+                }
             }
-            else if (now.Role < person.Role)
-            {
-                connection.Close("their role in the people file is now view; they may connect again to watch");
-            }
-            else if (now != person)
-            {
-                connection.Identity = ClientIdentity.Of(now);
-            }
+        }
+
+        foreach ((ViewerConnection connection, string why) in leaving)
+        {
+            connection.Close(why);
         }
 
         Changed?.Invoke();
