@@ -418,7 +418,10 @@ each VP8 viewer's session: frames ─► TrackSwitch (key frames only) ─► Vp
   takes of each (`WebRtcPeer.Vp8TargetBps`: its share of the viewer's estimate, capped by the
   stream's own bit rate; the stream's own for a viewer without congestion control), starts the
   stream's VP8 encoder, and tells the pipeline's demand that VP8 is wanted. It stops ten seconds
-  after no VP8 viewer watches; the log says when it starts and stops. While only VP8 viewers want
+  after no VP8 viewer watches; the log says when it starts and stops. A stream whose VP8 encoder
+  failed gets no other (`VideoPipeline.Vp8Failed`): it is not captured for VP8 viewers any more,
+  and their state gives the stream a `problem` saying so (`StreamServer.Vp8FailedProblem`; others
+  are not told, their pictures being fine). While only VP8 viewers want
   a stream (no recording, no H.264 viewer), the H.264 thread converts its pictures for the VP8
   encoder and encodes no H.264. The H.264 thread hands each converted picture (the same NV12 as
   the stream's own encoder, so the same redactions and PAUSED card) to it in a sample of its own,

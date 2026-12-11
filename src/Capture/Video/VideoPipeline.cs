@@ -381,6 +381,21 @@ internal sealed unsafe class VideoPipeline : IDisposable
     public string? Problem => _captureProblem ?? _capturer.Problem;
 
     /// <summary>
+    /// Whether the stream's VP8 encoder failed: it gets no other, so viewers that get VP8 get no
+    /// pictures of it, and it is not captured for them.
+    /// </summary>
+    public bool Vp8Failed
+    {
+        get
+        {
+            lock (_liveLock)
+            {
+                return _vp8Failed || _vp8 is { Failed: true };
+            }
+        }
+    }
+
+    /// <summary>
     /// Starts the capture, H.264 and JPEG threads. Call it once: the threads cannot be started
     /// again. Nothing is captured until <see cref="SetDemand"/> asks for it.
     /// </summary>

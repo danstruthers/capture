@@ -93,6 +93,7 @@ internal sealed record VideoInfo(VideoMode Mode, int FrameRate, int JpegQuality,
 /// <param name="Problem">Why its pictures are missing, frozen or wrong ("the PC is locked or showing a secure prompt"); null when they are fine.</param>
 /// <param name="Monitor">For a screen, the name of the monitor showing it ("DELL U2720Q"), when Windows has one.</param>
 /// <param name="GpuPath">Whether its pictures go to the H.264 encoder without leaving the GPU now (--gpu-path).</param>
+/// <param name="Vp8Failed">Whether its VP8 encoder failed, so viewers that get VP8 get none of its pictures: their own state says so in <paramref name="Problem"/>, not this.</param>
 internal sealed record SourceInfo(
     string Id,
     int Number,
@@ -115,7 +116,8 @@ internal sealed record SourceInfo(
     bool Hardware,
     string? Problem,
     string? Monitor = null,
-    bool GpuPath = false);
+    bool GpuPath = false,
+    [property: JsonIgnore] bool Vp8Failed = false);
 
 /// <param name="Source">"microphone", "desktop", "both" or "none" when the selection is just Windows' default devices; otherwise "devices".</param>
 /// <param name="Selected">The entries being recorded: device ids, "default-input", "default-output".</param>

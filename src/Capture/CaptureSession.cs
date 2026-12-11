@@ -1072,8 +1072,10 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             string id = pipeline.Id;
             bool h264 = recording || (_server?.WantsH264(id) ?? false);
             bool jpeg = _server?.WantsJpeg(id) ?? false;
-            pipeline.SetDemand(h264, jpeg, vp8: vp8.ContainsKey(id));
-            screensCaptured |= h264 || jpeg || vp8.ContainsKey(id);
+            // A stream whose VP8 encoder failed gets no other: capturing it for VP8 would be for nobody.
+            bool wantsVp8 = vp8.ContainsKey(id) && !pipeline.Vp8Failed;
+            pipeline.SetDemand(h264, jpeg, vp8: wantsVp8);
+            screensCaptured |= h264 || jpeg || wantsVp8;
         }
 
         // Each camera: for its own stream, and the first (--camera-inset) for the insets of the
@@ -1086,7 +1088,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                 h264: (recording && !inset) || (_server?.WantsH264(id) ?? false),
                 jpeg: _server?.WantsJpeg(id) ?? false,
                 inset: inset && screensCaptured,
-                vp8: vp8.ContainsKey(id));
+                vp8: vp8.ContainsKey(id) && !camera.Vp8Failed);
         }
 
         _audio?.SetActive(_recorder.WantsAudio || (_server?.WantsAudio ?? false));

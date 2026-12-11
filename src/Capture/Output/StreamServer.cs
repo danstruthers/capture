@@ -898,6 +898,14 @@ internal sealed class StreamServer : IDisposable
                 You = new YouInfo(who.Name, who.Role),
             };
 
+            // A viewer that gets VP8 is told of each stream whose VP8 encoder failed: it gets no
+            // pictures of it. Others are not: theirs are fine.
+            if (connection.Mode == VideoMode.Vp8 && state.Sources.Any(source => source.Vp8Failed))
+            {
+                StateMessage own = Form() with { Sources = [.. state.Sources.Select(Vp8Problem)] };
+                return ViewerProtocol.Serialize(connection.DescribeWebRtc() is { } its ? own with { WebRtc = its } : own);
+            }
+
             if (connection.DescribeWebRtc() is { } webRtc)
             {
                 return ViewerProtocol.Serialize(Form() with { WebRtc = webRtc });
@@ -911,5 +919,12 @@ internal sealed class StreamServer : IDisposable
 
             return json;
         }
+
+        /// <summary>The stream as a viewer that gets VP8 sees it: with a problem when its VP8 encoder failed.</summary>
+        internal static SourceInfo Vp8Problem(SourceInfo source) =>
+            source.Vp8Failed ? source with { Problem = source.Problem ?? Vp8FailedProblem } : source;
     }
+
+    /// <summary>What a viewer that gets VP8 is told of a stream whose VP8 encoder failed.</summary>
+    internal const string Vp8FailedProblem = "its VP8 encoder failed, so it cannot be sent as VP8; choose H.264 or JPEG to watch it";
 }
