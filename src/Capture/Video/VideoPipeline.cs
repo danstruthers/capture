@@ -197,16 +197,15 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private readonly int _width;
     private readonly int _height;
 
-    // The live encoder for viewers on slow networks, while one runs (SetLiveTarget); read by the H.264 thread.
-    private readonly object _liveLock = new();
     private readonly Func<H264EncoderConfig, EncoderPreference, H264Encoder>? _createEncoder;
     private readonly TimeProvider _time;
-    private volatile LiveEncoder? _live;
-    private bool _liveFailed; // under _liveLock: once one has failed, the stream gets no other
 
-    // The VP8 encoder for viewers that get VP8, while one runs (SetVp8Target); read by the H.264 thread.
-    private volatile Vp8LiveEncoder? _vp8;
-    private bool _vp8Failed; // under _liveLock: once one has failed, the stream gets no other
+    // The secondary encoders, while they run, which the H.264 thread feeds: the live encoder for
+    // viewers on slow networks (SetLiveTarget) and the VP8 encoder for viewers that get VP8
+    // (SetVp8Target). Started, retuned and let go under _liveLock.
+    private readonly object _liveLock = new();
+    private readonly SecondaryEncoderSlot<LiveEncoder> _live;
+    private readonly SecondaryEncoderSlot<Vp8LiveEncoder> _vp8;
 
     // The GPU path (--gpu-path): a screen source that can put its pictures together on the GPU, and
     // what takes them on from there; none for a camera, a window, or with the GPU path off.
@@ -292,7 +291,9 @@ internal sealed unsafe class VideoPipeline : IDisposable
             throw;
         }
 
-        Stream = new EncodedStream(source.Id, source.Number, () => _h264.Config, RequestKeyFrame, () => LiveConfig, () => _live?.RequestKeyFrame(), () => Vp8Config, () => _vp8?.RequestKeyFrame());
+        _live = new(bitrate => new LiveEncoder(_capturer.Name, () => _h264.Config, _settings.Encoder, _createEncoder, _time, bitrate, frame => LiveFrameEncoded?.Invoke(frame)));
+        _vp8 = new(bitrate => new Vp8LiveEncoder(_capturer.Name, () => _h264.Config, _time, bitrate, frame => Vp8FrameEncoded?.Invoke(frame)));
+        Stream = new EncodedStream(source.Id, source.Number, () => _h264.Config, RequestKeyFrame, () => LiveConfig, () => _live.Running?.RequestKeyFrame(), () => Vp8Config, () => _vp8.Running?.RequestKeyFrame());
         _captureThread = NewThread(CaptureLoop, $"{source.Id}-capture");
         _h264Thread = NewThread(H264Loop, $"{source.Id}-h264");
         _jpegThread = NewThread(JpegLoop, $"{source.Id}-jpeg");
@@ -347,22 +348,22 @@ internal sealed unsafe class VideoPipeline : IDisposable
     public bool EncoderIsHardware => _h264.IsHardware;
 
     /// <summary>The settings of the live encoder for viewers on slow networks, while one runs and has had a picture; null otherwise.</summary>
-    public H264EncoderConfig? LiveConfig => _live?.Config;
+    public H264EncoderConfig? LiveConfig => _live.Running?.Config;
 
     /// <summary>Whether a live encoder runs for this stream (one no longer wanted runs on for a while).</summary>
-    public bool IsLiveEncoding => _live is { Finished: false };
+    public bool IsLiveEncoding => _live.Running is { Finished: false };
 
     /// <summary>Pictures the live encoder running now had no room for, being behind.</summary>
-    internal long LiveFramesDropped => _live?.FramesDropped ?? 0;
+    internal long LiveFramesDropped => _live.Running?.FramesDropped ?? 0;
 
     /// <summary>What the VP8 encoder for viewers that get VP8 encodes now (its size, frame rate and bit rate), while one runs and has had a picture; null otherwise.</summary>
-    public H264EncoderConfig? Vp8Config => _vp8?.Config;
+    public H264EncoderConfig? Vp8Config => _vp8.Running?.Config;
 
     /// <summary>Whether a VP8 encoder runs for this stream (one no longer wanted runs on for a while).</summary>
-    public bool IsVp8Encoding => _vp8 is { Finished: false };
+    public bool IsVp8Encoding => _vp8.Running is { Finished: false };
 
     /// <summary>Pictures the VP8 encoder running now had no room for, being behind.</summary>
-    internal long Vp8FramesDropped => _vp8?.FramesDropped ?? 0;
+    internal long Vp8FramesDropped => _vp8.Running?.FramesDropped ?? 0;
 
     /// <summary>Whether the stream's H.264 pictures go the GPU path now (--gpu-path): the last one did.</summary>
     public bool IsOnGpuPath => _onGpu;
@@ -390,7 +391,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
         {
             lock (_liveLock)
             {
-                return _vp8Failed || _vp8 is { Failed: true };
+                return _vp8.Failed;
             }
         }
     }
@@ -475,40 +476,10 @@ internal sealed unsafe class VideoPipeline : IDisposable
     {
         lock (_liveLock)
         {
-            if (_disposed)
+            if (!_disposed && _live.SetTarget(bitrateBps, mayStart: _started))
             {
-                return;
+                Log.Debug($"{_capturer.Name}: a live encoder starts for viewers on slow networks, at {bitrateBps / 1000} kbit/s.");
             }
-
-            LiveEncoder? live = _live;
-            if (live is { Finished: true })
-            {
-                _liveFailed |= live.Failed;
-                _live = null;
-                live.Dispose();
-                live = null;
-            }
-
-            if (bitrateBps is not { } bitrate)
-            {
-                live?.SetTarget(null);
-                return;
-            }
-
-            if (live is null)
-            {
-                if (_liveFailed || !_started)
-                {
-                    return;
-                }
-
-                live = new LiveEncoder(_capturer.Name, () => _h264.Config, _settings.Encoder, _createEncoder, _time, bitrate, frame => LiveFrameEncoded?.Invoke(frame));
-                live.Start();
-                _live = live;
-                Log.Debug($"{_capturer.Name}: a live encoder starts for viewers on slow networks, at {bitrate / 1000} kbit/s.");
-            }
-
-            live.SetTarget(bitrate);
         }
     }
 
@@ -525,45 +496,15 @@ internal sealed unsafe class VideoPipeline : IDisposable
     {
         lock (_liveLock)
         {
-            if (_disposed)
+            if (!_disposed && _vp8.SetTarget(bitrateBps, mayStart: _started))
             {
-                return;
+                Log.Info($"{_capturer.Name}: a VP8 encoder starts for the viewers that get VP8, at {bitrateBps / 1000} kbit/s.");
             }
-
-            Vp8LiveEncoder? vp8 = _vp8;
-            if (vp8 is { Finished: true })
-            {
-                _vp8Failed |= vp8.Failed;
-                _vp8 = null;
-                vp8.Dispose();
-                vp8 = null;
-            }
-
-            if (bitrateBps is not { } bitrate)
-            {
-                vp8?.SetTarget(null);
-                return;
-            }
-
-            if (vp8 is null)
-            {
-                if (_vp8Failed || !_started)
-                {
-                    return;
-                }
-
-                vp8 = new Vp8LiveEncoder(_capturer.Name, () => _h264.Config, _time, bitrate, frame => Vp8FrameEncoded?.Invoke(frame));
-                vp8.Start();
-                _vp8 = vp8;
-                Log.Info($"{_capturer.Name}: a VP8 encoder starts for the viewers that get VP8, at {bitrate / 1000} kbit/s.");
-            }
-
-            vp8.SetTarget(bitrate);
         }
     }
 
     /// <summary>Asks the VP8 encoder, if one runs, to make the next frame a key frame. Any thread.</summary>
-    public void RequestVp8KeyFrame() => _vp8?.RequestKeyFrame();
+    public void RequestVp8KeyFrame() => _vp8.Running?.RequestKeyFrame();
 
     /// <summary>Changes the JPEG pictures' quality, 1-100, from the next picture on.</summary>
     public void SetJpegQuality(int quality) => _jpegQuality = quality;
@@ -618,10 +559,8 @@ internal sealed unsafe class VideoPipeline : IDisposable
         Vp8LiveEncoder? vp8;
         lock (_liveLock)
         {
-            live = _live;
-            _live = null;
-            vp8 = _vp8;
-            _vp8 = null;
+            live = _live.Take();
+            vp8 = _vp8.Take();
         }
 
         live?.Dispose();
@@ -1099,6 +1038,27 @@ internal sealed unsafe class VideoPipeline : IDisposable
     }
 
     /// <summary>
+    /// Offers a secondary encoder that runs the picture, in a sample of its own (<see cref="ForLive"/>),
+    /// if it would take one now; otherwise counts it as skipped. Never waits for it. The H.264 thread only.
+    /// </summary>
+    private void Offer(SecondaryEncoder? encoder, IMFSample* converted, long timestamp)
+    {
+        if (encoder is not { Finished: false })
+        {
+            return;
+        }
+
+        if (encoder.WantsFrame && ForLive(converted, timestamp) is { } offered)
+        {
+            encoder.Offer((IMFSample*)offered, timestamp);
+        }
+        else
+        {
+            encoder.Skipped();
+        }
+    }
+
+    /// <summary>
     /// A sample of its own for the live encoder or the VP8 encoder, of the picture the stream's
     /// encoder is about to take: around the same buffer, or for a surface, a buffer of its own around
     /// the same texture (each reads it back on its own thread while the stream's encoder may lock
@@ -1209,29 +1169,8 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 // a sample of its own around the same buffer (a surface's own buffer around the same
                 // texture, as they read it back on their own threads while the stream's encoder may
                 // lock this one), before the stream's encoder takes this one; neither is waited for.
-                if (_live is { Finished: false } live)
-                {
-                    if (live.WantsFrame && ForLive(converted, timestamp) is { } offered)
-                    {
-                        live.Offer((IMFSample*)offered, timestamp);
-                    }
-                    else
-                    {
-                        live.Skipped();
-                    }
-                }
-
-                if (_vp8 is { Finished: false } vp8)
-                {
-                    if (vp8.WantsFrame && ForLive(converted, timestamp) is { } offered)
-                    {
-                        vp8.Offer((IMFSample*)offered, timestamp);
-                    }
-                    else
-                    {
-                        vp8.Skipped();
-                    }
-                }
+                Offer(_live.Running, converted, timestamp);
+                Offer(_vp8.Running, converted, timestamp);
 
                 if (!encode)
                 {
