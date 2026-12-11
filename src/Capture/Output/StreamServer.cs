@@ -209,20 +209,7 @@ internal sealed class StreamServer : IDisposable
     /// a viewer without congestion control takes the stream's own). A stream no such viewer receives
     /// is not listed, and needs no VP8 encoder.
     /// </summary>
-    public IReadOnlyDictionary<string, int> Vp8Targets()
-    {
-        var targets = new Dictionary<string, int>();
-        EncodedStream[] sources = _sources;
-        foreach (ViewerConnection connection in _connections.Keys)
-        {
-            foreach ((EncodedStream source, int bitrate) in connection.Vp8Targets(sources))
-            {
-                targets[source.Id] = targets.TryGetValue(source.Id, out int lowest) ? Math.Min(lowest, bitrate) : bitrate;
-            }
-        }
-
-        return targets;
-    }
+    public IReadOnlyDictionary<string, int> Vp8Targets() => Lowest((connection, sources) => connection.Vp8Targets(sources));
 
     /// <summary>Whether any viewer is being sent this stream as JPEG pictures, over the WebSocket, now.</summary>
     public bool WantsJpeg(string sourceId) => _connections.Keys.Any(connection => connection.Mode == VideoMode.Jpeg && connection.Receives(sourceId));
@@ -441,17 +428,24 @@ internal sealed class StreamServer : IDisposable
     /// </summary>
     public IReadOnlyDictionary<string, int> LiveTargets()
     {
-        var targets = new Dictionary<string, int>();
-        if (!Settings.CongestionControl || State != StreamingState.Streaming)
-        {
-            return targets;
-        }
+        return Settings.CongestionControl && State == StreamingState.Streaming
+            ? Lowest((connection, _) => connection.LiveTargets())
+            : new Dictionary<string, int>();
+    }
 
+    /// <summary>
+    /// By stream id, the lowest bit rate any viewer asks of a stream (<paramref name="wanted"/>, given
+    /// the streams sent now), of those streams; a stream nobody asks for is not listed.
+    /// </summary>
+    private Dictionary<string, int> Lowest(Func<ViewerConnection, EncodedStream[], IEnumerable<(EncodedStream Source, int BitrateBps)>> wanted)
+    {
+        var targets = new Dictionary<string, int>();
+        EncodedStream[] sources = _sources;
         foreach (ViewerConnection connection in _connections.Keys)
         {
-            foreach ((EncodedStream source, int bitrate) in connection.LiveTargets())
+            foreach ((EncodedStream source, int bitrate) in wanted(connection, sources))
             {
-                if (Array.IndexOf(_sources, source) >= 0)
+                if (Array.IndexOf(sources, source) >= 0)
                 {
                     targets[source.Id] = targets.TryGetValue(source.Id, out int lowest) ? Math.Min(lowest, bitrate) : bitrate;
                 }
