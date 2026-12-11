@@ -124,6 +124,41 @@ public sealed class S3StoreTests : IDisposable
     }
 
     [Fact]
+    public void At_startup_it_writes_an_empty_object_only_if_its_name_is_free_and_deletes_it_again()
+    {
+        Assert.Null(_store.Check(default));
+        var put = Assert.IsType<PutObjectRequest>(_s3.Requests[1]); // after the question that sees the bucket can be reached
+        Assert.StartsWith("pc-17/" + RecordingStores.WriteProbePrefix, put.Key);
+        Assert.Equal("*", put.IfNoneMatch);
+        Assert.Equal(put.Key, Assert.IsType<DeleteObjectRequest>(_s3.Requests[2]).Key);
+        Assert.Empty(_s3.Objects);
+
+        // A new name each time: one left behind does not stand in the way.
+        Assert.Null(_store.Check(default));
+        Assert.NotEqual(put.Key, _s3.Requests.OfType<PutObjectRequest>().Last().Key);
+    }
+
+    [Fact]
+    public void At_startup_a_missing_bucket_or_credentials_that_may_only_read_are_told()
+    {
+        // Asking for an object says 404 whether the bucket is there or not; writing one does not.
+        _s3.Failure = request => request is PutObjectRequest ? new AmazonS3Exception("The specified bucket does not exist", ErrorType.Sender, "NoSuchBucket", "req", HttpStatusCode.NotFound) : null;
+        Assert.Equal("404 NoSuchBucket (no such bucket): The specified bucket does not exist", _store.Check(default));
+
+        _s3.Failure = request => request is PutObjectRequest ? new AmazonS3Exception("Access Denied", ErrorType.Sender, "AccessDenied", "req", HttpStatusCode.Forbidden) : null;
+        Assert.StartsWith("403 AccessDenied (access denied", _store.Check(default));
+        Assert.DoesNotContain(_s3.Requests, request => request is DeleteObjectRequest);
+    }
+
+    [Fact]
+    public void At_startup_credentials_that_may_write_but_not_delete_are_enough()
+    {
+        _s3.Failure = request => request is DeleteObjectRequest ? new AmazonS3Exception("Access Denied", ErrorType.Sender, "AccessDenied", "req", HttpStatusCode.Forbidden) : null;
+        Assert.Null(_store.Check(default));
+        Assert.StartsWith("pc-17/" + RecordingStores.WriteProbePrefix, Assert.Single(_s3.Objects).Key); // left, and the log says so
+    }
+
+    [Fact]
     public void Event_logs_are_put_and_read_back_and_replace_one_of_their_name()
     {
         _store.StoreLog("take.events.json", [1, 2], default);
@@ -208,6 +243,7 @@ public sealed class S3StoreTests : IDisposable
                     "GetObjectMetadataAsync" => Task.FromException<GetObjectMetadataResponse>(failure),
                     "InitiateMultipartUploadAsync" => Task.FromException<InitiateMultipartUploadResponse>(failure),
                     "CompleteMultipartUploadAsync" => Task.FromException<CompleteMultipartUploadResponse>(failure),
+                    "DeleteObjectAsync" => Task.FromException<DeleteObjectResponse>(failure),
                     _ => throw failure,
                 };
             }
@@ -221,6 +257,7 @@ public sealed class S3StoreTests : IDisposable
                 UploadPartRequest part => Task.FromResult(Part(part)),
                 CompleteMultipartUploadRequest complete => Task.FromResult(Complete(complete)),
                 AbortMultipartUploadRequest abort => Task.FromResult(Abort(abort)),
+                DeleteObjectRequest delete => Task.FromResult(Delete(delete)),
                 _ => throw new NotSupportedException($"The store is not expected to call {targetMethod.Name}."),
             };
         }
@@ -303,6 +340,12 @@ public sealed class S3StoreTests : IDisposable
             Objects[complete.Key] = new Stored(content, start.Metadata["sha256"]);
             _uploads.Remove(complete.UploadId);
             return new CompleteMultipartUploadResponse();
+        }
+
+        private DeleteObjectResponse Delete(DeleteObjectRequest delete)
+        {
+            Objects.Remove(delete.Key);
+            return new DeleteObjectResponse();
         }
 
         private AbortMultipartUploadResponse Abort(AbortMultipartUploadRequest abort)

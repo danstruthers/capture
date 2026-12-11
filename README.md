@@ -301,12 +301,16 @@ PCM of the mix is encoded as AAC-LC (96 kbit/s, the lowest rate the Microsoft AA
     every 10 minutes; so is a file that failed on its own (open in another program, say). The
     problem is logged once, as a warning, until moving works again; each file moved is logged.
   - At startup the log says where the files go and what kind of destination it is, and the
-    destination is tried once (a folder is created if need be and written to), to warn straight
-    away if it cannot be used; the capture starts and records either way, since a share or the
-    network can be away for a while (a laptop away from the office). A `--copy-to` that is the
-    recordings' own folder, an address that cannot be one (an unknown scheme, a bucket or container
-    name the service does not allow, a SAS or a signature in the address), and an option meant for
-    another kind of destination are refused at startup (exit code 2).
+    destination is tried once, to warn straight away if it cannot be used: a folder is created if
+    need be and written to; in a bucket or container an empty object named
+    `.capture-write-test-<random>` is written, only if the name is free as recordings are, and
+    deleted again (kept, and the log says so, where the credentials may not delete). That also
+    tells a bucket that is not there, and credentials that may only read. The capture starts and
+    records either way, since a share or the network can be away for a while (a laptop away from
+    the office). A `--copy-to` that is the recordings' own folder, an address that cannot be one
+    (an unknown scheme, a bucket or container name the service does not allow, a SAS or a signature
+    in the address), and an option meant for another kind of destination are refused at startup
+    (exit code 2).
   - Files still waiting when the capture client stops are given up to 10 more seconds, then left
     here; the next start picks them up, with any other file of this program's names in the folder
     whose event log says it was finished (never one being written, by this or another capture
@@ -381,7 +385,9 @@ capture client starts: for a [logon task](#running-unattended), as variables of 
   eu-central-003` (`"s3Endpoint"`), `--s3-endpoint https://<account>.r2.cloudflarestorage.com
   --s3-region auto`, `--s3-endpoint http://minio.local:9000`. Its buckets are addressed by path
   (`https://endpoint/bucket/key`). The service has to take SHA-256 checksums and `If-None-Match: *`
-  on a PUT and on completing an upload; one that does not refuses the files, and the log says why.
+  on a PUT and on completing an upload; one that refuses them refuses the empty object written at
+  startup too, and the log says why. One that ignores `If-None-Match: *` would let a file replace
+  another of its name: nothing here can tell.
 - **Azure Blob Storage**: `--copy-to https://pcrecordings.blob.core.windows.net/recordings/%COMPUTERNAME%`,
   or the same as `azure://pcrecordings/recordings/%COMPUTERNAME%` (the account, the container, the
   folders); the addresses of Azure Government and Azure China work in the `https://` form. The
