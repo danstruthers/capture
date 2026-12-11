@@ -355,6 +355,9 @@ internal sealed unsafe class ScreenCapturer : IGpuScreenSource
             if (_composer is null || _composer.Device != device)
             {
                 // Made again on a device that replaced a lost one: it starts black, as the first did.
+                // This happens after a driver reset when no picture was put together on the lost
+                // device: the screens' duplications, made again, took a new one from the slot
+                // (GpuDeviceSlot.For) while their pictures were missing and this was not called.
                 _composer?.Dispose();
                 _composer = null;
                 _gpuCurrent = false;

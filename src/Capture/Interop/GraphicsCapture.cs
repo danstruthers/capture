@@ -60,6 +60,10 @@ internal static unsafe class GraphicsCapture
         return factory;
     }
 
+    // Query and Release are Com's QueryInterface and Release again, for the interfaces declared in
+    // this file: they are not TerraFX's, so they meet neither IUnknown.Interface nor INativeGuid,
+    // which Com's take.
+
     /// <summary>The object's interface <paramref name="iid"/>, as a new reference; null when it has none.</summary>
     public static void* Query(void* com, in Guid iid)
     {

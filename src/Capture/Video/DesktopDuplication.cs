@@ -369,26 +369,15 @@ internal sealed unsafe class DesktopDuplication : IScreenDuplication
             }
 
             // The converter writes RGBA-ordered textures holding BGRA bytes; a straight copy is BGRA.
-            var staging = new D3D11_TEXTURE2D_DESC
-            {
-                Width = (uint)_width,
-                Height = (uint)_height,
-                MipLevels = 1,
-                ArraySize = 1,
-                Format = _converter is null ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM,
-                SampleDesc = new DXGI_SAMPLE_DESC { Count = 1 },
-                Usage = D3D11_USAGE.D3D11_USAGE_STAGING,
-                CPUAccessFlags = (uint)D3D11_CPU_ACCESS_FLAG.D3D11_CPU_ACCESS_READ,
-            };
-
-            ID3D11Texture2D* texture = null;
-            Check(_device->CreateTexture2D(&staging, null, &texture), "staging texture creation failed");
+            DXGI_FORMAT format = _converter is null ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+            Check(Direct3D.CreateStaging(_device, _width, _height, format, out ID3D11Texture2D* texture), "staging texture creation failed");
             _staging = texture;
 
             if (_gpu is not null && _converter is null)
             {
-                // The image the stream composes its picture from, on the GPU.
-                D3D11_TEXTURE2D_DESC image = staging;
+                // The image the stream composes its picture from, on the GPU: as the staging texture, for shaders.
+                D3D11_TEXTURE2D_DESC image;
+                texture->GetDesc(&image);
                 image.Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT;
                 image.CPUAccessFlags = 0;
                 image.BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE;

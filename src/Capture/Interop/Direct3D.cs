@@ -81,4 +81,27 @@ internal static unsafe class Direct3D
         featureLevel = level;
         return hr;
     }
+
+    /// <summary>
+    /// Creates a staging texture: one the CPU can read a picture back from, of this size and format,
+    /// with one mip level and no multisampling.
+    /// </summary>
+    public static HRESULT CreateStaging(ID3D11Device* device, int width, int height, DXGI_FORMAT format, out ID3D11Texture2D* texture)
+    {
+        var desc = new D3D11_TEXTURE2D_DESC
+        {
+            Width = (uint)width,
+            Height = (uint)height,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = format,
+            SampleDesc = new DXGI_SAMPLE_DESC { Count = 1 },
+            Usage = D3D11_USAGE.D3D11_USAGE_STAGING,
+            CPUAccessFlags = (uint)D3D11_CPU_ACCESS_FLAG.D3D11_CPU_ACCESS_READ,
+        };
+        ID3D11Texture2D* created = null;
+        HRESULT hr = device->CreateTexture2D(&desc, null, &created);
+        texture = created;
+        return hr;
+    }
 }

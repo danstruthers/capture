@@ -630,25 +630,23 @@ internal sealed unsafe class VideoPipeline : IDisposable
         }
 
         GpuDevice? device = _gpuSource.Device;
-        string? why = device is null ? "its screens have no graphics device to share"
-            : !device.HasVideo ? "the graphics device has no video processor"
-            : null;
-        if (device is not null && why is null)
+        if (device is null || !device.HasVideo)
         {
-            try
-            {
-                GpuFrames frames = new(device, _capturer.Width, _capturer.Height, _width, _height, bt709: H264EncoderConfig.IsBt709(_height));
-                _surfaces = device;
-                return frames;
-            }
-            catch (Exception ex)
-            {
-                why = ex.Message;
-            }
+            FailGpu(device is null ? "its screens have no graphics device to share" : "the graphics device has no video processor", failure: false);
+            return null;
         }
 
-        FailGpu($"{_capturer.Name}: the GPU path cannot be used ({why}); its pictures go the CPU path.", failure: false);
-        return null;
+        try
+        {
+            GpuFrames frames = new(device, _capturer.Width, _capturer.Height, _width, _height, bt709: H264EncoderConfig.IsBt709(_height));
+            _surfaces = device;
+            return frames;
+        }
+        catch (Exception ex)
+        {
+            FailGpu(ex.Message, failure: false);
+            return null;
+        }
     }
 
     /// <summary>
@@ -656,7 +654,8 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// encoder is no longer offered the device (one that takes its surfaces is replaced). Says so once:
     /// as a warning for a <paramref name="failure"/>, otherwise (no device or video processor to be had) as news. Any thread.
     /// </summary>
-    private void FailGpu(string message, bool failure = true)
+    /// <param name="why">Why, for the log: "the graphics device was lost".</param>
+    private void FailGpu(string why, bool failure = true)
     {
         _gpuFailed = true;
         _surfaces = null;
@@ -665,11 +664,11 @@ internal sealed unsafe class VideoPipeline : IDisposable
         {
             if (failure)
             {
-                Log.Warn(message);
+                Log.Warn($"{_capturer.Name}: the GPU path failed ({why}); its pictures go the CPU path from now on.");
             }
             else
             {
-                Log.Info(message);
+                Log.Info($"{_capturer.Name}: the GPU path cannot be used ({why}); its pictures go the CPU path.");
             }
         }
     }
@@ -697,7 +696,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 }
                 catch (Exception ex)
                 {
-                    FailGpu($"{_capturer.Name}: the GPU path failed ({ex.Message}); its pictures go the CPU path from now on.");
+                    FailGpu(ex.Message);
                     nv12 = false;
                 }
             }
@@ -721,7 +720,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
         GpuFrames? frames = _gpuFrames;
         if (frames is not null && !_gpuFailed && _gpuSource.Device != frames.Device)
         {
-            FailGpu($"{_capturer.Name}: the GPU path failed (the graphics device was lost); its pictures go the CPU path from now on.");
+            FailGpu("the graphics device was lost");
         }
 
         bool encoderTakesSurfaces = frames is not null && _h264.SurfaceDevice == frames.Device;
@@ -991,7 +990,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
         }
         catch (Exception ex)
         {
-            FailGpu($"{_capturer.Name}: the GPU path failed ({ex.Message}); its pictures go the CPU path from now on.");
+            FailGpu(ex.Message);
             return converted;
         }
     }
@@ -1031,7 +1030,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
         }
         catch (Exception ex)
         {
-            FailGpu($"{_capturer.Name}: the GPU path failed ({ex.Message}); its pictures go the CPU path from now on.");
+            FailGpu(ex.Message);
             _h264Lost = true;
             return null;
         }
@@ -1078,7 +1077,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
         }
         catch (Exception ex)
         {
-            FailGpu($"{_capturer.Name}: the GPU path failed ({ex.Message}); its pictures go the CPU path from now on.");
+            FailGpu(ex.Message);
             return null;
         }
     }
@@ -1188,7 +1187,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 {
                     // The software encoder could not read the surface back (the device was lost):
                     // the GPU path fails, and the next encoder is one that is not offered the device.
-                    FailGpu($"{_capturer.Name}: the GPU path failed ({ex.Message}); its pictures go the CPU path from now on.");
+                    FailGpu(ex.Message);
                     _h264Lost = true;
                 }
 

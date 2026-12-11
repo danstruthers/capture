@@ -565,19 +565,7 @@ internal sealed unsafe class GraphicsCaptureWindow : IWindowContent
             Com.Release(ref _staging);
         }
 
-        var desc = new D3D11_TEXTURE2D_DESC
-        {
-            Width = (uint)width,
-            Height = (uint)height,
-            MipLevels = 1,
-            ArraySize = 1,
-            Format = DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc = new DXGI_SAMPLE_DESC(1, 0),
-            Usage = D3D11_USAGE.D3D11_USAGE_STAGING,
-            CPUAccessFlags = (uint)D3D11_CPU_ACCESS_FLAG.D3D11_CPU_ACCESS_READ,
-        };
-        ID3D11Texture2D* staging = null;
-        if (_gpu!.Device->CreateTexture2D(&desc, null, &staging).FAILED)
+        if (Direct3D.CreateStaging(_gpu!.Device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, out ID3D11Texture2D* staging).FAILED)
         {
             return false;
         }
