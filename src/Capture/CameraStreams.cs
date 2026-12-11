@@ -105,13 +105,14 @@ internal sealed class CameraStreams
         IReadOnlyList<CameraDevice>? connected = null;
         HashSet<CameraSlot> places = [.. streams.Select(stream => stream.Slot)];
         HashSet<CameraSlot> freed = [.. changes.Where(change => !change.KeepsOn).Select(change => SlotOf(change))];
+        HashSet<CameraSlot> named = Named(changes);
         var chosen = new Dictionary<string, CameraSlot>(); // device id -> where this request captures it
         foreach (CameraChange change in InOrder(changes))
         {
             CameraSlot slot;
             if (change.Adds)
             {
-                slot = FreeSlot(places) ?? throw new RefusedException($"cameras: {CameraSlot.MaxCameras} cameras are there already, the most there can be.");
+                slot = FreeSlot(places.Concat(named).ToHashSet()) ?? throw new RefusedException($"cameras: {CameraSlot.MaxCameras} cameras are there already, the most there can be.");
             }
             else
             {
@@ -164,9 +165,10 @@ internal sealed class CameraStreams
     /// </summary>
     public void Apply(IReadOnlyList<CameraChange> changes)
     {
+        HashSet<CameraSlot> named = Named(changes);
         foreach (CameraChange change in InOrder(changes))
         {
-            CameraSlot slot = change.Adds ? FreeSlot(_streams.Select(stream => stream.Slot).ToHashSet())!.Value : SlotOf(change);
+            CameraSlot slot = change.Adds ? FreeSlot(_streams.Select(stream => stream.Slot).Concat(named).ToHashSet())!.Value : SlotOf(change);
             CameraStream? stream = Find(slot);
             if (change.Remove)
             {
@@ -239,6 +241,13 @@ internal sealed class CameraStreams
     /// <summary>The place a change names; not for one that adds a camera.</summary>
     private static CameraSlot SlotOf(CameraChange change) =>
         CameraSlot.FromStreamId(change.Stream) ?? throw new RefusedException($"cameras: id has to be {CameraSlot.ListIds()}.");
+
+    /// <summary>
+    /// The places changes name to capture a camera in. A camera the same request adds goes in
+    /// another: in one of them, it would be opened only to be replaced, or switched off.
+    /// </summary>
+    private static HashSet<CameraSlot> Named(IReadOnlyList<CameraChange> changes) =>
+        [.. changes.Where(change => !change.Adds && change.KeepsOn).Select(SlotOf)];
 
     /// <summary>The first place no camera is in; null when every place has one.</summary>
     private static CameraSlot? FreeSlot(IReadOnlySet<CameraSlot> taken) =>

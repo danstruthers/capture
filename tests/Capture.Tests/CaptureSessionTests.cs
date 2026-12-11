@@ -816,6 +816,22 @@ public sealed class CaptureSessionTests : IDisposable
         Assert.Equal(["screen1"], SourceIds(session));
     }
 
+    [TheoryNeeding(Needs.MediaFoundation)]
+    [InlineData("""{"cameras":[{"device":"camera-id-1"},{"id":"camera2","device":"camera-id-2"}]}""")]
+    [InlineData("""{"cameras":[{"id":"camera2","device":"camera-id-2"},{"device":"camera-id-1"}]}""")]
+    public void A_camera_added_with_another_named_in_the_same_request_goes_where_none_is_named(string request)
+    {
+        var machine = new FakeSessionHost(1, "Webcam", "Document camera", "Ceiling camera");
+        using CaptureSession session = Session(machine, "--camera", "Webcam");
+        session.Start();
+
+        session.Configure(Configure(request));
+
+        // In either order the same: and no camera opened only to be replaced.
+        Assert.Equal([("camera", "camera-id-0"), ("camera2", "camera-id-2"), ("camera3", "camera-id-1")], session.GetState().Cameras.Streams.Select(stream => (stream.Id, stream.Selected)));
+        Assert.Equal(3, machine.CamerasOpened.Count());
+    }
+
     [FactNeeding(Needs.MediaFoundation)]
     public void A_camera_change_that_cannot_be_carried_out_is_refused_and_nothing_changes()
     {
