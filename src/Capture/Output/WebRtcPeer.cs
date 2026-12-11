@@ -143,6 +143,8 @@ internal sealed class WebRtcPeer
     private readonly CongestionSettings _congestionSettings;
     private readonly TimeProvider _time;
     private readonly CongestionController? _congestion; // null without congestion control
+    // Wakes the pacing thread. Never disposed: a frame sent as the session ends can still set it, and
+    // its handle is let go when the peer is collected.
     private readonly AutoResetEvent _paceSignal = new(false);
     private VideoPacer? _pacer;      // made once connected, with congestion control
     private long _audioSentAt = long.MinValue;
@@ -950,13 +952,7 @@ internal sealed class WebRtcPeer
     private void StopPacing()
     {
         _pacing = false;
-        try
-        {
-            _paceSignal.Set();
-        }
-        catch (ObjectDisposedException)
-        {
-        }
+        _paceSignal.Set();
     }
 
     /// <summary>One stream's video track.</summary>
