@@ -109,7 +109,7 @@ internal sealed unsafe class Vp8LiveEncoder : IDisposable
     public bool Failed => _failed;
 
     /// <summary>Whether it would take a picture now: running, with none waiting.</summary>
-    public bool WantsFrame => !_finished && _queue.Count == 0;
+    public bool WantsFrame => !_finished && !_queue.IsAddingCompleted && _queue.Count == 0;
 
     /// <summary>Pictures it had no room for (not those left out for a lower frame rate).</summary>
     public long FramesDropped => Interlocked.Read(ref _dropped);
@@ -155,7 +155,7 @@ internal sealed unsafe class Vp8LiveEncoder : IDisposable
                 return;
             }
         }
-        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        catch (InvalidOperationException)
         {
             // Stopped meanwhile: its queue takes nothing more.
         }
@@ -177,19 +177,30 @@ internal sealed unsafe class Vp8LiveEncoder : IDisposable
             return;
         }
 
+        // The queue is not disposed: the pipeline's H.264 thread may still ask WantsFrame, or Offer, of
+        // an encoder the update thread has just let go, and a disposed queue would throw there, failing
+        // the stream and its recording. Completed, it takes nothing more and holds no picture.
         ReleaseQueued();
-        _queue.Dispose();
     }
 
     private void Run()
     {
+        // Whether it stops for want of viewers, which the log says: decided here, as the update
+        // thread may let it go (Dispose, _stopping) as soon as it has finished.
+        bool unwanted = false;
         try
         {
             while (!_stopping)
             {
                 if (!_queue.TryTake(out (ComPtr<IMFSample> Sample, long Timestamp) item, IdleCheckMs))
                 {
-                    if (Unwanted() || _queue.IsCompleted)
+                    if (Unwanted())
+                    {
+                        unwanted = true;
+                        return;
+                    }
+
+                    if (_queue.IsCompleted)
                     {
                         return;
                     }
@@ -200,6 +211,7 @@ internal sealed unsafe class Vp8LiveEncoder : IDisposable
                 using ComPtr<IMFSample> sample = item.Sample;
                 if (Unwanted())
                 {
+                    unwanted = true;
                     return;
                 }
 
@@ -238,7 +250,7 @@ internal sealed unsafe class Vp8LiveEncoder : IDisposable
             _encoder = null;
             _scaler = null;
             ReleaseQueued();
-            if (!_stopping && !_failed)
+            if (unwanted)
             {
                 Log.Info($"{_name}: its VP8 encoder stops, as no viewer has wanted VP8 of it for {StopDelay.TotalSeconds:0} s.");
             }
@@ -370,15 +382,9 @@ internal sealed unsafe class Vp8LiveEncoder : IDisposable
 
     private void ReleaseQueued()
     {
-        try
+        while (_queue.TryTake(out (ComPtr<IMFSample> Sample, long Timestamp) left))
         {
-            while (_queue.TryTake(out (ComPtr<IMFSample> Sample, long Timestamp) left))
-            {
-                left.Sample.Dispose();
-            }
-        }
-        catch (ObjectDisposedException)
-        {
+            left.Sample.Dispose();
         }
     }
 }
