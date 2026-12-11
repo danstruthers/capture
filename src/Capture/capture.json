@@ -173,6 +173,10 @@
   // quits. On unless set to false.
   // "tray": true,
 
+  // The priority capture runs at: "above" (above normal, so that other programs keeping every
+  // processor busy cannot starve the recording) or "normal". "above" unless set.
+  // "priority": "above",
+
   // Always hide these parts of the screens, in every recording and for every viewer, leaving the
   // sound alone: "left,top,width,height" in desktop pixels, "screen:left,top,width,height", a
   // screen's number or "all", then optionally "/black", "/white", "/gray" or "/blur".

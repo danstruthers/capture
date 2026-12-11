@@ -1208,6 +1208,14 @@ title say it is watched). In the browser console, `captureOverview.tiles` says w
   rate, and JPEG viewers keep the picture they have, with the same one sent again once a second.
   Every stream adds its share, and the desktop stream also pays for scaling when it is wider than
   4096 pixels.
+- Capture runs above normal priority, so that other programs keeping every processor busy cannot
+  starve the recording. Measured on an 8-core development PC while other programs kept every
+  processor busy, a 4096×1316 recording with the software encoder got about 2 frames a second at
+  normal priority, nearly 2 s behind, against 20 above normal (22 on a quiet PC), with the other
+  programs still getting about 60% of the processors. The other side of it: a program that wants
+  every processor itself, a game for instance, gets less of them while capture records.
+  `--priority normal` (`"priority": "normal"`) runs capture as other programs run. Started at
+  another priority (`start /low`, `start /high`), capture keeps that.
 - The status line (`--stats`) shows, for each stream, the share of unchanged pictures and the
   time per frame of each step: `screen1 30.0 fps (65% unchanged), capture 3.6 ms, copy 2.0 ms,
   H.264 2385 kbit/s (convert 5.6 ms, encode 6.3 ms, deliver 0.1 ms, 20 ms behind)`. "deliver" is

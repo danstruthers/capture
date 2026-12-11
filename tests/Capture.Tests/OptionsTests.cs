@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using Capture.Audio;
@@ -533,6 +534,22 @@ public sealed class OptionsTests : IDisposable
         Assert.False(Load("--tray=false").Tray);
         Assert.False(Options.Load(["--config", Config("""{ "tray": false }""")]).Tray);
         Assert.True(Options.Load(["--config", Config("""{ "tray": false }"""), "--tray"]).Tray);
+    }
+
+    [Fact]
+    public void Capture_runs_above_normal_priority_unless_told_normal()
+    {
+        Assert.Equal(ProcessPriority.Above, Load().Priority);
+        Assert.Equal(ProcessPriority.Normal, Load("--priority", "normal").Priority);
+        Assert.Equal(ProcessPriority.Normal, Options.Load(["--config", Config("""{ "priority": "normal" }""")]).Priority);
+        Assert.Equal(ProcessPriority.Above, Options.Load(["--config", Config("""{ "priority": "normal" }"""), "--priority", "above"]).Priority);
+        Assert.Contains("--priority must be above or normal", Assert.Throws<ArgumentException>(() => Load("--priority", "high")).Message);
+
+        // Only a process at normal priority is raised: one started at another kept it on purpose.
+        Assert.Equal(ProcessPriorityClass.AboveNormal, ProcessPriorities.Target(ProcessPriority.Above, ProcessPriorityClass.Normal));
+        Assert.Null(ProcessPriorities.Target(ProcessPriority.Above, ProcessPriorityClass.Idle));
+        Assert.Null(ProcessPriorities.Target(ProcessPriority.Above, ProcessPriorityClass.High));
+        Assert.Null(ProcessPriorities.Target(ProcessPriority.Normal, ProcessPriorityClass.Normal));
     }
 
     [Fact]

@@ -192,6 +192,8 @@ internal sealed class Options
                 (o, name, value) => o.LogFile = ParseFile(name, value)),
             Switch("--tray", "No icon in the notification area. The icon shows whether this PC is being recorded and whether anyone is watching; its menu pauses, resumes, starts and stops the recording, opens the viewer and quits.",
                 (o, on) => o.Tray = on, shownOff: true),
+            Value("--priority", "<priority>", $"The priority capture runs at: {EnumNames.List<ProcessPriority>()}. above (default): above normal, so that other programs keeping every processor busy cannot starve the recording. normal: as other programs, which can then slow a recording to a frame or two a second. Started at another priority (start /low, /high), capture keeps that.",
+                (o, name, value) => o.Priority = ParseEnum<ProcessPriority>(name, value)),
             Switch("--install-logon-task", "Start capture each time you sign in to Windows, with the other options on this command line, through a Task Scheduler task of your own (not elevated, no time limit), then end. Run it again to change the options.",
                 (o, on) => o.InstallLogonTask = on, commandLineOnly: true),
             Switch("--uninstall-logon-task", "Remove the task --install-logon-task made, then end",
@@ -502,6 +504,9 @@ internal sealed class Options
 
     /// <summary>--tray: whether a notification-area icon shows the recording's state, with a menu (<see cref="TrayIcon"/>). On unless --no-tray.</summary>
     public bool Tray { get; private set; } = true;
+
+    /// <summary>--priority: the priority capture runs at while it records and streams (<see cref="ProcessPriorities.Apply"/>).</summary>
+    public ProcessPriority Priority { get; private set; } = ProcessPriority.Above;
 
     /// <summary>--install-logon-task: register a Task Scheduler task that starts capture with the other options at each sign-in, instead of starting (<see cref="LogonTask"/>).</summary>
     public bool InstallLogonTask { get; private set; }

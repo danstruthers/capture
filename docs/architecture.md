@@ -179,6 +179,17 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   switching it off in one place and choosing it in another. `--camera-fps` and
   `--camera-max-height` apply to each; only the first goes in the corner (`--camera-inset`). The
   cameras' pause (privacy) is one for all of them: every camera's stream shows the card.
+- **Above normal priority** (`ProcessPriorities`, `--priority`). While it records and streams,
+  the capture client raises its process to above normal priority, unless it was started at
+  another (then someone chose that). It is the process, not only its own threads, because most of
+  the work is on threads it does not make: Media Foundation's video processor and software H.264
+  encoder have their own, as libvpx has. With 24 busy processes on the 8 processors of the
+  development PC, a 4480×1440 desktop at normal priority was captured at 5 pictures a second
+  instead of 30, converting one took about 190 ms instead of 22 while copying it stayed fast, and
+  2 frames a second were encoded, nearly 2 s behind. Raising only the pipeline's own threads
+  brought capturing back to 30 but left encoding at 1 or 2 a second. With the process above
+  normal, 20 frames a second were encoded (22 on a quiet PC), 150 ms behind, and the busy
+  processes still had about 60% of the processors.
 
 ## The GPU path (`--gpu-path`)
 
@@ -418,7 +429,11 @@ each VP8 viewer's session: frames ─► TrackSwitch (key frames only) ─► Vp
   process's own), and once that is under half, goes back to its usual threads (a new encoder
   again) and logs that. Starved again within a minute of going back, it stays on one twice as
   long the next time, up to 10 minutes: a PC that is busy on and off costs a key frame and a few
-  slow seconds now and then.
+  slow seconds now and then. Those measurements were at normal priority. Above it (the default,
+  see [Above normal priority](#from-the-screens-and-devices-to-the-files-and-the-viewers)), with
+  the same load, a 4096×1316 stream's VP8 kept 8 frames a second on its 4 threads, and never fell
+  back (14 on a quiet PC; at normal priority 1, even on one thread). So the fallback is mostly for
+  when capture runs at normal priority, or other programs run above it too.
 - **One VP8 encoder per stream** (`Vp8LiveEncoder`, through `VideoPipeline.SetVp8Target`), for all
   its VP8 viewers. The capture session's update thread asks the server about once a second
   (`StreamServer.Vp8Targets`) which streams VP8 viewers receive and the lowest bit rate any of them

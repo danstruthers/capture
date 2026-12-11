@@ -446,6 +446,8 @@ function Test-WebRtcStreams {
     Add-Type -AssemblyName System.Windows.Forms
     $screenCount = [System.Windows.Forms.Screen]::AllScreens.Count
     Assert-That 'there is one stream per screen' ((Get-Js "$state.layout") -eq 'separate' -and $script:sources.Count -eq $screenCount) "layout $(Get-Js "$state.layout"), $screenCount screens, streams $($script:sources -join ', ')"
+    $script:capture.Refresh()
+    Assert-That 'the capture client runs above normal priority, so that busy programs cannot starve it' ($script:capture.PriorityClass -eq 'AboveNormal') "priority $($script:capture.PriorityClass)"
     Assert-Eventually 'every screen has a tile' "${stats}?.tiles?.length === $($script:sources.Count)"
     foreach ($id in $script:sources) {
         Assert-Eventually "$id is playing" "${stats}?.sources?.['$id']?.framesDecoded > 20" 30

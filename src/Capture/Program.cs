@@ -283,6 +283,8 @@ internal static class Program
             },
             TimeSpan.FromSeconds(30));
 
+        ProcessPriorities.Apply(options.Priority);
+
         try
         {
             using var session = new CaptureSession(options, screens, audioSelection, cameras, certificate: certificate, encryptTo: encryptTo, people: people, copyTo: copyTo);
