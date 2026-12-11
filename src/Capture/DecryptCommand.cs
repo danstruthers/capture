@@ -64,26 +64,35 @@ internal static class DecryptCommand
     /// <summary>The certificate, if it has an RSA private key this account can use; otherwise disposes of it and throws, saying why.</summary>
     private static X509Certificate2 WithPrivateKey(X509Certificate2 certificate, string what)
     {
-        string? problem;
-        try
-        {
-            using RSA? key = certificate.GetRSAPrivateKey();
-            problem = !certificate.HasPrivateKey ? "has no private key, which decrypting needs: export it with its private key, as a .pfx"
-                : key is null ? "has a private key that is not RSA, so recordings cannot have been encrypted to it"
-                : null;
-        }
-        catch (CryptographicException ex)
-        {
-            problem = $"has a private key this account cannot use ({ex.Message.TrimEnd('.', ' ', '\r', '\n')})";
-        }
-
-        if (problem is not null)
+        using RSA? key = PrivateKey(certificate, out string? problem);
+        if (key is null)
         {
             certificate.Dispose();
             throw new ArgumentException($"{what} {problem}.");
         }
 
         return certificate;
+    }
+
+    /// <summary>
+    /// The certificate's RSA private key, if this account can use it; otherwise null, with what is
+    /// wrong (<paramref name="problem"/>, to follow the certificate's name: "has no private key, ...").
+    /// </summary>
+    private static RSA? PrivateKey(X509Certificate2 certificate, out string? problem)
+    {
+        try
+        {
+            RSA? key = certificate.GetRSAPrivateKey();
+            problem = !certificate.HasPrivateKey ? "has no private key, which decrypting needs: export it with its private key, as a .pfx"
+                : key is null ? "has a private key that is not RSA, so recordings cannot have been encrypted to it"
+                : null;
+            return key;
+        }
+        catch (CryptographicException ex)
+        {
+            problem = $"has a private key this account cannot use ({ex.Message.TrimEnd('.', ' ', '\r', '\n')})";
+            return null;
+        }
     }
 
     /// <summary>Decrypts one file; returns its exit code (0, 1 or <see cref="UnfinishedExitCode"/>).</summary>
@@ -141,10 +150,10 @@ internal static class DecryptCommand
                 return Fail($"is encrypted to another certificate (SHA-256 thumbprint {recipient}), not to {certificate.Subject} (thumbprint {certificate.Thumbprint}).");
             }
 
-            using RSA? key = certificate.GetRSAPrivateKey();
+            using RSA? key = PrivateKey(certificate, out string? problem);
             if (key is null)
             {
-                return Fail($"is encrypted to {certificate.Subject} (thumbprint {certificate.Thumbprint}), whose private key cannot be used here.");
+                return Fail($"is encrypted to {certificate.Subject} (thumbprint {certificate.Thumbprint}), but that certificate {problem}.");
             }
 
             Directory.CreateDirectory(folder);

@@ -134,6 +134,10 @@ public sealed class DecryptCommandTests : IDisposable
         Assert.Contains("has no private key", _error.ToString());
         Assert.Equal(2, Run(Encrypted("take.mp4.enc"), "--cert-thumbprint", _certificate.Thumbprint));
         Assert.Contains("no certificate with the thumbprint", _error.ToString());
+
+        // One the file names, found in the store without its private key, is refused the same way.
+        Assert.Equal(1, Run([Encrypted("take.mp4.enc"), "--overwrite"], findBySha256: _ => X509CertificateLoader.LoadCertificate(_certificate.RawData)));
+        Assert.Contains($"is encrypted to {_certificate.Subject} (thumbprint {_certificate.Thumbprint}), but that certificate has no private key, which decrypting needs", _error.ToString());
     }
 
     /// <summary>
