@@ -381,6 +381,11 @@ public sealed class OptionsTests : IDisposable
         string endpoint = Assert.Throws<ArgumentException>(() => Load("--copy-to", "s3://recordings", "--s3-endpoint", "https://key:hush-a1b2c3@minio.local")).Message;
         Assert.Contains("credentials come from the environment", endpoint);
         Assert.DoesNotContain("hush", endpoint);
+
+        // An Azure address parsed on its own, not through StoreAddress.Parse, refuses a SAS too, naming where it goes.
+        string sas = Assert.Throws<FormatException>(() => AzureBlobAddress.ParseUrl("https://pcrecordings.blob.core.windows.net/screens?sig=hush-a1b2c3")).Message;
+        Assert.Contains($"a SAS goes in the {RecordingStores.AzureSasVariable} environment variable", sas);
+        Assert.DoesNotContain("hush", sas);
     }
 
     [Fact]

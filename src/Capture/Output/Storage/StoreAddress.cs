@@ -215,7 +215,8 @@ internal sealed partial record AzureBlobAddress(string Account, Uri Endpoint, st
 
         if (uri.Query.Length > 0 || uri.Fragment.Length > 0)
         {
-            throw new FormatException("the address has a query string: a SAS goes in the {RecordingStores.AzureSasVariable} environment variable, not on the command line or in capture.json");
+            // Parse refuses a query string before it gets here; this keeps a SAS out of an address parsed on its own too.
+            throw new FormatException($"the address has a query string: a SAS goes in the {RecordingStores.AzureSasVariable} environment variable, not on the command line or in capture.json");
         }
 
         if (uri.UserInfo.Length > 0)
