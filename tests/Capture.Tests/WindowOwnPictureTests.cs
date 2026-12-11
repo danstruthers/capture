@@ -48,11 +48,17 @@ public sealed unsafe class WindowOwnPictureTests : IDisposable
         Assert.Equal(_content.Method, _capturer.Method);
         Assert.Null(_capturer.Problem);
 
-        // No new picture, though the window moved: the same picture, the window's new place.
+        // No new picture, though the window moved: the same picture, the window's new place. That
+        // changes the picture all the same: the boxes over it are in other places.
         _windows.Show(Window(1, "notes.txt - Notepad", new DesktopRect(700, 100, 320, 180)));
         Capture();
-        Assert.False(_capturer.Changed);
+        Assert.True(_capturer.Changed);
         Assert.Equal(new DesktopRect(700, 100, 320, 180), _capturer.View!.Value.Shown);
+        Assert.Equal(1, _content.Draws);
+
+        // Where it was, with no new picture: unchanged.
+        Capture();
+        Assert.False(_capturer.Changed);
         Assert.Equal(1, _content.Draws);
 
         // The same picture again, as Windows 10 sends it whenever it composes the screen: read, but unchanged.
