@@ -146,15 +146,26 @@ export function renderCamera(state) {
   const key = JSON.stringify(others.map((stream) => stream.id));
   if (key !== moreCamerasKey) {
     moreCamerasKey = key;
-    for (const id of [...cameraViews.keys()].filter((id) => id !== FIRST_CAMERA)) {
+    // Those that went are taken away and those that came are made; the rest keep their controls,
+    // not moved (which would take the focus from them), so what is being typed in one stays.
+    const wanted = new Set(others.map((stream) => stream.id));
+    for (const id of [...cameraViews.keys()].filter((id) => id !== FIRST_CAMERA && !wanted.has(id))) {
+      cameraViews.get(id).box.remove();
       cameraViews.delete(id);
       cameraListKeys.delete(id);
     }
-    el.moreCameras.replaceChildren(...others.map((stream) => {
-      const view = cameraView(stream.id);
-      cameraViews.set(stream.id, view);
-      return view.box;
-    }));
+    let next = null;
+    for (const stream of [...others].reverse()) {
+      let view = cameraViews.get(stream.id);
+      if (!view) {
+        view = cameraView(stream.id);
+        cameraViews.set(stream.id, view);
+      }
+      if (view.box.parentNode !== el.moreCameras || view.box.nextSibling !== next) {
+        el.moreCameras.insertBefore(view.box, next);
+      }
+      next = view.box;
+    }
   }
 
   if (!first) {
