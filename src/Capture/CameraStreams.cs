@@ -227,11 +227,19 @@ internal sealed class CameraStreams
         }
 
         string? StreamOf(string id) => captured.Where(entry => entry.Device.Id == id).Select(entry => entry.Slot.StreamId).FirstOrDefault();
-        var devices = connected.Select(camera => new CameraDeviceEntry(camera.Id, camera.Name, StreamOf(camera.Id))).ToList();
-        devices.AddRange(captured
-            .Where(entry => !connected.Any(camera => camera.Id == entry.Device.Id))
-            .Select(entry => new CameraDeviceEntry(entry.Device.Id, entry.Device.Name, entry.Slot.StreamId)));
+        List<CameraDeviceEntry> devices = Listed(connected, captured.Select(entry => entry.Device), camera => new CameraDeviceEntry(camera.Id, camera.Name, StreamOf(camera.Id)));
         return new CamerasState(CameraSlot.MaxCameras, [.. streams.Select(stream => stream.DescribeStream())], devices);
+    }
+
+    /// <summary>
+    /// The cameras the state lists, each as <paramref name="entry"/> makes it: those connected now,
+    /// then those captured that are not (unplugged, but still the ones chosen).
+    /// </summary>
+    internal static List<T> Listed<T>(IReadOnlyList<CameraDevice> connected, IEnumerable<CameraDevice> captured, Func<CameraDevice, T> entry)
+    {
+        var listed = connected.Select(entry).ToList();
+        listed.AddRange(captured.Where(device => !connected.Any(camera => camera.Id == device.Id)).Select(entry));
+        return listed;
     }
 
     /// <summary>The changes in the order they are applied: those that let go of a camera first.</summary>
