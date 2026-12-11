@@ -12,7 +12,7 @@ import { tiles } from './tiles.js';
 import { popouts, videoMode } from './watch.js';
 
 const STAT_FIELDS = {
-  video: ['Streams', 'Codec', 'Frame rate', 'Bit rate', 'Frames shown', 'Frames dropped', 'Key frames', 'Packets lost', 'Jitter', 'Network'],
+  video: ['Streams', 'Codec', 'Frame rate', 'Bit rate', 'Frames shown', 'Frames dropped', 'Key frames', 'Key frames asked', 'Packets lost', 'Jitter', 'Network'],
   audio: ['Codec', 'Bit rate', 'Packets received', 'Packets lost', 'Buffered'],
   connection: ['Transport', 'Route', 'Round trip', 'Received', 'Connected for'],
 };
