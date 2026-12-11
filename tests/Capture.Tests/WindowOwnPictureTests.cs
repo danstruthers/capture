@@ -264,6 +264,34 @@ public sealed unsafe class WindowOwnPictureTests : IDisposable
         Assert.Equal(0xFF, shown[100, 150]);
     }
 
+    [Fact]
+    public void Its_own_rule_covers_all_of_the_window_when_it_is_off_the_screens_too()
+    {
+        var privacy = new Privacy(new MediaClock());
+        using var stream = new StreamPrivacy(_capturer, null, privacy);
+        PrivacyRule rule = PrivacyRule.Parse("redact; window=*Notepad*");
+        DesktopRect screens = DesktopRect.Bounds(Screens.Select(screen => screen.Rect));
+
+        // Moved below the screens but for a strip 2 pixels high, then off them altogether: its own
+        // picture is still captured, and its rule's redaction still covers all of it.
+        foreach (DesktopRect place in new[] { new DesktopRect(100, 358, 320, 180), new DesktopRect(100, 2000, 320, 180) })
+        {
+            _windows.Show(Window(1, "notes.txt - Notepad", place));
+            _content.Send(1, new TestPicture(320, 180, fill: 0xFF));
+            privacy.SetRuled([.. PrivacyControl.Placed([new RuleRedaction(rule, 1, "notes.txt - Notepad", place)], screens)]);
+            TestPicture shown = Painted(stream);
+            Assert.Contains(new DesktopRect(0, 0, 320, 180), stream.Mask!.Boxes.Select(box => box.Rect));
+            Assert.Equal([0, 0, 0, 0], new[] { shown[5, 5], shown[314, 174], shown[100, 150], shown[300, 10] });
+        }
+
+        // On the screens again: cut to them, as before.
+        DesktopRect across = new(500, 300, 320, 180);
+        Assert.Equal(new DesktopRect(500, 300, 320, 60), Assert.Single(PrivacyControl.Placed([new RuleRedaction(rule, 1, "notes.txt - Notepad", across)], screens)).Area);
+
+        // A window too small to redact gets none.
+        Assert.Empty(PrivacyControl.Placed([new RuleRedaction(rule, 2, "tiny - Notepad", new DesktopRect(100, 2000, 3, 3))], screens));
+    }
+
     /// <summary>A picture of noise, every pixel opaque, as Windows sends a window's picture.</summary>
     internal static TestPicture Noise(int width, int height, int seed)
     {

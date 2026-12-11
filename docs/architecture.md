@@ -80,7 +80,9 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   the window's place as `DesktopWindows` reads it). Windows 10 hands over a frame whenever it
   composes the screen, so the picture read is compared with the last, and an unchanged window
   counts as unchanged (`IFrameSource.Changed`). The view (`DesktopView`) names the window: a
-  privacy rule's box covers the whole picture when it is that window's; every other box (a
+  privacy rule's box covers the whole picture when it is that window's, wherever the window is: a
+  rule's box is cut to the screens, but one whose window has too little on them keeps the whole
+  window (`PrivacyControl.Placed`), so that it still covers that window's picture. Every other box (a
   redaction, a paused screen, a rule's box over another window) is placed as for the screens.
   Another window's box is kept although that window is not drawn in the picture, as a rule: on
   Windows 10 an ordinary window the captured one owns (a dialog) is drawn in its picture while
