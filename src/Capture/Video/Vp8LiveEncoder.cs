@@ -26,8 +26,9 @@ namespace Capture.Video;
 /// scaled by the video processor. A new bit rate is taken by the encoder running, without a key
 /// frame; a new size or frame rate takes a new encoder, which starts with one.</item>
 /// <item>It encodes on as many threads as <see cref="Vp8Encoder.ThreadsFor"/> says, until they are
-/// seen to be starved of the processor by a busy PC (<see cref="Vp8ThreadWatch"/>): from then on, on
-/// one, with a new encoder, which starts with a key frame.</item>
+/// seen to be starved of the processor by a busy PC (<see cref="Vp8ThreadWatch"/>): then on one,
+/// with a new encoder, which starts with a key frame, until the rest of the PC is calm again
+/// (<see cref="Vp8ThreadHold"/>), when it goes back to them the same way.</item>
 /// <item>It makes a key frame when asked (<see cref="RequestKeyFrame"/>): a viewer's PLI or FIR, a
 /// new viewer, a frame a viewer's pacer had to leave out.</item>
 /// <item>When it is no longer wanted (a target of null) it stops by itself after
@@ -59,12 +60,12 @@ internal sealed unsafe class Vp8LiveEncoder : IDisposable
     private readonly object _targetLock = new();
     private readonly LiveBitrate _bitrate; // the encoding thread's: the bit rate in use
     private readonly Vp8ThreadWatch _threadWatch = new(); // the encoding thread's
+    private readonly Vp8ThreadHold _threadHold = new(); // the encoding thread's: whether it is on one thread, and until when
 
     private int? _target;                   // under _targetLock
     private DateTimeOffset? _unwantedSince; // under _targetLock
     private Vp8Encoder? _encoder;           // the encoding thread's, as are the rest
     private int _encoderFps;
-    private bool _oneThread;
     private VideoConverter? _scaler;
     private (int Width, int Height) _scalerSize;
     private byte[] _y = [];
@@ -257,6 +258,16 @@ internal sealed unsafe class Vp8LiveEncoder : IDisposable
         }
     }
 
+    /// <summary>
+    /// The share of the processors' time other programs took since it was last asked (null when
+    /// unknown), which says when an encoder put on one thread may go back (<see cref="Vp8ThreadHold"/>):
+    /// <see cref="OtherProgramsLoad"/>, unless a test says otherwise. Asked on the encoding thread.
+    /// </summary>
+    internal Func<double?> OthersBusy { get; init; } = new OtherProgramsLoad().Sample;
+
+    /// <summary>The time now, in 100-ns ticks, on the encoder's clock.</summary>
+    private long Now => (long)(_time.GetTimestamp() * ((double)TimeSpan.TicksPerSecond / _time.TimestampFrequency));
+
     /// <summary>Whether it has been unwanted for <see cref="StopDelay"/>.</summary>
     private bool Unwanted()
     {
@@ -280,12 +291,20 @@ internal sealed unsafe class Vp8LiveEncoder : IDisposable
 
         _nextDue = timestamp + config.FrameDuration;
 
+        // On one thread since a busy PC starved its threads: back to them once the PC is calm again.
+        if (_threadHold.OnOne && _threadHold.GoesBack(Now, OthersBusy) && _encoder is not null && Vp8Encoder.ThreadsFor(config.Width, config.Height) > 1)
+        {
+            Log.Info($"{_name}: the rest of the PC is quieter, so its VP8 encoder goes back to {Vp8Encoder.ThreadsFor(config.Width, config.Height)} threads.");
+            _encoder.Dispose();
+            _encoder = null;
+        }
+
         if (_encoder is null || _encoder.Width != config.Width || _encoder.Height != config.Height || _encoderFps != config.Fps)
         {
             // Another size or frame rate: a new encoder, which begins with a key frame.
             _encoder?.Dispose();
             _encoder = null;
-            _encoder = new Vp8Encoder(config.Width, config.Height, config.BitrateBps, config.GopFrames, _oneThread ? 1 : null);
+            _encoder = new Vp8Encoder(config.Width, config.Height, config.BitrateBps, config.GopFrames, _threadHold.OnOne ? 1 : null);
             _encoderFps = config.Fps;
             _threadWatch.Reset();
             Interlocked.Exchange(ref _keyFrameWanted, 0);
@@ -341,7 +360,7 @@ internal sealed unsafe class Vp8LiveEncoder : IDisposable
                 _onFrame(new EncodedVideoFrame { Data = encoded.Data, Timestamp = timestamp, Duration = config.FrameDuration, IsKeyFrame = encoded.IsKeyFrame });
             }
 
-            if (_oneThread && _encoder.Threads > 1)
+            if (_threadHold.OnOne && _encoder.Threads > 1)
             {
                 // The next picture gets a new encoder, on one thread.
                 _encoder.Dispose();
@@ -357,14 +376,14 @@ internal sealed unsafe class Vp8LiveEncoder : IDisposable
     /// <summary>
     /// Counts how long <paramref name="encoder"/> took over a frame against this thread's processor
     /// time (<see cref="Vp8ThreadWatch"/>) if it is on more than one thread: once its threads are
-    /// seen to be starved, the encoders from then on are on one.
+    /// seen to be starved, the encoders are on one until <see cref="Vp8ThreadHold"/> lets them go back.
     /// </summary>
     private void Watch(Vp8Encoder encoder, long frameDuration, TimeSpan wall, TimeSpan cpu)
     {
-        if (encoder.Threads > 1 && !_oneThread && _threadWatch.Add(wall, cpu, TimeSpan.FromTicks(frameDuration)))
+        if (encoder.Threads > 1 && !_threadHold.OnOne && _threadWatch.Add(wall, cpu, TimeSpan.FromTicks(frameDuration)))
         {
-            _oneThread = true;
-            Log.Info($"{_name}: its VP8 encoder's {encoder.Threads} threads are kept waiting by the rest of the PC, so it goes on with one, which keeps up better.");
+            _threadHold.Starved(Now);
+            Log.Info($"{_name}: its VP8 encoder's {encoder.Threads} threads are kept waiting by the rest of the PC, so it goes on with one, which keeps up better, for {_threadHold.Hold.TotalSeconds:0} s at least.");
         }
     }
 
