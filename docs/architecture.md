@@ -333,7 +333,8 @@ each viewer's WebRTC session:
   whatever the number of viewers asking (`ViewerKeyFrames`), not only for each viewer: six viewers
   on poor networks would otherwise put three key frames a second into the recording. The viewer
   page's Video panel counts them (Key frames asked).
-- **The live encoder** (`LiveEncoder`, through `VideoPipeline.SetLiveTarget`): when the estimate of
+- **The live encoder** (`LiveEncoder`, a `SecondaryEncoder` as the VP8 encoder is, through
+  `VideoPipeline.SetLiveTarget`): when the estimate of
   a viewer falls below 85% of its ceiling, its session wants the reduced streams
   (`WebRtcPeer.LiveTargets`). The capture session's update thread asks the server about once a
   second for the lowest share any such viewer has of each stream (`StreamServer.LiveTargets`), and

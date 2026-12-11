@@ -466,7 +466,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// <summary>
     /// Says what the stream's viewers on slow networks should get from a live encoder
     /// (<see cref="LiveEncoder"/>): a bit rate, which starts one if none runs, or null when none of
-    /// them needs one, after which it stops by itself (<see cref="LiveEncoder.StopDelay"/>). It is
+    /// them needs one, after which it stops by itself (<see cref="SecondaryEncoder.StopDelay"/>). It is
     /// fed the pictures the stream's own encoder gets, and never touches that encoder; its frames
     /// come out of <see cref="LiveFrameEncoded"/>. A stream whose live encoder failed gets no
     /// other. Called by the capture session's update thread, about once a second.
@@ -516,7 +516,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
     /// Says what the stream's VP8 encoder (<see cref="Vp8LiveEncoder"/>), for the viewers that get
     /// VP8, should make: a bit rate (what the slowest of them takes of the stream), which starts one
     /// if none runs, or null when no such viewer watches, after which it stops by itself
-    /// (<see cref="Vp8LiveEncoder.StopDelay"/>). It is fed the pictures the stream's own encoder
+    /// (<see cref="SecondaryEncoder.StopDelay"/>). It is fed the pictures the stream's own encoder
     /// gets, and never touches that encoder; its frames come out of <see cref="Vp8FrameEncoded"/>. The
     /// pictures reach it only while the demand says VP8 (<see cref="SetDemand"/>). A stream whose
     /// VP8 encoder failed gets no other. Called by the capture session's update thread, about once a second.
