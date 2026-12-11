@@ -141,7 +141,7 @@ export function renderScreenList() {
     if (source.kind === SOURCE_KIND.camera) {
       parts.push('camera');
     } else if (source.kind === SOURCE_KIND.region) {
-      parts.push(`region at , `);
+      parts.push(`region at ${source.left}, ${source.top}`);
     } else if (source.kind === SOURCE_KIND.window) {
       parts.push('a window, followed as it moves');
     }
