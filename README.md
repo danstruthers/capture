@@ -1034,7 +1034,9 @@ reported. Someone taken out of the file is disconnected at once, and so is someo
 from `control` to `view` (they can connect again to watch); someone added can connect, and a new
 name or a raised role applies to those already connected. That is how someone is revoked: take
 them out of the file, or give them a new token. A change with a mistake in it is warned about once,
-and the list from before stays in force until the file is put right.
+and the list from before stays in force until the file is put right. So does a file that is
+deleted or cannot be read: deleting it revokes nobody, and to revoke everyone, leave the file
+with nobody in it.
 
 With a people file and no `--token` there is no shared token: none is made up at startup, even
 when listening beyond this PC, so everyone needs a token of their own (the tray icon's **Open
@@ -1290,9 +1292,12 @@ title say it is watched). In the browser console, `captureOverview.tiles` says w
   another until it is switched off (or removed) where it is; one request can do both, and two
   cameras cannot swap in one.
 - One region or one window at a time, in place of the screens' streams, not beside them: a screen
-  can be duplicated only once at a time by one program. A window's stream is the desktop where the
-  window is (what is in front of it shows too), not the window's own picture; and a window that
-  changes size is scaled on the CPU, which costs more than a window that keeps the stream's size.
+  can be duplicated only once at a time by one program. A window's stream keeps the size it began
+  with: a window that grows past it is scaled down to fit, on the CPU, which costs more than a
+  window that keeps its size. With `--window-source screen` (the default) the stream is the
+  desktop where the window is, so what is in front of it shows too; `--window-source window`
+  shows the window's own picture, but not its menus and other pop-ups, and Windows 10 marks the
+  window with a yellow border while it is captured that way.
 
 ## Publishing
 

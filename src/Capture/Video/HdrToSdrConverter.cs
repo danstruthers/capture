@@ -38,7 +38,8 @@ internal enum HdrHighlights
 /// knee is left alone, and each pixel keeps the ratios of its red, green and blue, so hues do not
 /// shift. The knee is lower the brighter the peak: SDR white itself is dimmed while highlights are
 /// on the screen. Once the picture has nothing brighter than SDR white and the peak has come down
-/// to it, nothing is bent, and the picture is byte for byte what clipping gives. All of it stays on
+/// to it, nothing is bent, and the picture is nearly what clipping gives: a pixel just above white
+/// is scaled down as a whole, keeping its hue, where clipping would cut each channel. All of it stays on
 /// the GPU: nothing waits for the peak to be read back (<see cref="Settling"/> only looks).
 /// </para>
 /// <para>

@@ -227,6 +227,8 @@ internal sealed class WebRtcPeer
     /// <summary>
     /// Raised, on an RTCP thread, when congestion control comes to want the reduced streams for
     /// this viewer, or the full ones again: what the live encoders should make has changed.
+    /// Never in a VP8 session, which has the one encoding: its VP8 encoder's bit rate follows the
+    /// estimate through the capture session's update about once a second (<see cref="Vp8TargetBps"/>).
     /// </summary>
     public event Action? CongestionChanged;
 
