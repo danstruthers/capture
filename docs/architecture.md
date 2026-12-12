@@ -578,7 +578,7 @@ it registers with the SIP server (`SIPRegistrationUserAgent`, every 120 s, retry
 cannot be reached) over one TCP connection, which the server sends calls back on, so NAT or Docker
 in between does not stop them. A call whose offer has a WebRTC data channel is a viewer page's. It
 is checked as a WebSocket is (`StreamServer.Admit`: the token from `X-Capture-Token`) before it is
-answered, and refused with a SIP status that carries the reason. Then `SipViewerCall` answers it
+answered, and refused with a SIP status that carries the reason. With `--sip-trust` (`SipAccount.TrustsServer`) a call without that header is `ClientIdentity.SipServer`, watch-only, which `StreamServer.Open` takes in place of a token's identity; and `OnRequest` refuses (403) an INVITE or OPTIONS that is not from the server (`SipEndpoint.IsServer`: its address, resolved if a name, its port and the transport registered on, which over TCP is the registration's own connection), since that would skip the server's checks. Then `SipViewerCall` answers it
 with an `RTCPeerConnection` of its own, through a `SIPUserAgent` for that call.
 
 The data channel the page opens becomes an `IViewerSocket` (`DataChannelViewerSocket`), which

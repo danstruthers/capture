@@ -130,6 +130,13 @@ public sealed class SipEndpointTests : IDisposable
             Assert.Contains("not this capture client's", caller.Failure);
         }
 
+        using (var caller = new StandInCaller(_registrar))
+        {
+            Assert.False(caller.Call(token: null)); // without --sip-trust, the server's word is not enough
+            Assert.Equal(SIPResponseStatusCodesEnum.Forbidden, caller.FailureStatus);
+            Assert.Contains("needs a token", caller.Failure);
+        }
+
         using (var caller = new StandInCaller(_registrar, dataChannel: false))
         {
             Assert.False(caller.Call(token: Token));
@@ -203,6 +210,92 @@ public sealed class SipEndpointTests : IDisposable
         WaitUntil(() => server.ClientCount == 0, "the phone to hang up");
     }
 
+    [Fact]
+    public void Trusting_the_server_a_call_it_passes_on_without_a_token_may_watch_and_one_with_a_token_gets_its_rights()
+    {
+        StreamServer server = _servers.Create(token: Token, mode: Capture.Output.VideoMode.H264, hasAudio: true);
+        using var endpoint = Start(server, trustsServer: true);
+
+        // A viewer page without a token: let in, to watch only.
+        using (var caller = new StandInCaller(_registrar))
+        {
+            Assert.True(caller.Call(token: null), caller.Failure);
+            caller.NextOfType("state");
+            WaitUntil(() => server.ClientCount == 1, "the caller to become a viewer");
+            ViewerConnection viewer = Assert.Single(server.Connections);
+            Assert.Same(ClientIdentity.SipServer, viewer.Identity);
+            Assert.False(viewer.MayControl);
+        }
+
+        WaitUntil(() => server.ClientCount == 0, "the viewer to hang up");
+
+        // With the full token, all it allows; with a wrong one, refused as before.
+        using (var caller = new StandInCaller(_registrar))
+        {
+            Assert.True(caller.Call(token: Token), caller.Failure);
+            caller.NextOfType("state");
+            WaitUntil(() => server.ClientCount == 1, "the caller to become a viewer");
+            Assert.True(Assert.Single(server.Connections).MayControl);
+        }
+
+        WaitUntil(() => server.ClientCount == 0, "the viewer to hang up");
+        using (var caller = new StandInCaller(_registrar))
+        {
+            Assert.False(caller.Call(token: "not-the-token"));
+            Assert.Equal(SIPResponseStatusCodesEnum.Forbidden, caller.FailureStatus);
+        }
+
+        // A phone without a token, as a PBX bridges it: it hears the sound.
+        using (var phone = new StandInPhone(_registrar, video: false))
+        {
+            Assert.True(phone.Call(null), phone.Failure);
+            WaitUntil(() => server.ClientCount == 1, "the phone to become a client");
+            server.SendAudio(new Capture.Audio.AudioFrame { Samples = new short[Capture.Audio.PcmFormat.SamplesPerFrame], Timestamp = 0 });
+            Assert.Equal(0, phone.NextPacket(SDPMediaTypesEnum.audio).Header.PayloadType);
+        }
+
+        WaitUntil(() => server.ClientCount == 0 && endpoint.CallCount == 0, "the phone to hang up");
+    }
+
+    [Fact]
+    public async Task Trusting_the_server_a_call_that_did_not_come_through_it_is_refused()
+    {
+        StreamServer server = Server();
+        using var endpoint = Start(server, trustsServer: true);
+        SIPURI contact = _registrar.Contact ?? throw new InvalidOperationException("The capture client gave no contact.");
+
+        // Straight to the capture client's own port, from a transport of its own: not the server.
+        var transport = new SIPTransport();
+        transport.AddSIPChannel(new SIPTCPChannel(new IPEndPoint(IPAddress.Loopback, 0)));
+        try
+        {
+            using var agent = new SIPUserAgent(transport, null);
+            SIPResponseStatusCodesEnum? status = null;
+            agent.ClientCallFailed += (_, _, response) => status = response?.Status;
+            using var peer = new RTCPeerConnection(new RTCConfiguration { X_BindAddress = IPAddress.Loopback });
+            await peer.createDataChannel(SipViewerCall.ChannelLabel);
+            Assert.False(await agent.Call(new SIPCallDescriptor($"sip:capture@127.0.0.1:{contact.ToSIPEndPoint().Port};transport=tcp", null), peer));
+            Assert.Equal(SIPResponseStatusCodesEnum.Forbidden, status);
+        }
+        finally
+        {
+            transport.Shutdown();
+        }
+
+        Assert.Equal(0, server.ClientCount);
+        Assert.Equal(0, endpoint.CallCount);
+
+        // Only the server's address and port, over the transport registered on, are the server.
+        var account = new SipAccount("capture", "sip.example.com", 5060, SipTransportKind.Tcp, TrustsServer: true);
+        Func<string, IPAddress[]> resolve = _ => [IPAddress.Parse("10.0.0.2")];
+        Assert.True(SipEndpoint.IsServer(new SIPEndPoint(SIPProtocolsEnum.tcp, IPAddress.Parse("10.0.0.2"), 5060), account, resolve));
+        Assert.True(SipEndpoint.IsServer(new SIPEndPoint(SIPProtocolsEnum.tcp, IPAddress.Parse("10.0.0.2").MapToIPv6(), 5060), account, resolve));
+        Assert.False(SipEndpoint.IsServer(new SIPEndPoint(SIPProtocolsEnum.tcp, IPAddress.Parse("10.0.0.2"), 5070), account, resolve));
+        Assert.False(SipEndpoint.IsServer(new SIPEndPoint(SIPProtocolsEnum.udp, IPAddress.Parse("10.0.0.2"), 5060), account, resolve));
+        Assert.False(SipEndpoint.IsServer(new SIPEndPoint(SIPProtocolsEnum.tcp, IPAddress.Parse("10.0.0.3"), 5060), account, resolve));
+        Assert.False(SipEndpoint.IsServer(new SIPEndPoint(SIPProtocolsEnum.tcp, IPAddress.Parse("10.0.0.2"), 5060), account, _ => throw new System.Net.Sockets.SocketException()));
+    }
+
     /// <summary>A phone in FreeSWITCH's place: plain RTP with G.711 sound and, unless told not to, H.264 video.</summary>
     private sealed class StandInPhone : IDisposable
     {
@@ -231,8 +324,8 @@ public sealed class SipEndpointTests : IDisposable
 
         public SIPResponseStatusCodesEnum? FailureStatus { get; private set; }
 
-        public bool Call(string token) =>
-            _agent.Call(new SIPCallDescriptor("sip:capture@127.0.0.1", null) { CustomHeaders = [$"{SipEndpoint.TokenHeader}: {token}"] }, _session).GetAwaiter().GetResult();
+        public bool Call(string? token) =>
+            _agent.Call(new SIPCallDescriptor("sip:capture@127.0.0.1", null) { CustomHeaders = token is null ? [] : [$"{SipEndpoint.TokenHeader}: {token}"] }, _session).GetAwaiter().GetResult();
 
         public RTPPacket NextPacket(SDPMediaTypesEnum media)
         {
@@ -264,9 +357,9 @@ public sealed class SipEndpointTests : IDisposable
 
     private StreamServer Server() => _servers.Create(token: Token, mode: Capture.Output.VideoMode.H264);
 
-    private SipEndpoint Start(StreamServer server)
+    private SipEndpoint Start(StreamServer server, bool trustsServer = false)
     {
-        var endpoint = new SipEndpoint(new SipAccount("capture", "127.0.0.1", _registrar.Port, SipTransportKind.Tcp), server);
+        var endpoint = new SipEndpoint(new SipAccount("capture", "127.0.0.1", _registrar.Port, SipTransportKind.Tcp, TrustsServer: trustsServer), server);
         endpoint.Start();
         WaitUntil(() => _registrar.Registered is not null && endpoint.IsRegistered, "the capture client to register");
         return endpoint;
@@ -301,6 +394,7 @@ public sealed class SipEndpointTests : IDisposable
                     ok.Header.Expires = request.Header.Expires;
                     await Transport.SendResponseAsync(ok);
                     Registered = remote;
+                    Contact = request.Header.Contact.FirstOrDefault()?.ContactURI;
                 }
             };
         }
@@ -311,6 +405,9 @@ public sealed class SipEndpointTests : IDisposable
 
         /// <summary>Where the capture client registered from: the connection calls go along.</summary>
         public SIPEndPoint? Registered { get; private set; }
+
+        /// <summary>Where the capture client said it takes requests: its own listening port, which SIP can be sent to without the server.</summary>
+        public SIPURI? Contact { get; private set; }
 
         public void Dispose() => Transport.Shutdown();
     }
@@ -345,7 +442,7 @@ public sealed class SipEndpointTests : IDisposable
         public bool HungUp { get; private set; }
 
         /// <summary>Calls the capture client; true once answered with its channel open, false if refused.</summary>
-        public bool Call(string token, string? query = null)
+        public bool Call(string? token, string? query = null)
         {
             if (_dataChannel)
             {
@@ -359,7 +456,7 @@ public sealed class SipEndpointTests : IDisposable
 
             var call = new SIPCallDescriptor("sip:capture@127.0.0.1", null)
             {
-                CustomHeaders = [$"{SipEndpoint.TokenHeader}: {token}", .. query is null ? Array.Empty<string>() : [$"{SipEndpoint.QueryHeader}: {query}"]],
+                CustomHeaders = [.. token is null ? Array.Empty<string>() : [$"{SipEndpoint.TokenHeader}: {token}"], .. query is null ? Array.Empty<string>() : [$"{SipEndpoint.QueryHeader}: {query}"]],
             };
             if (!_agent.Call(call, _peer).GetAwaiter().GetResult())
             {

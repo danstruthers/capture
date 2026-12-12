@@ -164,6 +164,15 @@ internal sealed class SipEndpoint : IDisposable
     {
         try
         {
+            if (_account.TrustsServer && request.Method is SIPMethodsEnum.INVITE or SIPMethodsEnum.OPTIONS && request.Header.To.ToTag is null && !FromServer(remote))
+            {
+                // With --sip-trust a call needs no token, as the server decides who may call: one that
+                // did not come through it would be let in unchecked.
+                AppLog.Warn($"Refused a SIP {request.Method} from {remote}: it did not come through the SIP server.");
+                await Reply(request, SIPResponseStatusCodesEnum.Forbidden, "Call through the SIP server");
+                return;
+            }
+
             switch (request.Method)
             {
                 case SIPMethodsEnum.INVITE when request.Header.To.ToTag is null:
@@ -179,6 +188,39 @@ internal sealed class SipEndpoint : IDisposable
             AppLog.Warn($"Could not handle a SIP {request.Method} from {remote}: {ex.Message}");
         }
     }
+
+    /// <summary>
+    /// Whether a request came from the SIP server: from its address and port, over the transport
+    /// registered on. Over TCP that is the connection the capture client registered on, which the
+    /// server sends calls back on.
+    /// </summary>
+    private bool FromServer(SIPEndPoint remote) => IsServer(remote, _account, ResolveServer);
+
+    /// <summary>Whether <paramref name="remote"/> is <paramref name="account"/>'s server, whose name <paramref name="resolve"/> gives the addresses of.</summary>
+    internal static bool IsServer(SIPEndPoint remote, SipAccount account, Func<string, IPAddress[]> resolve)
+    {
+        SIPProtocolsEnum protocol = account.Transport == SipTransportKind.Udp ? SIPProtocolsEnum.udp : SIPProtocolsEnum.tcp;
+        if (remote.Protocol != protocol || remote.Port != account.Port || remote.Address is null)
+        {
+            return false;
+        }
+
+        IPAddress address = Unmapped(remote.Address);
+        try
+        {
+            return IPAddress.TryParse(account.Host, out IPAddress? literal)
+                ? Unmapped(literal).Equals(address)
+                : resolve(account.Host).Any(server => Unmapped(server).Equals(address));
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static IPAddress[] ResolveServer(string host) => Dns.GetHostAddresses(host);
+
+    private static IPAddress Unmapped(IPAddress address) => address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 
     private async Task OnInvite(SIPRequest invite)
     {
@@ -197,11 +239,13 @@ internal sealed class SipEndpoint : IDisposable
             return;
         }
 
+        // Without a token, a caller the server passed on may watch (--sip-trust); otherwise a token is needed.
         string? token = Header(invite, TokenHeader);
-        if (_server.Admit(token) is { } refusal)
+        ClientIdentity who = token is null && _account.TrustsServer ? ClientIdentity.SipServer : ViewerAccess.IdentityOf(token, _server.Settings);
+        if (_server.Admit(token, who) is { } refusal)
         {
             AppLog.Warn($"Refused a SIP call from {caller}: {refusal}");
-            bool full = ViewerAccess.IdentityOf(token, _server.Settings).Rights != ViewerRights.None;
+            bool full = who.Rights != ViewerRights.None;
             await Reply(invite, full ? SIPResponseStatusCodesEnum.BusyHere : SIPResponseStatusCodesEnum.Forbidden, refusal);
             return;
         }
@@ -209,14 +253,14 @@ internal sealed class SipEndpoint : IDisposable
         string? query = Header(invite, QueryHeader);
         if (viewerPage)
         {
-            var call = new SipViewerCall(this, _server, _transport, invite, token, query, caller);
+            var call = new SipViewerCall(this, _server, _transport, invite, token, query, caller, token is null ? who : null);
             _calls[call] = 0;
             await call.AnswerAsync();
         }
         else
         {
             SipViewerCall.ParseQuery(query).TryGetValue("select", out string? select);
-            var call = new SipPhoneCall(this, _server, _transport, invite, ViewerAccess.IdentityOf(token, _server.Settings), select, caller);
+            var call = new SipPhoneCall(this, _server, _transport, invite, who, select, caller);
             _calls[call] = 0;
             await call.AnswerAsync();
         }

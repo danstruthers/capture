@@ -216,8 +216,11 @@
   // WebSocket>/?call=<user>&token=<token>. Viewers can then come from beyond this PC, so a token is
   // always needed, and made up at each start unless "token" is set. "sipPassword" is for a server
   // that asks for one (or leave it out and set the CAPTURE_SIP_PASSWORD environment variable).
+  // "sipTrust" lets the server decide who may call (one that checks its callers, as with groups of
+  // phones): a call it passes on without a token may watch, and SIP from anywhere else is refused.
   // "sip": "capture@10.1.10.39:5060",
   // "sipPassword": "the-sip-password",
+  // "sipTrust": true,
 
   // WebRTC viewers' video is paced to what each one's network takes, and one whose network cannot
   // take a stream gets it from a second encoder, at a lower bit rate; the recording stays as it

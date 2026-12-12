@@ -664,8 +664,8 @@ internal sealed class StreamServer : IDisposable
     /// </summary>
     internal string? Admit(string? token) => Admit(token, ViewerAccess.IdentityOf(token, Settings));
 
-    /// <summary><see cref="Admit(string?)"/>, for a client already known by its token.</summary>
-    private string? Admit(string? token, ClientIdentity who)
+    /// <summary><see cref="Admit(string?)"/>, for a client already known: by its token, or as the SIP server vouched for it.</summary>
+    internal string? Admit(string? token, ClientIdentity who)
     {
         if (who.Rights == ViewerRights.None)
         {
@@ -686,7 +686,9 @@ internal sealed class StreamServer : IDisposable
     /// the token of a person whose role is view, may only watch (<see cref="ViewerConnection.MayControl"/>).
     /// Null if it was refused or could not be set up.
     /// </summary>
-    internal ViewerConnection? Open(IViewerSocket socket)
+    /// <param name="socket">The client's connection.</param>
+    /// <param name="withoutToken">Who the client is if it gave no token: a caller the SIP server vouched for (--sip-trust); null when a token is needed.</param>
+    internal ViewerConnection? Open(IViewerSocket socket, ClientIdentity? withoutToken = null)
     {
         string? token = socket.QueryValue("token");
         ClientIdentity who;
@@ -698,7 +700,7 @@ internal sealed class StreamServer : IDisposable
         // list, or after, and it sees the client.
         lock (_peopleLock)
         {
-            who = ViewerAccess.IdentityOf(token, Settings);
+            who = token is null && withoutToken is not null ? withoutToken : ViewerAccess.IdentityOf(token, Settings);
             refusal = Admit(token, who);
             if (refusal is null)
             {
@@ -718,7 +720,7 @@ internal sealed class StreamServer : IDisposable
 
         AppLog.Info(who.Name is { } name
             ? $"{name} connected from {connection.Address} ({who.Role.ToString().ToLowerInvariant()}). Clients: {_connections.Count}"
-            : $"Client {connection.Name} connected{(who == ClientIdentity.ViewOnlyToken ? " with the view-only token" : string.Empty)}. Clients: {_connections.Count}");
+            : $"Client {connection.Name} connected{(who == ClientIdentity.ViewOnlyToken ? " with the view-only token" : who == ClientIdentity.SipServer ? " through the SIP server, without a token (it may watch)" : string.Empty)}. Clients: {_connections.Count}");
 
         try
         {

@@ -23,7 +23,8 @@ internal enum SipTransportKind
 /// <param name="Port">The SIP server's port.</param>
 /// <param name="Transport">How it is reached.</param>
 /// <param name="Password">The password the server may ask for (digest authentication); null for none.</param>
-internal sealed record SipAccount(string User, string Host, int Port, SipTransportKind Transport, string? Password = null)
+/// <param name="TrustsServer">Whether calls the server passes on need no token (--sip-trust): the server decides who may call, a caller without a token may only watch, and SIP from anywhere else is refused.</param>
+internal sealed record SipAccount(string User, string Host, int Port, SipTransportKind Transport, string? Password = null, bool TrustsServer = false)
 {
     /// <summary>The usual SIP port, when the address names none.</summary>
     public const int DefaultPort = 5060;

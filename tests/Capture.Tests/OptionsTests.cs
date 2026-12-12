@@ -161,7 +161,7 @@ public sealed class OptionsTests : IDisposable
     }
 
     [Fact]
-    public void Sip_registers_as_a_user_with_its_password_and_makes_a_token_a_must()
+    public void Sip_registers_as_a_user_with_its_password_makes_a_token_a_must_and_may_trust_the_server()
     {
         Assert.Null(Load().Sip);
         Options sip = Load("--sip", "capture@10.1.10.39");
@@ -171,6 +171,12 @@ public sealed class OptionsTests : IDisposable
         Options withPassword = Options.Load(["--config", Config("""{ "sip": "600123@sip.example.com:5070;transport=udp", "sipPassword": "pass word" }""")]);
         Assert.Equal(new SipAccount("600123", "sip.example.com", 5070, SipTransportKind.Udp, "pass word"), withPassword.SipAccountWithPassword);
         Assert.Null(Load("--sip", "none").Sip);
+
+        // --sip-trust: the server decides who may call.
+        Assert.False(sip.SipAccountWithPassword!.TrustsServer);
+        Assert.True(Load("--sip", "capture@10.1.10.39", "--sip-trust").SipAccountWithPassword!.TrustsServer);
+        Assert.True(Options.Load(["--config", Config("""{ "sip": "capture@10.1.10.39", "sipTrust": true }""")]).SipAccountWithPassword!.TrustsServer);
+        Assert.Contains("nothing to trust", Assert.Throws<ArgumentException>(() => Load("--sip-trust")).Message);
 
         Assert.Contains("--sip must be a SIP user and server", Assert.Throws<ArgumentException>(() => Load("--sip", "10.1.10.39")).Message);
         Assert.Contains("no --sip was given", Assert.Throws<ArgumentException>(() => Load("--sip-password", "secret")).Message);

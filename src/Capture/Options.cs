@@ -176,6 +176,8 @@ internal sealed class Options
                 (o, name, value) => o.Sip = IsNone(value) ? null : ParseSip(name, value)),
             Value("--sip-password", "<password>", $"The password of the --sip user, for a SIP server that asks for one. Setting the {SipPasswordVariable} environment variable instead keeps it off the command line.",
                 (o, _, value) => o.SipPassword = value),
+            Switch("--sip-trust", "Let the SIP server decide who may call: a call it passes on without a token may watch (not control the capture or download recordings), as with --view-token, and one with a token gets what its token allows. SIP that comes from anywhere else than the server is refused. For a server that checks its callers itself, such as one with groups of phones; without this, every call needs a token.",
+                (o, on) => o.SipTrust = on),
             Switch("--congestion-control", "Send WebRTC viewers each stream as it is recorded, as fast as it comes, whatever their network takes. Without this, each viewer's video is paced to what its network takes, and a viewer whose network cannot take a stream gets it from a second encoder at a lower bit rate (and size or frame rate); the recording stays as it is.",
                 (o, on) => o.CongestionControl = on, shownOff: true),
             Value("--max-live-encoders", "<n>", "The most of those second encoders running at once (default: one for each stream that needs one); 0 for none, when viewers on slow networks get the stream as it is, paced, with frames left out when it does not fit. Each takes CPU, or a hardware encoder's session.",
@@ -449,8 +451,11 @@ internal sealed class Options
     /// <summary>--sip-password: the password of the <see cref="Sip"/> user; null to use <see cref="SipPasswordVariable"/>, if it is set.</summary>
     public string? SipPassword { get; private set; }
 
+    /// <summary>--sip-trust: calls the <see cref="Sip"/> server passes on need no token, and may then only watch; SIP from anywhere else is refused.</summary>
+    public bool SipTrust { get; private set; }
+
     /// <summary><see cref="Sip"/> with its password, from --sip-password or else <see cref="SipPasswordVariable"/>; null for no SIP.</summary>
-    public SipAccount? SipAccountWithPassword => Sip is null ? null : Sip with { Password = SipPassword ?? Environment.GetEnvironmentVariable(SipPasswordVariable) };
+    public SipAccount? SipAccountWithPassword => Sip is null ? null : Sip with { Password = SipPassword ?? Environment.GetEnvironmentVariable(SipPasswordVariable), TrustsServer = SipTrust };
 
     /// <summary>
     /// Whether viewers can reach the capture client from beyond this PC: its server listens beyond
@@ -1337,6 +1342,11 @@ internal sealed class Options
         if (SipPassword is not null && Sip is null)
         {
             throw new ArgumentException("--sip-password is the password of a --sip user, and no --sip was given.");
+        }
+
+        if (SipTrust && Sip is null)
+        {
+            throw new ArgumentException("--sip-trust lets the --sip server decide who may call, and with no --sip there is nothing to trust.");
         }
 
         if (Sip is not null && !Server)

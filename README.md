@@ -1104,6 +1104,18 @@ between the capture client and the PBX, unencrypted, so keep that on a network y
 counts as a viewer and a client (of the 16) while its call lasts, and the log says who called and
 what they get.
 
+**Letting the server decide.** A SIP server that checks its callers itself (it asks each phone for
+its password, and lets through only phones in a group with the capture client, say) can decide who
+may watch, with no token in the calls at all: start the capture client with `--sip-trust`
+(`"sipTrust": true`). A call the server passes on without a token is then let in to watch, as with
+the view-only token (no control, no recordings); one with a token gets what its token allows, and a
+wrong token is still refused. Anything sent to the capture client other than from the server (from
+its address and port, over the connection it registered on) is refused (403), as it would get past
+the server's checks. Register with a password then (`--sip 675309@10.1.10.39` and
+`CAPTURE_SIP_PASSWORD`), so that nobody else can register as the capture client. Viewer pages
+behind such a server need no `&token=` either, but the server has to let the page call without a
+password, as above.
+
 What the SIP server has to do: accept SIP over WebSocket; reach a WebSocket client (the page), and
 a client behind NAT that registered over TCP (the capture client behind Docker, say), on the
 connection each came from, for the rest of the call (for Kamailio, `add_contact_alias()` on their

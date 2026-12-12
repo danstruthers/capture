@@ -114,7 +114,7 @@ an `X-Capture-Token` header, and what would be the rest of the WebSocket address
 The capture client answers `200` with its side of the connection, its candidates in the SDP. Or it
 refuses the call before answering, with the reason phrase written for the person: `403` without
 one of its tokens, `486` when it has as many clients as it takes, `488` for an offer without a data
-channel (without one, a phone's plain RTP offer: below). Once the client opens a data channel labelled `viewer` on the answered call, everything
+channel (without one, a phone's plain RTP offer: below). With `--sip-trust`, a call without the header is let in to watch (the SIP server has decided it may call), and any INVITE or OPTIONS that does not come from the server, from its address and port over the transport registered on, is refused with `403`. Once the client opens a data channel labelled `viewer` on the answered call, everything
 above happens over it: text messages are the same JSON, and binary ones the same framing. The
 channel carries the state, the requests, and the signaling of the media sessions, whose video and
 sound go in sessions of their own as for any client. A message larger than the client's
