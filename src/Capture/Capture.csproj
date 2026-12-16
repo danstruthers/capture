@@ -31,7 +31,7 @@
       in Azure.Core, which Azure.Storage.Blobs brings, so Azure.Identity is not needed. Each SDK is
       used only by its own store class, so a run that copies to a folder or a share never loads it.
     -->
-    <PackageReference Include="AWSSDK.S3" Version="4.1.2" />
+    <PackageReference Include="AWSSDK.S3" Version="4.1.4.2" />
     <PackageReference Include="Azure.Storage.Blobs" Version="12.30.2" />
     <PackageReference Include="Google.Cloud.Storage.V1" Version="5.0.0" />
   </ItemGroup>
