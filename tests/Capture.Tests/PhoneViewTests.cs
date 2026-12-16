@@ -165,4 +165,24 @@ public sealed class PhoneViewTests
         Assert.Null(PhoneView.For(Idle with { Calls = [FrontDesk] }, now: 1_000, Recorded).Warning);
         Assert.Null(PhoneView.For(Idle, now: 1_000, Recorded).Warning);
     }
+
+    [Fact]
+    public void With_no_camera_on_the_phone_offers_camera_off_and_says_when_it_switched_one_on_or_why_it_could_not()
+    {
+        // No camera on, but the phone switches one on for a call: Camera off can say no to that beforehand.
+        PhoneState none = Idle with { Camera = null, CanTurnCameraOn = true };
+        Assert.Equal(new PhoneButton(PhoneCommand.CameraOff, "Camera off"), PhoneView.For(none, now: 0).Camera);
+        Assert.Equal(new PhoneButton(PhoneCommand.CameraOn, "Camera on"), PhoneView.For(none with { CameraOff = true }, now: 0).Camera);
+        Assert.Null(PhoneView.For(none, now: 0).CameraNotice);
+
+        // Switched on for the call: the window says so, and that it is recorded.
+        PhoneView on = PhoneView.For(Idle with { Calls = [Talking], CanTurnCameraOn = true, CameraForCalls = true }, now: 1_000);
+        Assert.Equal("The camera is on for the call, and is recorded while it is on.", on.CameraNotice);
+        Assert.Equal(new PhoneButton(PhoneCommand.CameraOff, "Camera off"), on.Camera);
+
+        // None could be: the call goes on without video, and the window says why.
+        PhoneView without = PhoneView.For(none with { Calls = [Talking with { Sending = null }], CameraProblem = "Webcam cannot be used: another program has it" }, now: 1_000);
+        Assert.Equal("No video: Webcam cannot be used: another program has it", without.CameraNotice);
+        Assert.Equal(["400002 · 0:00"], without.Calls);
+    }
 }

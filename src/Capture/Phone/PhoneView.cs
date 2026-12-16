@@ -65,6 +65,7 @@ internal readonly record struct PhoneButton(PhoneCommand Command, string Label, 
 /// <param name="Camera">Camera off or Camera on.</param>
 /// <param name="Screen">Send a screen…, or Send the camera while a screen is sent.</param>
 /// <param name="KeysSendTones">Whether the dial pad's keys go to the call talked on as tones, rather than into the number.</param>
+/// <param name="CameraNotice">That the phone switched the camera on for the call (so it is recorded), or why there is no video; null otherwise.</param>
 internal sealed record PhoneView(
     string Title,
     string Status,
@@ -79,7 +80,8 @@ internal sealed record PhoneView(
     PhoneButton Mute,
     PhoneButton Camera,
     PhoneButton Screen,
-    bool KeysSendTones)
+    bool KeysSendTones,
+    string? CameraNotice = null)
 {
     /// <summary>The view of <paramref name="state"/> at <paramref name="now"/> (<see cref="Environment.TickCount64"/>), with <paramref name="callersRecorded"/> said while a call is answered.</summary>
     public static PhoneView For(PhoneState state, long now, string? callersRecorded = null)
@@ -119,9 +121,13 @@ internal sealed record PhoneView(
             ? new PhoneButton(PhoneCommand.Resume, "Resume")
             : new PhoneButton(PhoneCommand.Hold, "Hold", Enabled: state.Calls.Any(call => call is { State: PhoneCallState.Connected, OnHold: false }));
 
-        PhoneButton camera = state.Camera is null
+        // With no camera on, Camera off still says no beforehand to one the phone would switch on.
+        PhoneButton camera = state.Camera is null && !state.CanTurnCameraOn
             ? new PhoneButton(PhoneCommand.CameraOff, "No camera", Enabled: false)
             : state.CameraOff ? new PhoneButton(PhoneCommand.CameraOn, "Camera on") : new PhoneButton(PhoneCommand.CameraOff, "Camera off");
+        string? cameraNotice = state.CameraProblem is { } problem ? $"No video: {problem}"
+            : state.CameraForCalls ? "The camera is on for the call, and is recorded while it is on."
+            : null;
         PhoneButton screen = state.Screen is not null
             ? new PhoneButton(PhoneCommand.SendCamera, state.Camera is null || state.CameraOff ? "Stop sending the screen" : "Send the camera")
             : new PhoneButton(PhoneCommand.ChooseScreen, "Send a screen…", Enabled: state.Screens.Count > 0);
@@ -140,7 +146,8 @@ internal sealed record PhoneView(
             state.Muted ? new PhoneButton(PhoneCommand.Unmute, "Unmute") : new PhoneButton(PhoneCommand.Mute, "Mute", Enabled: answered),
             camera,
             screen,
-            talking is not null);
+            talking is not null,
+            cameraNotice);
     }
 
     /// <summary>"Screen 1", "All screens", "Part of the screen", "A window": a screen's stream, as the phone window offers it.</summary>

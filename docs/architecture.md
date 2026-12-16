@@ -737,6 +737,20 @@ the server is streaming, so the stream is captured and its live encoder runs at
 own streaming check. A call is not a viewer: it is not in `Watchers` or `ViewerCount`. The frames
 sent are also raised as `VideoSent`, which the window's `PhonePreview` decodes for its corner.
 
+When the call talked on wants the camera (no screen chosen, not Camera off) and none is on, the
+line asks for one once (`UpdateCameraWanted`), through `PhoneDevices.Camera`, an `IPhoneCamera`:
+at the PC the session's (`CaptureSession.PhoneCamera`), which takes the layout lock as a viewer's
+change of cameras does and calls `CameraStreams.TurnOnForPhone`. That leaves any camera on as it
+is; otherwise it switches the first on with the camera captured last (`_lastUsed`), else the first
+named at the start, else the first connected, and remembers it as the phone's (`PhoneHasCamera`)
+until a viewer changes the first camera. Publishing the new stream reaches the line through
+`StreamServer.SetSources` (`PhoneLine.OnSourcesChanged`), which sends it. Once no call wants it,
+`PhoneLine.Tick` switches the phone's camera off (`TurnOffForPhone`) after
+`PhoneDevices.KeepCameraOpen` (`CameraTimings.KeepOpen`, 3 s), on `PhoneDevices.Time`. Both run on
+the thread pool, one at a time (`SyncCamera`), and check again that they are still wanted. A
+camera that cannot be switched on is `PhoneState.CameraProblem`, which the window shows
+(`PhoneView.CameraNotice`), as it does a camera on for the call (`CameraForCalls`).
+
 `PhoneWindow` is Win32 on a thread of its own, like `CallerWindows`, left out of screen capture
 (WDA_EXCLUDEFROMCAPTURE), with standard controls in Windows' current look (an activation context
 from shell32's common controls 6 manifest, as the program has no manifest of its own). It draws

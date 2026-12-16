@@ -16,6 +16,12 @@ namespace Capture;
 /// removing it) where it is.
 /// </para>
 /// <para>
+/// The phone switches a camera on as the first for a call when none is on
+/// (<see cref="TurnOnForPhone"/>): the one used last, else the first named at the start, else the
+/// first connected; and off again (<see cref="TurnOffForPhone"/>) unless a viewer has changed the
+/// first camera since.
+/// </para>
+/// <para>
 /// Threads: everything that changes the cameras runs under the session's layout lock, but
 /// <see cref="CameraStream.OnFaulted"/>, which a failed pipeline calls on its own thread.
 /// <see cref="Streams"/>, <see cref="Pipelines"/> and <see cref="Describe"/> can be read from any thread.
@@ -31,6 +37,10 @@ internal sealed class CameraStreams
 
     // In the order of their places, the first always first. Replaced as a whole under the layout lock.
     private volatile CameraStream[] _streams;
+
+    private volatile string? _lastUsed;    // the id of the camera captured last, anywhere: for the phone
+    private volatile string? _named;       // the id of the first camera named at the start (--camera)
+    private volatile string? _phoneCamera; // the id of the camera the phone switched on as the first, until a viewer changes the first
 
     /// <param name="frameRate">Each camera's frame rate to begin with (--camera-fps).</param>
     /// <param name="createPipeline">Makes a pipeline for a camera in a place (as <see cref="CameraStream"/> takes it, for that place).</param>
@@ -64,6 +74,9 @@ internal sealed class CameraStreams
     /// <summary>Whether a camera's failure is waiting for <see cref="DropIfFailed"/>; read without the layout lock.</summary>
     public bool HasFailed => _streams.Any(stream => stream.HasFailed);
 
+    /// <summary>Whether the first camera is on because the phone switched it on (<see cref="TurnOnForPhone"/>), and no viewer has changed it since; read without the layout lock.</summary>
+    public bool PhoneHasCamera => _phoneCamera is { } id && First.Device?.Id == id;
+
     /// <summary>
     /// Captures <paramref name="devices"/> from the start, the first as "camera", the next as
     /// "camera2" and so on. One that cannot be used stays in its place without a camera, and
@@ -81,9 +94,62 @@ internal sealed class CameraStreams
             _streams = [_streams[0], .. Enumerable.Range(1, devices.Count - 1).Select(index => Create(new CameraSlot(index)))];
         }
 
+        _named = devices.FirstOrDefault()?.Id;
         for (int i = 0; i < devices.Count; i++)
         {
             _streams[i].Open(devices[i]);
+            if (_streams[i].Device is { } opened)
+            {
+                _lastUsed = opened.Id;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Switches a camera on as the first for the phone's calls, unless a camera is on already
+    /// (which is left as it is): the one captured last, else the first named at the start, else
+    /// the first connected. Under the layout lock.
+    /// </summary>
+    /// <returns>Null once a camera is on; otherwise why none could be.</returns>
+    public string? TurnOnForPhone()
+    {
+        if (_streams.Any(stream => stream.Pipeline is not null))
+        {
+            return null;
+        }
+
+        IReadOnlyList<CameraDevice> connected = _listCameras();
+        CameraDevice? Connected(string? id) => connected.FirstOrDefault(camera => camera.Id == id);
+        if ((Connected(_lastUsed) ?? Connected(_named) ?? connected.FirstOrDefault()) is not { } device)
+        {
+            return "no camera is connected";
+        }
+
+        try
+        {
+            First.Set(device.Id, null);
+        }
+        catch (RefusedException ex)
+        {
+            string place = $"{CameraSlot.First}: ";
+            return ex.Message.StartsWith(place, StringComparison.Ordinal) ? ex.Message[place.Length..] : ex.Message;
+        }
+
+        _phoneCamera = device.Id;
+        _lastUsed = device.Id;
+        Log.Info($"Phone: {device.Name} is switched on for a call; it is recorded while it is on.");
+        return null;
+    }
+
+    /// <summary>Switches off the camera <see cref="TurnOnForPhone"/> switched on, unless a viewer has changed the first camera since. Under the layout lock.</summary>
+    public void TurnOffForPhone()
+    {
+        bool mine = PhoneHasCamera;
+        _phoneCamera = null;
+        if (mine)
+        {
+            Log.Info("Phone: no call wants the camera any more.");
+            First.Set(null, null);
         }
     }
 
@@ -169,6 +235,11 @@ internal sealed class CameraStreams
         foreach (CameraChange change in InOrder(changes))
         {
             CameraSlot slot = change.Adds ? FreeSlot(_streams.Select(stream => stream.Slot).Concat(named).ToHashSet())!.Value : SlotOf(change);
+            if (slot == CameraSlot.First)
+            {
+                _phoneCamera = null; // the viewer's choice now, which the phone leaves as it is
+            }
+
             CameraStream? stream = Find(slot);
             if (change.Remove)
             {
@@ -193,6 +264,11 @@ internal sealed class CameraStreams
             else if (change.FrameRate is { } fps)
             {
                 stream.SetFrameRate(fps);
+            }
+
+            if (change.KeepsOn && Find(slot)?.Device is { } captured)
+            {
+                _lastUsed = captured.Id;
             }
         }
     }
