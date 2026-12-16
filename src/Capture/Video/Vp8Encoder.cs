@@ -5,8 +5,8 @@ namespace Capture.Video;
 
 /// <summary>
 /// One libvpx VP8 encoder (<see cref="Vpx"/>) for a live view of a screen or a camera: I420 pictures
-/// of one size in, a VP8 frame out for each, or none when the encoder leaves one out to keep to the
-/// bit rate. Set up for live viewers, not for keeping:
+/// of one size in, a VP8 frame out for each (libvpx may still give none for one, though it is not
+/// asked to leave any out). Set up for live viewers, not for keeping:
 /// <list type="bullet">
 /// <item>Real time: each picture is encoded as it comes (no look-ahead), at <see cref="Speed"/>,
 /// on <see cref="ThreadsFor"/> threads.</item>
@@ -18,8 +18,9 @@ namespace Capture.Video;
 /// <item>Screen content: blocks that barely changed are kept as they were
 /// (<see cref="StaticThreshold"/>), and rate control knows that a screen is mostly still and then
 /// changes a lot at once.</item>
-/// <item>Error resilient: a frame does not lean on what a lost frame before it set up, so a viewer
-/// that lost a packet can go on at the next frame that does not refer to the lost one.</item>
+/// <item>Error resilient: a frame's entropy coding does not lean on the frames before it, so a
+/// lost packet spoils only what refers to the picture it carried. The pictures after it still do:
+/// a viewer that lost one asks for a key frame (PLI) to go on cleanly.</item>
 /// </list>
 /// <para>
 /// A new bit rate is taken by the running encoder (<see cref="SetBitrate"/>), without a key frame. A
@@ -186,7 +187,8 @@ internal sealed unsafe class Vp8Encoder : IDisposable
     /// <summary>
     /// Encodes a picture: its three planes, Y at <paramref name="strideY"/> bytes a row and U and V
     /// at <paramref name="strideUv"/>, captured at <paramref name="timestamp"/> (100-ns ticks, rising).
-    /// Returns the frame, or null when the encoder left the picture out.
+    /// Returns the frame, or null when libvpx gave none for the picture (it is not asked to leave
+    /// pictures out, but may).
     /// </summary>
     public (byte[] Data, bool IsKeyFrame)? Encode(byte* y, byte* u, byte* v, int strideY, int strideUv, long timestamp, long duration, bool keyFrame)
     {

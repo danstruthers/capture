@@ -61,6 +61,21 @@ public sealed class GcsStoreTests : IDisposable
     }
 
     [Fact]
+    public void At_startup_it_writes_an_empty_object_only_if_its_name_is_free_and_deletes_it_again()
+    {
+        Assert.Null(_store.Check(default));
+        (GcsObject target, UploadObjectOptions? options) = Assert.Single(_storage.Uploads);
+        Assert.StartsWith("pc-17/" + RecordingStores.WriteProbePrefix, target.Name);
+        Assert.Equal(0, options!.IfGenerationMatch);
+        Assert.Empty(_storage.Objects);
+
+        // An account that may create but not delete is enough: the object is left, and the log says so.
+        _storage.DeleteFailure = new GoogleApiException("storage", "Permission denied.") { HttpStatusCode = HttpStatusCode.Forbidden };
+        Assert.Null(_store.Check(default));
+        Assert.Single(_storage.Objects);
+    }
+
+    [Fact]
     public void A_bucket_that_is_not_there_or_credentials_that_are_not_cannot_be_reached()
     {
         Assert.Null(_store.Reach(default));
@@ -133,6 +148,9 @@ public sealed class GcsStoreTests : IDisposable
         /// <summary>An exception every call throws, or null.</summary>
         public Exception? Failure { get; set; }
 
+        /// <summary>An exception a delete throws, or null.</summary>
+        public Exception? DeleteFailure { get; set; }
+
         public override Task<GcsObject> UploadObjectAsync(GcsObject destination, Stream source, UploadObjectOptions? options = null, CancellationToken cancellationToken = default, IProgress<IUploadProgress>? progress = null)
         {
             Uploads.Add((destination, options));
@@ -166,6 +184,17 @@ public sealed class GcsStoreTests : IDisposable
 
             destination.Write(found.Content);
             return Task.FromResult(new GcsObject { Bucket = bucket, Name = objectName });
+        }
+
+        public override Task DeleteObjectAsync(string bucket, string objectName, DeleteObjectOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            Fail();
+            if (DeleteFailure is { } failure)
+            {
+                throw failure;
+            }
+
+            return Objects.Remove(objectName) ? Task.CompletedTask : throw NotFound();
         }
 
         public override void Dispose()

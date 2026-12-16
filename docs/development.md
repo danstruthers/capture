@@ -22,6 +22,13 @@ chooses streams, changes the frame rate and leaves (closing, or dropping the con
 midway), a few hundred times, then checks that no client is left over and that the capture
 client's handles, threads and memory are about where they were.
 
+Both scripts check a real capture client, which falls behind when other programs keep every
+processor busy (fewer frames, later replies), so they watch how busy the PC is throughout. Before
+starting they wait, up to `-MaxWaitMinutes` (10; 0 not to wait), for it to be under 60% busy. A
+check that waits for something waits up to three times as long while it is over 85%. Each failed
+check says how busy the PC was, and the end says how busy it was on the whole and how many checks
+failed while it was over 90%: run those again on a quieter PC before taking them as the program's.
+
 The round-trip tests encode synthetic frames, record them and decode the MP4 files again to check
 the picture (colours, orientation), frame counts, durations, audio, one file per stream, and new
 files after a change of streams, in both MP4 layouts; and that a fragmented file read before it
@@ -220,8 +227,11 @@ braces, `_camelCase` private fields). Shared project settings are in `Directory.
 which also has NuGet check every package, including those that come through other packages,
 against the published advisories. Dependabot proposes package updates weekly.
 
-libvpx is not a package, so neither NuGet's advisories nor Dependabot see it: its releases
-(<https://chromium.googlesource.com/webm/libvpx>, the CHANGELOG) are followed by hand. The build
+libvpx is not a package, so neither NuGet's advisories nor Dependabot see it. Instead the libvpx
+workflow (`.github/workflows/libvpx.yml`) looks every Monday, and when asked (`gh workflow run
+libvpx`), for a release (<https://chromium.googlesource.com/webm/libvpx>, its tags) newer than the
+version in `native/libvpx/port/vcpkg.json`. When there is one it opens an issue, "libvpx X is out",
+once: not again while that issue is open. It builds and changes nothing. The build
 does not make it; `native/libvpx/x64` holds the library as `native/libvpx/build.ps1` made it, which
 needs Git and Visual Studio's C++ workload and takes about 15 minutes. For a newer libvpx: set its
 version and the SHA-512 of its GitHub archive in `native/libvpx/port` (`vcpkg.json`,
@@ -236,7 +246,8 @@ Capture.sln               the solution: src/Capture and tests/Capture.Tests
 Directory.Build.props     settings every project shares: the version, warnings as errors, doc comments, NuGet audit
 .editorconfig             code style; the rules the build enforces are marked so
 .gitattributes            how Git treats line endings
-.github/                  the build workflow (workflows/build.yml) and Dependabot settings (dependabot.yml)
+.github/                  the build workflow (workflows/build.yml), the weekly look for a newer libvpx
+                          (workflows/libvpx.yml) and Dependabot settings (dependabot.yml)
 docs/                     these documents: architecture.md, protocol.md, development.md
 native/libvpx/            libvpx as the program ships it: build.ps1 (with vcpkg), its recipe (port/, triplets/),
                           layout.c, and what they make, in x64/: vpx.dll, layout.txt, LICENSE, PATENTS

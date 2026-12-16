@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using Capture.Audio;
@@ -157,6 +158,29 @@ public sealed class OptionsTests : IDisposable
         string? madeUp = CaptureSession.FullToken(Load("--view-token", "view-only-secret"));
         Assert.NotNull(madeUp);
         Assert.NotEqual("view-only-secret", madeUp);
+    }
+
+    [Fact]
+    public void Sip_registers_as_a_user_with_its_password_makes_a_token_a_must_and_may_trust_the_server()
+    {
+        Assert.Null(Load().Sip);
+        Options sip = Load("--sip", "capture@10.1.10.39");
+        Assert.Equal(new SipAccount("capture", "10.1.10.39", 5060, SipTransportKind.Tcp), sip.Sip);
+        Assert.NotNull(CaptureSession.FullToken(sip)); // viewers can call from beyond this PC
+
+        Options withPassword = Options.Load(["--config", Config("""{ "sip": "600123@sip.example.com:5070;transport=udp", "sipPassword": "pass word" }""")]);
+        Assert.Equal(new SipAccount("600123", "sip.example.com", 5070, SipTransportKind.Udp, "pass word"), withPassword.SipAccountWithPassword);
+        Assert.Null(Load("--sip", "none").Sip);
+
+        // --sip-trust: the server decides who may call.
+        Assert.False(sip.SipAccountWithPassword!.TrustsServer);
+        Assert.True(Load("--sip", "capture@10.1.10.39", "--sip-trust").SipAccountWithPassword!.TrustsServer);
+        Assert.True(Options.Load(["--config", Config("""{ "sip": "capture@10.1.10.39", "sipTrust": true }""")]).SipAccountWithPassword!.TrustsServer);
+        Assert.Contains("nothing to trust", Assert.Throws<ArgumentException>(() => Load("--sip-trust")).Message);
+
+        Assert.Contains("--sip must be a SIP user and server", Assert.Throws<ArgumentException>(() => Load("--sip", "10.1.10.39")).Message);
+        Assert.Contains("no --sip was given", Assert.Throws<ArgumentException>(() => Load("--sip-password", "secret")).Message);
+        Assert.Contains("--no-server", Assert.Throws<ArgumentException>(() => Load("--sip", "capture@10.1.10.39", "--no-server")).Message);
     }
 
     private const string Thumbprint = "0123456789ABCDEF0123456789ABCDEF01234567";
@@ -380,6 +404,11 @@ public sealed class OptionsTests : IDisposable
         string endpoint = Assert.Throws<ArgumentException>(() => Load("--copy-to", "s3://recordings", "--s3-endpoint", "https://key:hush-a1b2c3@minio.local")).Message;
         Assert.Contains("credentials come from the environment", endpoint);
         Assert.DoesNotContain("hush", endpoint);
+
+        // An Azure address parsed on its own, not through StoreAddress.Parse, refuses a SAS too, naming where it goes.
+        string sas = Assert.Throws<FormatException>(() => AzureBlobAddress.ParseUrl("https://pcrecordings.blob.core.windows.net/screens?sig=hush-a1b2c3")).Message;
+        Assert.Contains($"a SAS goes in the {RecordingStores.AzureSasVariable} environment variable", sas);
+        Assert.DoesNotContain("hush", sas);
     }
 
     [Fact]
@@ -536,6 +565,22 @@ public sealed class OptionsTests : IDisposable
     }
 
     [Fact]
+    public void Capture_runs_above_normal_priority_unless_told_normal()
+    {
+        Assert.Equal(ProcessPriority.Above, Load().Priority);
+        Assert.Equal(ProcessPriority.Normal, Load("--priority", "normal").Priority);
+        Assert.Equal(ProcessPriority.Normal, Options.Load(["--config", Config("""{ "priority": "normal" }""")]).Priority);
+        Assert.Equal(ProcessPriority.Above, Options.Load(["--config", Config("""{ "priority": "normal" }"""), "--priority", "above"]).Priority);
+        Assert.Contains("--priority must be above or normal", Assert.Throws<ArgumentException>(() => Load("--priority", "high")).Message);
+
+        // Only a process at normal priority is raised: one started at another kept it on purpose.
+        Assert.Equal(ProcessPriorityClass.AboveNormal, ProcessPriorities.Target(ProcessPriority.Above, ProcessPriorityClass.Normal));
+        Assert.Null(ProcessPriorities.Target(ProcessPriority.Above, ProcessPriorityClass.Idle));
+        Assert.Null(ProcessPriorities.Target(ProcessPriority.Above, ProcessPriorityClass.High));
+        Assert.Null(ProcessPriorities.Target(ProcessPriority.Normal, ProcessPriorityClass.Normal));
+    }
+
+    [Fact]
     public void Congestion_control_is_on_unless_switched_off_with_a_live_encoder_for_each_stream_unless_capped()
     {
         Options defaults = Load();
@@ -543,11 +588,14 @@ public sealed class OptionsTests : IDisposable
         Assert.Null(defaults.MaxLiveEncoders);
 
         Assert.False(Load("--no-congestion-control").ToCongestionSettings().Enabled);
-        Options file = Options.Load(["--config", Config("""{ "congestionControl": false, "maxLiveEncoders": 0 }""")]);
-        Assert.False(file.CongestionControl);
-        Assert.Equal(0, file.MaxLiveEncoders);
+        Assert.False(Options.Load(["--config", Config("""{ "congestionControl": false }""")]).CongestionControl);
+        Assert.Equal(0, Options.Load(["--config", Config("""{ "maxLiveEncoders": 0 }""")]).MaxLiveEncoders);
         Assert.Equal(2, Load("--max-live-encoders", "2").MaxLiveEncoders);
         Assert.Throws<ArgumentException>(() => Load("--max-live-encoders", "-1"));
+
+        // Without congestion control no live encoder runs: a limit on them would be ignored.
+        Assert.StartsWith("--max-live-encoders limits", Assert.Throws<ArgumentException>(() => Load("--no-congestion-control", "--max-live-encoders", "2")).Message);
+        Assert.Throws<ArgumentException>(() => Options.Load(["--config", Config("""{ "congestionControl": false, "maxLiveEncoders": 0 }""")]));
     }
 
     [Fact]
@@ -911,6 +959,9 @@ public sealed class OptionsTests : IDisposable
         Assert.True(Options.Load(["--decrypt", "a.mp4.enc", "--output-dir", _directory]).OutputDirectoryGiven);
 
         Assert.Contains("cannot go with --stop", Assert.Throws<ArgumentException>(() => Options.Load(["--decrypt", "a.mp4.enc", "--stop"])).Message);
+        Assert.Equal("--new-token cannot go with --decrypt.", Assert.Throws<ArgumentException>(() => Options.Load(["--decrypt", "a.mp4.enc", "--new-token"])).Message);
+        Assert.Equal("--new-token cannot go with --stop.", Assert.Throws<ArgumentException>(() => Options.Load(["--new-token", "--stop"])).Message);
+        Assert.True(Options.Load(["--new-token"]).NewTokenRequest);
         Assert.Contains("give one of them", Assert.Throws<ArgumentException>(() => Options.Load(["--decrypt", "a.mp4.enc", "--cert", "k.pfx", "--cert-thumbprint", new string('A', 40)])).Message);
         Assert.Contains("command line", Assert.Throws<ArgumentException>(() => Load("--config", Config("""{ "decrypt": "a.mp4.enc" }"""))).Message);
         Assert.Contains("Unknown option 'a.mp4.enc'", Assert.Throws<ArgumentException>(() => Load("a.mp4.enc")).Message);

@@ -5,6 +5,17 @@
 
 $script:root = Split-Path -Parent $PSScriptRoot
 $script:failures = 0
+$script:busyFailures = 0 # of them, those that failed while the PC was over $script:busyPercent busy
+
+# How busy the PC is, sampled each second by Start-LoadWatch, for the whole run: on a PC that other
+# programs keep busy, checks that wait for something give it longer, and a check that fails says how
+# busy the PC was, as the program can fall behind then (fewer frames, later replies).
+$script:busyPercent = 90
+$script:loadSamples = [Collections.Concurrent.ConcurrentQueue[object]]::new()
+$script:loadWatch = $null
+if (-not ('CaptureTests.SystemTimes' -as [type])) {
+    Add-Type -Namespace CaptureTests -Name SystemTimes -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool GetSystemTimes(out long idle, out long kernel, out long user);'
+}
 
 # The capture client as built: the build puts it in a folder named after its target framework.
 function Get-CaptureExe([string]$configuration) {
@@ -33,7 +44,65 @@ function Assert-That([string]$what, [bool]$condition, [string]$detail = '') {
     }
     else {
         $script:failures++
-        Write-Host "  FAIL  $what$(if ($detail) { " - $detail" })" -ForegroundColor Red
+        $load = Get-Load
+        $busy = ''
+        if ($null -ne $load) {
+            $busy = " [the PC $([math]::Round($load))% busy]"
+            if ($load -ge $script:busyPercent) { $script:busyFailures++ }
+        }
+
+        Write-Host "  FAIL  $what$(if ($detail) { " - $detail" })$busy" -ForegroundColor Red
+    }
+}
+
+# Starts sampling how busy the PC's processors are, every second, until the run ends (Complete-Run).
+# By GetSystemTimes, which unlike the performance counters has no name to translate.
+function Start-LoadWatch {
+    if ($script:loadWatch) { return }
+    $script:loadWatch = Start-ThreadJob -ArgumentList $script:loadSamples -ScriptBlock {
+        param($samples)
+        $idle = 0L; $kernel = 0L; $user = 0L
+        [void][CaptureTests.SystemTimes]::GetSystemTimes([ref]$idle, [ref]$kernel, [ref]$user)
+        while ($true) {
+            Start-Sleep -Seconds 1
+            $idle2 = 0L; $kernel2 = 0L; $user2 = 0L
+            [void][CaptureTests.SystemTimes]::GetSystemTimes([ref]$idle2, [ref]$kernel2, [ref]$user2)
+            $total = ($kernel2 - $kernel) + ($user2 - $user) # the kernel's time includes the idle time
+            if ($total -gt 0) { $samples.Enqueue([pscustomobject]@{ Time = [DateTime]::UtcNow; Busy = 100.0 * (1 - (($idle2 - $idle) / $total)) }) }
+            $idle, $kernel, $user = $idle2, $kernel2, $user2
+        }
+    }
+}
+
+# How busy the PC's processors were over the last few seconds, in percent; $null before any sample.
+function Get-Load([int]$seconds = 10) {
+    $since = [DateTime]::UtcNow.AddSeconds(-$seconds)
+    $recent = @($script:loadSamples.ToArray() | Where-Object Time -ge $since)
+    if ($recent.Count -eq 0) { return $null }
+    return ($recent | Measure-Object Busy -Average).Average
+}
+
+# Before a run: waits, up to $maxMinutes, for the PC to be less than $percent busy over 10 s, as
+# other programs keeping it busy make the checks fail for want of time rather than for the program.
+# Goes ahead after that all the same, saying so. 0 minutes: does not wait.
+function Wait-QuietPc([int]$maxMinutes, [int]$percent = 60) {
+    Start-LoadWatch
+    if ($maxMinutes -le 0) { return }
+    Start-Sleep -Seconds 5
+    $deadline = (Get-Date).AddMinutes($maxMinutes)
+    $said = [DateTime]::MinValue
+    while (($load = Get-Load) -ge $percent) {
+        if ((Get-Date) -ge $deadline) {
+            Write-Host "The PC is still $([math]::Round($load))% busy after $maxMinutes min; going ahead, but checks may fail for that." -ForegroundColor Yellow
+            return
+        }
+
+        if ((Get-Date) - $said -ge [TimeSpan]::FromSeconds(30)) {
+            Write-Host "The PC is $([math]::Round($load))% busy; waiting up to $maxMinutes min for it to be under $percent% (-MaxWaitMinutes 0 not to)."
+            $said = Get-Date
+        }
+
+        Start-Sleep -Seconds 2
     }
 }
 
@@ -120,6 +189,21 @@ function Complete-Run([string]$work, [string[]]$logs, [bool]$keep = $false) {
     else {
         Start-Sleep -Milliseconds 500 # the processes' last writes
         Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    if ($script:loadWatch) {
+        Stop-Job $script:loadWatch
+        Remove-Job $script:loadWatch -Force
+        $script:loadWatch = $null
+        $samples = @($script:loadSamples.ToArray())
+        if ($samples.Count -gt 0) {
+            $busySeconds = @($samples | Where-Object Busy -ge $script:busyPercent).Count
+            Write-Host "The PC was $([math]::Round(($samples | Measure-Object Busy -Average).Average))% busy on average, over $($script:busyPercent)% for $busySeconds of $($samples.Count) s."
+        }
+    }
+
+    if ($script:busyFailures -gt 0) {
+        Write-Host "$script:busyFailures of the failed checks failed while the PC was over $($script:busyPercent)% busy: they may be the load's rather than the program's. Run again on a quieter PC to tell." -ForegroundColor Yellow
     }
 
     Write-Host $(if ($script:failures -eq 0) { 'All checks passed.' } else { "$script:failures check(s) failed." })

@@ -301,12 +301,16 @@ PCM of the mix is encoded as AAC-LC (96 kbit/s, the lowest rate the Microsoft AA
     every 10 minutes; so is a file that failed on its own (open in another program, say). The
     problem is logged once, as a warning, until moving works again; each file moved is logged.
   - At startup the log says where the files go and what kind of destination it is, and the
-    destination is tried once (a folder is created if need be and written to), to warn straight
-    away if it cannot be used; the capture starts and records either way, since a share or the
-    network can be away for a while (a laptop away from the office). A `--copy-to` that is the
-    recordings' own folder, an address that cannot be one (an unknown scheme, a bucket or container
-    name the service does not allow, a SAS or a signature in the address), and an option meant for
-    another kind of destination are refused at startup (exit code 2).
+    destination is tried once, to warn straight away if it cannot be used: a folder is created if
+    need be and written to; in a bucket or container an empty object named
+    `.capture-write-test-<random>` is written, only if the name is free as recordings are, and
+    deleted again (kept, and the log says so, where the credentials may not delete). That also
+    tells a bucket that is not there, and credentials that may only read. The capture starts and
+    records either way, since a share or the network can be away for a while (a laptop away from
+    the office). A `--copy-to` that is the recordings' own folder, an address that cannot be one
+    (an unknown scheme, a bucket or container name the service does not allow, a SAS or a signature
+    in the address), and an option meant for another kind of destination are refused at startup
+    (exit code 2).
   - Files still waiting when the capture client stops are given up to 10 more seconds, then left
     here; the next start picks them up, with any other file of this program's names in the folder
     whose event log says it was finished (never one being written, by this or another capture
@@ -381,7 +385,9 @@ capture client starts: for a [logon task](#running-unattended), as variables of 
   eu-central-003` (`"s3Endpoint"`), `--s3-endpoint https://<account>.r2.cloudflarestorage.com
   --s3-region auto`, `--s3-endpoint http://minio.local:9000`. Its buckets are addressed by path
   (`https://endpoint/bucket/key`). The service has to take SHA-256 checksums and `If-None-Match: *`
-  on a PUT and on completing an upload; one that does not refuses the files, and the log says why.
+  on a PUT and on completing an upload; one that refuses them refuses the empty object written at
+  startup too, and the log says why. One that ignores `If-None-Match: *` would let a file replace
+  another of its name: nothing here can tell.
 - **Azure Blob Storage**: `--copy-to https://pcrecordings.blob.core.windows.net/recordings/%COMPUTERNAME%`,
   or the same as `azure://pcrecordings/recordings/%COMPUTERNAME%` (the account, the container, the
   folders); the addresses of Azure Government and Azure China work in the `https://` form. The
@@ -817,8 +823,11 @@ matches the program, and nothing needs installing in the browser. (How the page 
   Pop-out windows stay open and reconnect on their own. If the video stream itself fails, the
   page says so on the status line and over the screens, and asks for a new one the same way.
 - `?url=ws://host:8081/` connects to another capture client instead, which has to allow this
-  page's origin (`--allow-origin`). The page can also be opened as a file; it then connects
-  only when asked, to `ws://localhost:8081/` unless `?url=` says otherwise.
+  page's origin (`--allow-origin`). A copy of the page served by another web server needs it (or
+  `?sip=`, below): otherwise it takes the server it came from for the capture client. Opened as a
+  file, the page does not run at all, since browsers do not load its scripts from files.
+- `?sip=ws://host:8080/&call=capture` calls a capture client through a SIP server instead, on
+  load: see [Watching through a SIP server](#watching-through-a-sip-server).
 - In the browser console, `captureViewer.stats` and `captureViewer.state` hold the latest numbers.
   A JavaScript error the page did not handle is shown in its log as "Page error: …", and kept in
   `captureViewer.errors`.
@@ -1028,7 +1037,9 @@ reported. Someone taken out of the file is disconnected at once, and so is someo
 from `control` to `view` (they can connect again to watch); someone added can connect, and a new
 name or a raised role applies to those already connected. That is how someone is revoked: take
 them out of the file, or give them a new token. A change with a mistake in it is warned about once,
-and the list from before stays in force until the file is put right.
+and the list from before stays in force until the file is put right. So does a file that is
+deleted or cannot be read: deleting it revokes nobody, and to revoke everyone, leave the file
+with nobody in it.
 
 With a people file and no `--token` there is no shared token: none is made up at startup, even
 when listening beyond this PC, so everyone needs a token of their own (the tray icon's **Open
@@ -1037,6 +1048,80 @@ viewer** then opens the page without one: add yours to the address). With `--tok
 for whoever uses them. A file with nobody whose role is `control` is allowed, for a team that only
 watches, with a warning. The overview of several PCs takes a person's token like any other; one
 whose role is `view` is the one to give it.
+
+## Watching through a SIP server
+
+A capture client can also be reached through a SIP server such as Kamailio, so that viewers need
+not reach its own address at all. Start it with `--sip capture@10.1.10.39` (`"sip"` in
+`capture.json`): it registers with the SIP server at `10.1.10.39` as the user `capture`, over TCP
+(add `;transport=udp` for UDP, `:5070` for another port), and renews the registration every two
+minutes. For a server that asks for a password, give `--sip-password`, or better the
+`CAPTURE_SIP_PASSWORD` environment variable or `"sipPassword"` in `capture.json`. The log says
+when it is registered, and if it loses the registration.
+
+The viewer page then comes from anywhere: copy `src/Capture/wwwroot` to any web server and open
+
+```text
+http://<that web server>/index.html?sip=ws://10.1.10.39:8080/&call=capture&token=<token>
+```
+
+`sip` is the SIP server's WebSocket (SIP over WebSocket, RFC 7118; `wss://` for a server with TLS,
+which a page served over HTTPS needs), and `call` is the capture client's SIP user. The page calls
+it, and the call carries one WebRTC data channel. Over that channel the page talks to the capture
+client exactly as it would over the capture client's WebSocket: everything under
+[The viewer](#the-viewer) works, pop-outs included, and the video and sound go directly between the
+two as for any viewer (UDP, so the firewall note above applies). The SIP server carries only the
+call's setting up and hanging up.
+
+The token goes in a header of the call, so `--sip`, like `--bind`, makes a token a must: one is
+made up at each start unless given. A call without the right token is refused (SIP 403), and so is
+one past 16 clients (486); the page shows why. Two things are left out: the page lists no
+recordings, since those are downloaded from the capture client's own web server, which such a page
+need not reach; and it cannot answer a SIP server that asks *it* for a password (it only calls, and
+never registers), so the server has to accept calls from the page without one.
+
+**Phones.** A phone (a desk phone or a softphone) can watch too, through a PBX such as FreeSWITCH
+that bridges its call to the capture client's SIP user, adding the token in an `X-Capture-Token`
+header. The token is best a view-only one (`--view-token`): the PBX decides who may dial, and every
+phone shares the token. For example, a FreeSWITCH extension that a phone dials:
+
+```xml
+<extension name="capture_watch">
+  <condition field="destination_number" expression="^7100$">
+    <action application="set" data="sip_h_X-Capture-Token=the-view-only-token"/>
+    <action application="bridge" data="sofia/external/capture@kamailio:5060"/>
+  </condition>
+</extension>
+```
+
+The phone hears the sound (Opus or G.711) and, if it offers H.264 video, sees the first screen
+(`sip_h_X-Capture-Query=select=screen2` in the extension names another). Its video comes from that
+stream's second, live encoder at 1.5 Mbit/s, smaller to suit: a 2560 x 1440 screen becomes
+1280 x 720. It is sent as it comes, with no pacing for the phone's network. It has the stream's H.264 profile, so keep
+`--profile baseline` (the default) for phones, which ask for that; and with `--max-live-encoders 0`
+a phone gets no picture, only the sound. Media go over plain RTP
+between the capture client and the PBX, unencrypted, so keep that on a network you trust. A phone
+counts as a viewer and a client (of the 16) while its call lasts, and the log says who called and
+what they get.
+
+**Letting the server decide.** A SIP server that checks its callers itself (it asks each phone for
+its password, and lets through only phones in a group with the capture client, say) can decide who
+may watch, with no token in the calls at all: start the capture client with `--sip-trust`
+(`"sipTrust": true`). A call the server passes on without a token is then let in to watch, as with
+the view-only token (no control, no recordings); one with a token gets what its token allows, and a
+wrong token is still refused. Anything sent to the capture client other than from the server (from
+its address and port, over the connection it registered on) is refused (403), as it would get past
+the server's checks. Register with a password then (`--sip 675309@10.1.10.39` and
+`CAPTURE_SIP_PASSWORD`), so that nobody else can register as the capture client. Viewer pages
+behind such a server need no `&token=` either, but the server has to let the page call without a
+password, as above.
+
+What the SIP server has to do: accept SIP over WebSocket; reach a WebSocket client (the page), and
+a client behind NAT that registered over TCP (the capture client behind Docker, say), on the
+connection each came from, for the rest of the call (for Kamailio, `add_contact_alias()` on their
+requests and replies, and `handle_ruri_alias()` for requests within a call); and keep a TCP
+connection open for at least the two minutes a registration lasts (Kamailio's
+`tcp_connection_lifetime`).
 
 ## Overview of several PCs
 
@@ -1200,6 +1285,14 @@ title say it is watched). In the browser console, `captureOverview.tiles` says w
   rate, and JPEG viewers keep the picture they have, with the same one sent again once a second.
   Every stream adds its share, and the desktop stream also pays for scaling when it is wider than
   4096 pixels.
+- Capture runs above normal priority, so that other programs keeping every processor busy cannot
+  starve the recording. Measured on an 8-core development PC while other programs kept every
+  processor busy, a 4096×1316 recording with the software encoder got about 2 frames a second at
+  normal priority, nearly 2 s behind, against 20 above normal (22 on a quiet PC), with the other
+  programs still getting about 60% of the processors. The other side of it: a program that wants
+  every processor itself, a game for instance, gets less of them while capture records.
+  `--priority normal` (`"priority": "normal"`) runs capture as other programs run. Started at
+  another priority (`start /low`, `start /high`), capture keeps that.
 - The status line (`--stats`) shows, for each stream, the share of unchanged pictures and the
   time per frame of each step: `screen1 30.0 fps (65% unchanged), capture 3.6 ms, copy 2.0 ms,
   H.264 2385 kbit/s (convert 5.6 ms, encode 6.3 ms, deliver 0.1 ms, 20 ms behind)`. "deliver" is
@@ -1284,9 +1377,12 @@ title say it is watched). In the browser console, `captureOverview.tiles` says w
   another until it is switched off (or removed) where it is; one request can do both, and two
   cameras cannot swap in one.
 - One region or one window at a time, in place of the screens' streams, not beside them: a screen
-  can be duplicated only once at a time by one program. A window's stream is the desktop where the
-  window is (what is in front of it shows too), not the window's own picture; and a window that
-  changes size is scaled on the CPU, which costs more than a window that keeps the stream's size.
+  can be duplicated only once at a time by one program. A window's stream keeps the size it began
+  with: a window that grows past it is scaled down to fit, on the CPU, which costs more than a
+  window that keeps its size. With `--window-source screen` (the default) the stream is the
+  desktop where the window is, so what is in front of it shows too; `--window-source window`
+  shows the window's own picture, but not its menus and other pop-ups, and Windows 10 marks the
+  window with a yellow border while it is captured that way.
 
 ## Publishing
 

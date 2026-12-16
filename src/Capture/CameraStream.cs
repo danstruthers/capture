@@ -89,7 +89,7 @@ internal sealed class CameraStream(
         else if (Device?.Id != id)
         {
             CameraDevice device = listCameras().FirstOrDefault(camera => camera.Id == id)
-                ?? throw new RefusedException("That camera is not connected (any more).");
+                ?? throw new RefusedException($"{Slot}: that camera is not connected (any more).");
             int opened = fps ?? _frameRate;
             Replace(device, opened);
             if (opened != _frameRate)
@@ -180,12 +180,10 @@ internal sealed class CameraStream(
     /// </summary>
     internal static CameraState Describe(ICameraSource? capturer, int frameRate, string? problem, IReadOnlyList<CameraDevice> connected)
     {
-        var devices = connected.Select(camera => new CameraEntry(camera.Id, camera.Name, camera.Id == capturer?.Device.Id)).ToList();
-        if (capturer is not null && !devices.Any(entry => entry.Selected))
-        {
-            devices.Add(new CameraEntry(capturer.Device.Id, capturer.Device.Name, true));
-        }
-
+        List<CameraEntry> devices = CameraStreams.Listed(
+            connected,
+            capturer is null ? [] : [capturer.Device],
+            camera => new CameraEntry(camera.Id, camera.Name, camera.Id == capturer?.Device.Id));
         return new CameraState(
             capturer?.Device.Id,
             frameRate,
@@ -218,7 +216,7 @@ internal sealed class CameraStream(
                 _problem = problem;
             }
 
-            throw new RefusedException(problem, ex);
+            throw new RefusedException($"{Slot}: {problem}", ex);
         }
 
         _pipeline?.Dispose();

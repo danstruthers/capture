@@ -355,6 +355,9 @@ internal sealed unsafe class ScreenCapturer : IGpuScreenSource
             if (_composer is null || _composer.Device != device)
             {
                 // Made again on a device that replaced a lost one: it starts black, as the first did.
+                // This happens after a driver reset when no picture was put together on the lost
+                // device: the screens' duplications, made again, took a new one from the slot
+                // (GpuDeviceSlot.For) while their pictures were missing and this was not called.
                 _composer?.Dispose();
                 _composer = null;
                 _gpuCurrent = false;
@@ -386,6 +389,16 @@ internal sealed unsafe class ScreenCapturer : IGpuScreenSource
         {
             _gpuFailed = true;
             _gpuCurrent = false;
+            if (!_pixelsCurrent)
+            {
+                // The last picture was put together on the GPU, and cannot be read back now: what is
+                // in memory is an older one. Black instead, as when reading back fails; the CPU path
+                // draws over it what it can read.
+                NativeMemory.Clear((void*)_pixels, (nuint)SizeInBytes);
+                _pixelsCurrent = true;
+                _hasPicture = false;
+            }
+
             Log.Warn($"{Name}: its picture cannot be put together on the GPU ({ex.Message}); it is put together in memory from now on, and goes the CPU path.");
             return false;
         }

@@ -105,13 +105,14 @@ internal sealed class CameraStreams
         IReadOnlyList<CameraDevice>? connected = null;
         HashSet<CameraSlot> places = [.. streams.Select(stream => stream.Slot)];
         HashSet<CameraSlot> freed = [.. changes.Where(change => !change.KeepsOn).Select(change => SlotOf(change))];
+        HashSet<CameraSlot> named = Named(changes);
         var chosen = new Dictionary<string, CameraSlot>(); // device id -> where this request captures it
         foreach (CameraChange change in InOrder(changes))
         {
             CameraSlot slot;
             if (change.Adds)
             {
-                slot = FreeSlot(places) ?? throw new RefusedException($"cameras: {CameraSlot.MaxCameras} cameras are there already, the most there can be.");
+                slot = FreeSlot(places.Concat(named).ToHashSet()) ?? throw new RefusedException($"cameras: {CameraSlot.MaxCameras} cameras are there already, the most there can be.");
             }
             else
             {
@@ -164,9 +165,10 @@ internal sealed class CameraStreams
     /// </summary>
     public void Apply(IReadOnlyList<CameraChange> changes)
     {
+        HashSet<CameraSlot> named = Named(changes);
         foreach (CameraChange change in InOrder(changes))
         {
-            CameraSlot slot = change.Adds ? FreeSlot(_streams.Select(stream => stream.Slot).ToHashSet())!.Value : SlotOf(change);
+            CameraSlot slot = change.Adds ? FreeSlot(_streams.Select(stream => stream.Slot).Concat(named).ToHashSet())!.Value : SlotOf(change);
             CameraStream? stream = Find(slot);
             if (change.Remove)
             {
@@ -225,11 +227,19 @@ internal sealed class CameraStreams
         }
 
         string? StreamOf(string id) => captured.Where(entry => entry.Device.Id == id).Select(entry => entry.Slot.StreamId).FirstOrDefault();
-        var devices = connected.Select(camera => new CameraDeviceEntry(camera.Id, camera.Name, StreamOf(camera.Id))).ToList();
-        devices.AddRange(captured
-            .Where(entry => !connected.Any(camera => camera.Id == entry.Device.Id))
-            .Select(entry => new CameraDeviceEntry(entry.Device.Id, entry.Device.Name, entry.Slot.StreamId)));
+        List<CameraDeviceEntry> devices = Listed(connected, captured.Select(entry => entry.Device), camera => new CameraDeviceEntry(camera.Id, camera.Name, StreamOf(camera.Id)));
         return new CamerasState(CameraSlot.MaxCameras, [.. streams.Select(stream => stream.DescribeStream())], devices);
+    }
+
+    /// <summary>
+    /// The cameras the state lists, each as <paramref name="entry"/> makes it: those connected now,
+    /// then those captured that are not (unplugged, but still the ones chosen).
+    /// </summary>
+    internal static List<T> Listed<T>(IReadOnlyList<CameraDevice> connected, IEnumerable<CameraDevice> captured, Func<CameraDevice, T> entry)
+    {
+        var listed = connected.Select(entry).ToList();
+        listed.AddRange(captured.Where(device => !connected.Any(camera => camera.Id == device.Id)).Select(entry));
+        return listed;
     }
 
     /// <summary>The changes in the order they are applied: those that let go of a camera first.</summary>
@@ -239,6 +249,13 @@ internal sealed class CameraStreams
     /// <summary>The place a change names; not for one that adds a camera.</summary>
     private static CameraSlot SlotOf(CameraChange change) =>
         CameraSlot.FromStreamId(change.Stream) ?? throw new RefusedException($"cameras: id has to be {CameraSlot.ListIds()}.");
+
+    /// <summary>
+    /// The places changes name to capture a camera in. A camera the same request adds goes in
+    /// another: in one of them, it would be opened only to be replaced, or switched off.
+    /// </summary>
+    private static HashSet<CameraSlot> Named(IReadOnlyList<CameraChange> changes) =>
+        [.. changes.Where(change => !change.Adds && change.KeepsOn).Select(SlotOf)];
 
     /// <summary>The first place no camera is in; null when every place has one.</summary>
     private static CameraSlot? FreeSlot(IReadOnlySet<CameraSlot> taken) =>

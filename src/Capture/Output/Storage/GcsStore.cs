@@ -53,7 +53,20 @@ internal sealed class GcsStore : IRecordingStore
     public string Where(string name) => Description + name;
 
     /// <inheritdoc/>
-    public string? Check(CancellationToken cancel) => Reach(cancel);
+    public string? Check(CancellationToken cancel) =>
+        RecordingStores.CheckByWriting(
+            this,
+            probe => Call(cancel, () => Wait(Client().UploadObjectAsync(
+                new GcsObject { Bucket = _address.Bucket, Name = ObjectName(probe) },
+                new MemoryStream([], writable: false),
+                new UploadObjectOptions { IfGenerationMatch = 0 },
+                cancel))),
+            probe => Call(cancel, () =>
+            {
+                Client().DeleteObjectAsync(_address.Bucket, ObjectName(probe), cancellationToken: cancel).GetAwaiter().GetResult();
+                return 0;
+            }),
+            cancel);
 
     /// <inheritdoc/>
     public string? Reach(CancellationToken cancel)

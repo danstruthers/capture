@@ -104,7 +104,15 @@ internal sealed class AzureBlobStore : IRecordingStore
     }
 
     /// <inheritdoc/>
-    public string? Check(CancellationToken cancel) => Reach(cancel);
+    public string? Check(CancellationToken cancel) =>
+        RecordingStores.CheckByWriting(
+            this,
+            probe => Call(cancel, () => Wait(_container.GetBlobClient(BlobName(probe)).UploadAsync(
+                new MemoryStream([], writable: false),
+                new BlobUploadOptions { Conditions = new BlobRequestConditions { IfNoneMatch = ETag.All } },
+                cancel))),
+            probe => Call(cancel, () => Wait(_container.GetBlobClient(BlobName(probe)).DeleteAsync(cancellationToken: cancel))),
+            cancel);
 
     /// <inheritdoc/>
     public string? Reach(CancellationToken cancel)

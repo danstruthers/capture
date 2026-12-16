@@ -80,6 +80,25 @@ public sealed class AzureBlobStoreTests : IDisposable
     }
 
     [Fact]
+    public void At_startup_it_writes_an_empty_blob_only_if_its_name_is_free_and_deletes_it_again_or_says_why_it_cannot()
+    {
+        Assert.Null(_store.Check(default));
+        (string name, BlobUploadOptions options) = Assert.Single(_container.Uploads);
+        Assert.StartsWith("pc-17/" + RecordingStores.WriteProbePrefix, name);
+        Assert.Equal(ETag.All, options.Conditions.IfNoneMatch);
+        Assert.Empty(_container.Blobs);
+
+        // A SAS that may create but not delete is enough: the blob is left, and the log says so.
+        _container.DeleteFailure = new RequestFailedException(403, "This request is not authorized to perform this operation using this permission.", "AuthorizationPermissionMismatch", null);
+        Assert.Null(_store.Check(default));
+        Assert.Single(_container.Blobs);
+
+        // One that may only read is not.
+        _container.UploadFailure = new RequestFailedException(403, "This request is not authorized to perform this operation using this permission.", "AuthorizationPermissionMismatch", null);
+        Assert.StartsWith("403 AuthorizationPermissionMismatch (access denied", _store.Check(default));
+    }
+
+    [Fact]
     public void A_container_that_is_not_there_cannot_be_reached()
     {
         Assert.Null(_store.Reach(default));
@@ -159,6 +178,12 @@ public sealed class AzureBlobStoreTests : IDisposable
         /// <summary>What a create-only upload to a taken name is answered with.</summary>
         public (int Status, string Code) TakenAnswer { get; set; } = (409, "BlobAlreadyExists");
 
+        /// <summary>An exception an upload throws, or null.</summary>
+        public Exception? UploadFailure { get; set; }
+
+        /// <summary>An exception a delete throws, or null.</summary>
+        public Exception? DeleteFailure { get; set; }
+
         /// <summary>An exception every call throws, or null.</summary>
         public Exception? Failure { get; set; }
 
@@ -172,6 +197,11 @@ public sealed class AzureBlobStoreTests : IDisposable
         {
             container.Uploads.Add((name, options));
             Fail();
+            if (container.UploadFailure is { } refused)
+            {
+                throw refused;
+            }
+
             using var copy = new MemoryStream();
             content.CopyTo(copy); // as the SDK reads it, in blocks
             if (options.Conditions?.IfNoneMatch == ETag.All && container.Blobs.ContainsKey(name))
@@ -190,6 +220,17 @@ public sealed class AzureBlobStoreTests : IDisposable
             return container.Blobs.TryGetValue(name, out var blob)
                 ? Task.FromResult(Response.FromValue(BlobsModelFactory.BlobProperties(contentLength: blob.Content.Length, metadata: blob.Metadata), new FakeResponse(200)))
                 : throw new RequestFailedException(404, "The specified blob does not exist.", "BlobNotFound", null);
+        }
+
+        public override Task<Response> DeleteAsync(DeleteSnapshotsOption snapshotsOption = DeleteSnapshotsOption.None, BlobRequestConditions? conditions = null, CancellationToken cancellationToken = default)
+        {
+            Fail();
+            if (container.DeleteFailure is { } failure)
+            {
+                throw failure;
+            }
+
+            return container.Blobs.Remove(name) ? Task.FromResult<Response>(new FakeResponse(202)) : throw new RequestFailedException(404, "The specified blob does not exist.", "BlobNotFound", null);
         }
 
         public override Task<Response<BlobDownloadResult>> DownloadContentAsync(CancellationToken cancellationToken)

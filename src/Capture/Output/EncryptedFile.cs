@@ -531,7 +531,9 @@ internal sealed class EncryptedFileWriter : IDisposable
             throw new ArgumentException($"A record holds at most {EncryptedFile.MaxRecordLength} bytes.", nameof(plaintext));
         }
 
-        if (_counter > uint.MaxValue)
+        // The record numbered uint.MaxValue can only be the last, as the decrypter reads it: after it
+        // the number would wrap round, and a nonce come again.
+        if (_counter > uint.MaxValue || (_counter == uint.MaxValue && !last))
         {
             throw new InvalidOperationException("The encrypted file has as many records as it can have.");
         }

@@ -1,0 +1,50 @@
+# Looks each week for a libvpx newer than the one the program ships (native/libvpx), which neither
+# Dependabot nor NuGet's advisories can see, as it is not a package. When there is one, it opens an
+# issue saying so, once: not again while that issue is open. It never builds or changes anything;
+# docs/development.md says how to move to the new release.
+name: libvpx
+
+on:
+  schedule:
+    - cron: '17 6 * * 1' # Mondays, 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compare with libvpx's newest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shipped=$(sed -n 's/^ *"version": *"\([0-9.]*\)".*/\1/p' native/libvpx/port/vcpkg.json)
+          latest=$(git ls-remote --tags --refs https://chromium.googlesource.com/webm/libvpx \
+            | sed -n 's|.*refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$|\1|p' | sort -V | tail -n 1)
+          if [ -z "$shipped" ] || [ -z "$latest" ]; then
+            echo "::error::Could not tell the versions apart: shipped '$shipped', newest '$latest'."
+            exit 1
+          fi
+
+          echo "The program ships libvpx $shipped; the newest release is $latest."
+          if [ "$(printf '%s\n%s\n' "$shipped" "$latest" | sort -V | tail -n 1)" = "$shipped" ]; then
+            exit 0
+          fi
+
+          title="libvpx $latest is out (the program ships $shipped)"
+          echo "::warning::$title"
+          open=$(gh issue list --state open --search "in:title \"libvpx $latest is out\"" --json number --jq length)
+          if [ "$open" != "0" ]; then
+            echo "An issue about it is open already."
+            exit 0
+          fi
+
+          gh issue create --title "$title" --body "libvpx $latest has been released: see its CHANGELOG at https://chromium.googlesource.com/webm/libvpx/+/refs/tags/v$latest/CHANGELOG for what it fixes. The program ships $shipped (native/libvpx). docs/development.md, under \"The build and continuous integration\", says how to move to a new release: native/libvpx/build.ps1, then the tests, which say whether Interop/Vpx.cs must change.
+
+          Opened by the libvpx workflow (.github/workflows/libvpx.yml), which looks every Monday."

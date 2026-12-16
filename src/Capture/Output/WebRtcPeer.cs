@@ -127,12 +127,6 @@ internal sealed class WebRtcPeer
     /// <summary>A stream (or the sound) not sent for this long no longer counts towards what the viewer receives.</summary>
     private static readonly TimeSpan IdleAfter = TimeSpan.FromSeconds(2);
 
-    /// <summary>The least time between two key frames asked of a stream's own encoder for one track: they cost the recording.</summary>
-    private static readonly TimeSpan FullKeyFrameInterval = TimeSpan.FromSeconds(2);
-
-    /// <summary>The least time between two key frames asked of a live encoder, or the VP8 encoder, for one track.</summary>
-    private static readonly TimeSpan LiveKeyFrameInterval = TimeSpan.FromMilliseconds(500);
-
     /// <summary>NTP time (RFC 3550's sender and receiver reports) counts from here.</summary>
     private static readonly DateTimeOffset NtpEpoch = new(1900, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
@@ -149,6 +143,8 @@ internal sealed class WebRtcPeer
     private readonly CongestionSettings _congestionSettings;
     private readonly TimeProvider _time;
     private readonly CongestionController? _congestion; // null without congestion control
+    // Wakes the pacing thread. Never disposed: a frame sent as the session ends can still set it, and
+    // its handle is let go when the peer is collected.
     private readonly AutoResetEvent _paceSignal = new(false);
     private VideoPacer? _pacer;      // made once connected, with congestion control
     private long _audioSentAt = long.MinValue;
@@ -233,6 +229,8 @@ internal sealed class WebRtcPeer
     /// <summary>
     /// Raised, on an RTCP thread, when congestion control comes to want the reduced streams for
     /// this viewer, or the full ones again: what the live encoders should make has changed.
+    /// Never in a VP8 session, which has the one encoding: its VP8 encoder's bit rate follows the
+    /// estimate through the capture session's update about once a second (<see cref="Vp8TargetBps"/>).
     /// </summary>
     public event Action? CongestionChanged;
 
@@ -744,9 +742,20 @@ internal sealed class WebRtcPeer
         {
             long now = Now;
             CongestionController congestion = _congestion!;
-            congestion.SetCeiling(Ceiling(now), now);
+            // A pause in what the viewer is sent (still pictures send next to nothing) leaves the
+            // ceiling as it was: else it would become every track's sum, the estimate would look
+            // far short of it, and the viewer would be reduced for no reason of its network.
+            if (Received(now).Any())
+            {
+                congestion.SetCeiling(Ceiling(now), now);
+            }
+
             DateTimeOffset wallClock = _time.GetUtcNow();
-            bool reported = false;
+            // One observation per report, however many of the viewer's tracks it covers: the worst
+            // loss among them, with that track's round trip (or another's, when it has none). Fed
+            // one track at a time, a clean track after a lossy one would reset the count of lossy
+            // reports in a row, and the estimate would never be cut while one stream lost much.
+            (double Lost, double? RoundTripMs)? worst = null;
             foreach (ReceptionReportSample sample in samples)
             {
                 if (!_videos.Values.Any(video => video.Track.Ssrc == sample.SSRC))
@@ -755,14 +764,23 @@ internal sealed class WebRtcPeer
                 }
 
                 double lost = Math.Max(sample.FractionLost / 256.0, _congestionSettings.ForcedLoss);
-                congestion.OnReport(now, lost, RoundTripMs(sample.LastSenderReportTimestamp, sample.DelaySinceLastSenderReport, wallClock));
-                reported = true;
+                double? roundTrip = RoundTripMs(sample.LastSenderReportTimestamp, sample.DelaySinceLastSenderReport, wallClock);
+                if (worst is not { } so || lost > so.Lost)
+                {
+                    worst = (lost, roundTrip ?? worst?.RoundTripMs);
+                }
+                else if (so.RoundTripMs is null && roundTrip is not null)
+                {
+                    worst = (so.Lost, roundTrip);
+                }
             }
 
-            if (!reported)
+            if (worst is not { } observed)
             {
                 return false;
             }
+
+            congestion.OnReport(now, observed.Lost, observed.RoundTripMs);
 
             if (_pacer is not null)
             {
@@ -845,15 +863,16 @@ internal sealed class WebRtcPeer
 
     /// <summary>
     /// Asks for a key frame of one of a stream's encodings for a track, unless one was asked for
-    /// lately: of the recording's encoder at most every <see cref="FullKeyFrameInterval"/>, of an
-    /// encoder that serves only viewers (the live and VP8 encoders) every <see cref="LiveKeyFrameInterval"/>.
+    /// lately for it: of the recording's encoder at most every <see cref="ViewerKeyFrames.FullInterval"/>, of an
+    /// encoder that serves only viewers (the live and VP8 encoders) every <see cref="ViewerKeyFrames.LiveInterval"/>.
+    /// The server holds all the stream's viewers together to the same (<see cref="ViewerKeyFrames"/>).
     /// Under <c>_sendLock</c>.
     /// </summary>
     private void AskForKeyFrame(VideoTrack video, VideoEncoding encoding, long now)
     {
         bool full = encoding == VideoEncoding.Full;
         long askedAt = full ? video.FullKeyFrameAskedAt : video.LiveKeyFrameAskedAt;
-        if (now - askedAt < (full ? FullKeyFrameInterval : LiveKeyFrameInterval).Ticks)
+        if (now - askedAt < (full ? ViewerKeyFrames.FullInterval : ViewerKeyFrames.LiveInterval).Ticks)
         {
             return;
         }
@@ -933,13 +952,7 @@ internal sealed class WebRtcPeer
     private void StopPacing()
     {
         _pacing = false;
-        try
-        {
-            _paceSignal.Set();
-        }
-        catch (ObjectDisposedException)
-        {
-        }
+        _paceSignal.Set();
     }
 
     /// <summary>One stream's video track.</summary>

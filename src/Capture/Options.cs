@@ -172,6 +172,12 @@ internal sealed class Options
                 (o, name, value) => o.AllowedOrigins.Add(ParseText(name, value).TrimEnd('/')), o => o.AllowedOrigins.Clear()),
             Value("--stun", "<url>", "STUN server, e.g. stun:stun.l.google.com:19302",
                 (o, name, value) => o.Stun = ParseText(name, value)),
+            Value("--sip", "<user@host[:port]>", "Register with this SIP server as this user (capture@10.1.10.39, or sip:capture@10.1.10.39:5060), over TCP unless ;transport=udp is added, so that viewer pages reach the capture client through the server rather than at its own address: a page given ?url=ws://<the server's WebSocket>/?call=<user>&token=<token>. Like --bind, it lets in viewers from beyond this PC, so a token is a must: one is made up at each start unless given. none for no SIP.",
+                (o, name, value) => o.Sip = IsNone(value) ? null : ParseSip(name, value)),
+            Value("--sip-password", "<password>", $"The password of the --sip user, for a SIP server that asks for one. Setting the {SipPasswordVariable} environment variable instead keeps it off the command line.",
+                (o, _, value) => o.SipPassword = value),
+            Switch("--sip-trust", "Let the SIP server decide who may call: a call it passes on without a token may watch (not control the capture or download recordings), as with --view-token, and one with a token gets what its token allows. SIP that comes from anywhere else than the server is refused. For a server that checks its callers itself, such as one with groups of phones; without this, every call needs a token.",
+                (o, on) => o.SipTrust = on),
             Switch("--congestion-control", "Send WebRTC viewers each stream as it is recorded, as fast as it comes, whatever their network takes. Without this, each viewer's video is paced to what its network takes, and a viewer whose network cannot take a stream gets it from a second encoder at a lower bit rate (and size or frame rate); the recording stays as it is.",
                 (o, on) => o.CongestionControl = on, shownOff: true),
             Value("--max-live-encoders", "<n>", "The most of those second encoders running at once (default: one for each stream that needs one); 0 for none, when viewers on slow networks get the stream as it is, paced, with frames left out when it does not fit. Each takes CPU, or a hardware encoder's session.",
@@ -192,6 +198,8 @@ internal sealed class Options
                 (o, name, value) => o.LogFile = ParseFile(name, value)),
             Switch("--tray", "No icon in the notification area. The icon shows whether this PC is being recorded and whether anyone is watching; its menu pauses, resumes, starts and stops the recording, opens the viewer and quits.",
                 (o, on) => o.Tray = on, shownOff: true),
+            Value("--priority", "<priority>", $"The priority capture runs at: {EnumNames.List<ProcessPriority>()}. above (default): above normal, so that other programs keeping every processor busy cannot starve the recording. normal: as other programs, which can then slow a recording to a frame or two a second. Started at another priority (start /low, /high), capture keeps that.",
+                (o, name, value) => o.Priority = ParseEnum<ProcessPriority>(name, value)),
             Switch("--install-logon-task", "Start capture each time you sign in to Windows, with the other options on this command line, through a Task Scheduler task of your own (not elevated, no time limit), then end. Run it again to change the options.",
                 (o, on) => o.InstallLogonTask = on, commandLineOnly: true),
             Switch("--uninstall-logon-task", "Remove the task --install-logon-task made, then end",
@@ -434,6 +442,28 @@ internal sealed class Options
     /// <summary>--allow-origin: other web origins whose pages may connect, without a trailing slash; "*" allows any. The page this program serves is always allowed.</summary>
     public List<string> AllowedOrigins { get; } = [];
 
+    /// <summary>The environment variable that holds the --sip user's password when --sip-password does not.</summary>
+    public const string SipPasswordVariable = "CAPTURE_SIP_PASSWORD";
+
+    /// <summary>--sip: who the capture client registers as with a SIP server, and where that is; null for no SIP. Without its password: see <see cref="SipAccountWithPassword"/>.</summary>
+    public SipAccount? Sip { get; private set; }
+
+    /// <summary>--sip-password: the password of the <see cref="Sip"/> user; null to use <see cref="SipPasswordVariable"/>, if it is set.</summary>
+    public string? SipPassword { get; private set; }
+
+    /// <summary>--sip-trust: calls the <see cref="Sip"/> server passes on need no token, and may then only watch; SIP from anywhere else is refused.</summary>
+    public bool SipTrust { get; private set; }
+
+    /// <summary><see cref="Sip"/> with its password, from --sip-password or else <see cref="SipPasswordVariable"/>; null for no SIP.</summary>
+    public SipAccount? SipAccountWithPassword => Sip is null ? null : Sip with { Password = SipPassword ?? Environment.GetEnvironmentVariable(SipPasswordVariable), TrustsServer = SipTrust };
+
+    /// <summary>
+    /// Whether viewers can reach the capture client from beyond this PC: its server listens beyond
+    /// the loopback address, or it is registered with a SIP server, through which they call it.
+    /// Either way a token is a must.
+    /// </summary>
+    public bool ReachableBeyondThisPc => ListensBeyondThisPc || Sip is not null;
+
     /// <summary>--stun: the STUN server offered to WebRTC, e.g. stun:stun.l.google.com:19302; null for none.</summary>
     public string? Stun { get; private set; }
 
@@ -502,6 +532,9 @@ internal sealed class Options
 
     /// <summary>--tray: whether a notification-area icon shows the recording's state, with a menu (<see cref="TrayIcon"/>). On unless --no-tray.</summary>
     public bool Tray { get; private set; } = true;
+
+    /// <summary>--priority: the priority capture runs at while it records and streams (<see cref="ProcessPriorities.Apply"/>).</summary>
+    public ProcessPriority Priority { get; private set; } = ProcessPriority.Above;
 
     /// <summary>--install-logon-task: register a Task Scheduler task that starts capture with the other options at each sign-in, instead of starting (<see cref="LogonTask"/>).</summary>
     public bool InstallLogonTask { get; private set; }
@@ -944,6 +977,19 @@ internal sealed class Options
     /// <summary>The most characters a --token or --view-token may have.</summary>
     internal const int MaxTokenLength = 128;
 
+    /// <summary>--sip: [sip:]user@host[:port][;transport=tcp|udp] (<see cref="SipAccount.Parse"/>).</summary>
+    private static SipAccount ParseSip(string name, string text)
+    {
+        try
+        {
+            return SipAccount.Parse(text);
+        }
+        catch (FormatException ex)
+        {
+            throw new ArgumentException($"{name} must be a SIP user and server, such as capture@10.1.10.39 or sip:capture@10.1.10.39:5060;transport=udp: {ex.Message} (got '{text}').");
+        }
+    }
+
     /// <summary>A token goes into the address as it is, so it may only use characters that need no escaping in a URL.</summary>
     private static string ParseToken(string name, string text)
     {
@@ -1186,8 +1232,27 @@ internal sealed class Options
 
     private void Validate()
     {
-        if (Help || ShowVersion || NewTokenRequest)
+        if (Help || ShowVersion)
         {
+            return;
+        }
+
+        if (NewTokenRequest)
+        {
+            // It only prints a token and ends: whatever else was asked for would not be done.
+            string? other = (DecryptFiles.Count > 0 ? "--decrypt" : null)
+                ?? (InstallLogonTask ? "--install-logon-task" : null)
+                ?? (UninstallLogonTask ? "--uninstall-logon-task" : null)
+                ?? (Stop ? "--stop" : null)
+                ?? (PauseRequest is not null ? "--pause" : null)
+                ?? (ResumeRequest ? "--resume" : null)
+                ?? (MarkRequest is not null ? "--mark" : null)
+                ?? (ListDevices ? "--list-devices" : null);
+            if (other is not null)
+            {
+                throw new ArgumentException($"--new-token cannot go with {other}.");
+            }
+
             return;
         }
 
@@ -1253,6 +1318,11 @@ internal sealed class Options
             throw new ArgumentException("With recording and streaming both off at launch and remote control disabled, nothing could ever start.");
         }
 
+        if (!CongestionControl && MaxLiveEncoders is not null)
+        {
+            throw new ArgumentException("--max-live-encoders limits the encoders for viewers on slow networks, and with --no-congestion-control none runs: give one or the other.");
+        }
+
         // The tokens are not repeated back: they are secrets, and the error may end up in a log.
         if (ViewToken is not null && ViewToken == Token)
         {
@@ -1267,6 +1337,21 @@ internal sealed class Options
         if (CertificatePassword is not null && CertificateFile is null)
         {
             throw new ArgumentException("--cert-password is the password of a --cert file, and no --cert was given.");
+        }
+
+        if (SipPassword is not null && Sip is null)
+        {
+            throw new ArgumentException("--sip-password is the password of a --sip user, and no --sip was given.");
+        }
+
+        if (SipTrust && Sip is null)
+        {
+            throw new ArgumentException("--sip-trust lets the --sip server decide who may call, and with no --sip there is nothing to trust.");
+        }
+
+        if (Sip is not null && !Server)
+        {
+            throw new ArgumentException("--sip lets viewers reach the capture client's server through a SIP server, and with --no-server there is none.");
         }
 
         if (Encrypts && Container != ContainerFormat.Fmp4)

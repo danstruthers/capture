@@ -240,6 +240,63 @@ public sealed partial class PeopleTests : IDisposable
     }
 
     [Fact]
+    public void Someone_removed_from_the_people_file_while_they_connect_is_not_left_connected()
+    {
+        PeopleFile people = Load(AliceAndRoom());
+        StreamServer server = _servers.Create(token: "full-token-0123", people: people);
+        Thread? change = null;
+        var socket = new FakeViewerSocket($"token={AliceToken}")
+        {
+            // As her connection is set up, Alice is removed, on another thread, as the file watcher
+            // does: given time to finish, unless it has to wait for her to be registered first.
+            OnQuery = name =>
+            {
+                if (name == "select" && change is null)
+                {
+                    Rewrite(People(Entry("Training room", "view", RoomToken)));
+                    change = new Thread(() => people.Check());
+                    change.Start();
+                    change.Join(TimeSpan.FromMilliseconds(300));
+                }
+            },
+        };
+
+        server.Open(socket);
+        Assert.NotNull(change);
+        change!.Join();
+        Assert.True(socket.Disconnected, "Alice was let in under the list before, and the change to it missed her");
+    }
+
+    [Fact]
+    public void Two_changes_to_the_people_file_handed_over_in_the_wrong_order_leave_the_last_in_force()
+    {
+        PeopleFile people = Load(AliceAndRoom()); // the training room may watch
+        bool changedBack = false;
+
+        // Subscribed before the server, so it hears of each change first: as the training room is
+        // made able to control, the file changes back, and that change is handed over before it.
+        people.Changed += (_, after) =>
+        {
+            if (!changedBack && after.FindByHash(PeopleList.Sha256Of(RoomToken))?.Role == PersonRole.Control)
+            {
+                changedBack = true;
+                Rewrite(AliceAndRoom());
+                Assert.True(people.Check());
+            }
+        };
+
+        StreamServer server = _servers.Create(token: "full-token-0123", people: people);
+        var roomSocket = new FakeViewerSocket($"token={RoomToken}");
+        ViewerConnection room = server.Open(roomSocket)!;
+        Assert.False(room.MayControl);
+
+        Rewrite(People(Entry("Alice Smith", "control", AliceToken), Entry("Training room", "control", RoomToken)));
+        Assert.True(people.Check());
+        Assert.True(changedBack);
+        Assert.False(room.MayControl, "the file says the training room may only watch");
+    }
+
+    [Fact]
     public void The_state_tells_each_viewer_its_name_and_role()
     {
         StreamServer server = _servers.Create(token: "full-token-0123", people: Load(AliceAndRoom()));

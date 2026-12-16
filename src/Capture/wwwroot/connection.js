@@ -9,6 +9,7 @@ import { ERROR_CODE } from './protocol.js';
 import { invalidate } from './render-scheduler.js';
 import { role } from './role.js';
 import { Session, session, setSession } from './session.js';
+import { isSipAddress, SipSocket } from './sip-socket.js';
 import { closeSocketMedia, handleMedia } from './socket-media.js';
 import { applyState } from './state-changes.js';
 import { clearStats, pollStats } from './stats-panels.js';
@@ -99,7 +100,8 @@ export function connect(url = el.url.value.trim()) {
     if (ownVideoMode) {
       address.searchParams.set('video', ownVideoMode);
     }
-    s.socket = new WebSocket(address.href);
+    // An address with ?call= reaches the capture client through a SIP server (sip-socket.js).
+    s.socket = isSipAddress(address.href) ? new SipSocket(address.href) : new WebSocket(address.href);
   } catch (error) {
     link.wanted = false;
     link.problem = { state: 'error', text: `That address cannot be used: ${error.message}` };
@@ -144,7 +146,7 @@ export function connect(url = el.url.value.trim()) {
     }
     if (!s.socketOpened && !link.reached) {
       // Never reached at this address: most likely a mistake, not worth trying again and again.
-      fail(s, `Cannot reach ${url}. Check that the capture client is running and that it accepts pages from ${location.origin}.`);
+      fail(s, s.socket.failure ?? `Cannot reach ${url}. Check that the capture client is running and that it accepts pages from ${location.origin}.`);
     } else {
       connectionLost(s, s.socketOpened ? 'the capture client closed the connection' : 'the capture client cannot be reached');
     }

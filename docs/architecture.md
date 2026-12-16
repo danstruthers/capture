@@ -79,8 +79,11 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   the frame, where the window is on the desktop (the frame is the window's visible frame, which is
   the window's place as `DesktopWindows` reads it). Windows 10 hands over a frame whenever it
   composes the screen, so the picture read is compared with the last, and an unchanged window
-  counts as unchanged (`IFrameSource.Changed`). The view (`DesktopView`) names the window: a
-  privacy rule's box covers the whole picture when it is that window's; every other box (a
+  counts as unchanged (`IFrameSource.Changed`), unless it moved: then the boxes over it are in
+  other places. The view (`DesktopView`) names the window: a
+  privacy rule's box covers the whole picture when it is that window's, wherever the window is: a
+  rule's box is cut to the screens, but one whose window has too little on them keeps the whole
+  window (`PrivacyControl.Placed`), so that it still covers that window's picture. Every other box (a
   redaction, a paused screen, a rule's box over another window) is placed as for the screens.
   Another window's box is kept although that window is not drawn in the picture, as a rule: on
   Windows 10 an ordinary window the captured one owns (a dialog) is drawn in its picture while
@@ -150,8 +153,11 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   smallest picture (and uncompressed NV12 or YUY2 rather than MJPG when both are offered), so a
   camera is not decoded at 4K only for its video to be scaled down to 720p. The camera is only
   open while its stream is recorded or watched, so its light is off and other programs can use it
-  the rest of the time; each time it is opened, its stream starts with the camera's first picture,
-  not black or a picture from the last time. If it is unplugged or another program holds it, the
+  the rest of the time. When nothing records or watches it any more, it stays open three seconds
+  more, so that a viewer moving it to a window of its own and back, or starting its session over,
+  does not close and open it again; nothing it sees in those seconds is used, and a pause closes
+  it at once. Each time it is opened, its stream starts with the camera's first picture, not
+  black or a picture from the last time. If it is unplugged or another program holds it, the
   stream repeats the last picture, the viewer says why, and the camera is opened again every two
   seconds until it delivers. A change of the camera's frame rate keeps its mode when that still
   fits, and replaces only the encoder, as for the screens; otherwise the camera's stream is set up
@@ -176,6 +182,17 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   switching it off in one place and choosing it in another. `--camera-fps` and
   `--camera-max-height` apply to each; only the first goes in the corner (`--camera-inset`). The
   cameras' pause (privacy) is one for all of them: every camera's stream shows the card.
+- **Above normal priority** (`ProcessPriorities`, `--priority`). While it records and streams,
+  the capture client raises its process to above normal priority, unless it was started at
+  another (then someone chose that). It is the process, not only its own threads, because most of
+  the work is on threads it does not make: Media Foundation's video processor and software H.264
+  encoder have their own, as libvpx has. With 24 busy processes on the 8 processors of the
+  development PC, a 4480×1440 desktop at normal priority was captured at 5 pictures a second
+  instead of 30, converting one took about 190 ms instead of 22 while copying it stayed fast, and
+  2 frames a second were encoded, nearly 2 s behind. Raising only the pipeline's own threads
+  brought capturing back to 30 but left encoding at 1 or 2 a second. With the process above
+  normal, 20 frames a second were encoded (22 on a quiet PC), 150 ms behind, and the busy
+  processes still had about 60% of the processors.
 
 ## The GPU path (`--gpu-path`)
 
@@ -284,7 +301,8 @@ each viewer's WebRTC session:
 
 - **The estimate** (`CongestionController`, one per viewer's session in `WebRtcPeer`) comes from
   what the browser sends back about the video: each RTCP receiver report's share of packets lost
-  and the round trip (from the LSR and DLSR of the report, RFC 3550 6.4.1). More than 10% lost in
+  and the round trip (from the LSR and DLSR of the report, RFC 3550 6.4.1); a report about several
+  of the viewer's tracks counts once, with the worst loss among them. More than 10% lost in
   two reports in a row cuts the estimate by half the lesser share of the two, a round trip far
   above the lowest of the last 30 seconds in two reports in a row cuts it by 15% (each at most once
   a round trip and 300 ms); one such report alone only stops it growing, since a report can cover
@@ -314,9 +332,12 @@ each viewer's WebRTC session:
   frame, up to `--gop` later. Generic `nack` (send that packet again) is not offered: nothing here
   keeps packets to send twice. A request goes to the encoder the track carries, with congestion
   control or without, and as often as the limits above allow: the recording's at most every two
-  seconds, a live or VP8 encoder every half second. The viewer page's Video panel counts them
-  (Key frames asked).
-- **The live encoder** (`LiveEncoder`, through `VideoPipeline.SetLiveTarget`): when the estimate of
+  seconds, a live or VP8 encoder every half second. The limits hold for each stream's encoders
+  whatever the number of viewers asking (`ViewerKeyFrames`), not only for each viewer: six viewers
+  on poor networks would otherwise put three key frames a second into the recording. The viewer
+  page's Video panel counts them (Key frames asked).
+- **The live encoder** (`LiveEncoder`, a `SecondaryEncoder` as the VP8 encoder is, through
+  `VideoPipeline.SetLiveTarget`): when the estimate of
   a viewer falls below 85% of its ceiling, its session wants the reduced streams
   (`WebRtcPeer.LiveTargets`). The capture session's update thread asks the server about once a
   second for the lowest share any such viewer has of each stream (`StreamServer.LiveTargets`), and
@@ -386,7 +407,8 @@ each VP8 viewer's session: frames ─► TrackSwitch (key frames only) ─► Vp
   take half the time of one, four little less than two for more CPU time in all and a slightly
   worse picture. Measured with a synthetic busy screen (a page of text scrolling 6 pixels a frame
   and a moving picture in a corner) at the stream's default bit rate, on the development PC
-  (Ryzen 7 3700X), libvpx alone (1.9 and 1.17 alike, to within a few percent): at speed 12 on two threads a 1920×1080 picture takes about 14 ms
+  (Ryzen 7 3700X), libvpx alone (1.9 and 1.17 alike, to within a few percent): at speed 12 on
+  two threads a 1920×1080 picture takes about 14 ms
   of CPU (8 ms of time), a 2560×1440 one about 26 ms (15 ms). Speed 8 costs a few percent more
   for much the same picture (PSNR within half a dB); speed 16 a tenth less, and loses up to
   0.6 dB, on text. One thread takes 25 ms of the 33 a frame has at 2560×1440; four take 11 ms
@@ -395,13 +417,37 @@ each VP8 viewer's session: frames ─► TrackSwitch (key frames only) ─► Vp
   the software H.264 encoder on the same pictures 65% and 85%; capturing and converting them, which
   the stream does for any viewer, 45% and 85%). On a busy screen it overshoots the bit rate by about
   a tenth.
+- **Threads starved on a busy PC fall back to one, until it is calm** (`Vp8ThreadWatch`,
+  `Vp8ThreadHold`). libvpx's VP8 threads each take rows of the picture and wait for the row above
+  by yielding (`Sleep(0)`) until it is done, so when other programs keep the processors busy, one
+  thread that is not running holds up the others.
+  With 24 busy processes on the 8 processors of the development PC, a 1920×1080 picture took 150
+  to 450 ms on two threads instead of 10 (2 to 7 frames a second, at up to twice the bit rate),
+  while the calling thread used under 25 ms of CPU; on one thread it kept 25 to 30 frames a second
+  at the right bit rate. So the stream's VP8 encoder times each frame against its own thread's CPU
+  time: after two 2-second windows in a row in which encoding took longer than a frame lasts and
+  more than three times that CPU time, it goes on with one thread (a new encoder, so a key frame),
+  and logs that. On a quiet PC the calling thread's time is most of the encoding's, and it never
+  happens. After 30 seconds on one thread it looks every 5 seconds at how much of the processors'
+  time other programs took (`OtherProgramsLoad`: `GetSystemTimes` less idle and less this
+  process's own), and once that is under half, goes back to its usual threads (a new encoder
+  again) and logs that. Starved again within a minute of going back, it stays on one twice as
+  long the next time, up to 10 minutes: a PC that is busy on and off costs a key frame and a few
+  slow seconds now and then. Those measurements were at normal priority. Above it (the default,
+  see [Above normal priority](#from-the-screens-and-devices-to-the-files-and-the-viewers)), with
+  the same load, a 4096×1316 stream's VP8 kept 8 frames a second on its 4 threads, and never fell
+  back (14 on a quiet PC; at normal priority 1, even on one thread). So the fallback is mostly for
+  when capture runs at normal priority, or other programs run above it too.
 - **One VP8 encoder per stream** (`Vp8LiveEncoder`, through `VideoPipeline.SetVp8Target`), for all
   its VP8 viewers. The capture session's update thread asks the server about once a second
   (`StreamServer.Vp8Targets`) which streams VP8 viewers receive and the lowest bit rate any of them
   takes of each (`WebRtcPeer.Vp8TargetBps`: its share of the viewer's estimate, capped by the
   stream's own bit rate; the stream's own for a viewer without congestion control), starts the
   stream's VP8 encoder, and tells the pipeline's demand that VP8 is wanted. It stops ten seconds
-  after no VP8 viewer watches; the log says when it starts and stops. While only VP8 viewers want
+  after no VP8 viewer watches; the log says when it starts and stops. A stream whose VP8 encoder
+  failed gets no other (`VideoPipeline.Vp8Failed`): it is not captured for VP8 viewers any more,
+  and their state gives the stream a `problem` saying so (`StreamServer.Vp8FailedProblem`; others
+  are not told, their pictures being fine). While only VP8 viewers want
   a stream (no recording, no H.264 viewer), the H.264 thread converts its pictures for the VP8
   encoder and encodes no H.264. The H.264 thread hands each converted picture (the same NV12 as
   the stream's own encoder, so the same redactions and PAUSED card) to it in a sample of its own,
@@ -527,6 +573,43 @@ store at startup with the credentials the environment gives; a mistake in either
 client with exit code 2. Each SDK's types appear only in its own store class, and
 `RecordingStores` makes each kind in a method of its own, so that a capture client copying to a
 folder or a share never loads an SDK.
+
+## Viewers through a SIP server (`--sip`)
+
+`SipEndpoint` (owned by `StreamServer`, started and disposed with it) is a SIPSorcery user agent:
+it registers with the SIP server (`SIPRegistrationUserAgent`, every 120 s, retrying while the server
+cannot be reached) over one TCP connection, which the server sends calls back on, so NAT or Docker
+in between does not stop them. A call whose offer has a WebRTC data channel is a viewer page's. It
+is checked as a WebSocket is (`StreamServer.Admit`: the token from `X-Capture-Token`) before it is
+answered, and refused with a SIP status that carries the reason. With `--sip-trust` (`SipAccount.TrustsServer`) a call without that header is `ClientIdentity.SipServer`, watch-only, which `StreamServer.Open` takes in place of a token's identity; and `OnRequest` refuses (403) an INVITE or OPTIONS that is not from the server (`SipEndpoint.IsServer`: its address, resolved if a name, its port and the transport registered on, which over TCP is the registration's own connection), since that would skip the server's checks. Then `SipViewerCall` answers it
+with an `RTCPeerConnection` of its own, through a `SIPUserAgent` for that call.
+
+The data channel the page opens becomes an `IViewerSocket` (`DataChannelViewerSocket`), which
+`StreamServer.Open` makes a viewer exactly as it does a WebSocket: the query values come from
+`X-Capture-Query`, its address is where ICE settled on the page's side, and it counts as on this PC
+when that address is one of this PC's. So nothing past the socket knows the difference: the media
+sessions are offered, answered and given candidates over the channel, and run as separate WebRTC
+sessions as they do for any viewer. Ending is one step whichever side starts it
+(`SipViewerCall.End`, once): a BYE from the page, the channel or the connection closing, or the
+viewer let go (whose socket's `Disconnect` ends the call) closes the viewer, hangs up and closes the
+connection.
+
+A call that offers plain RTP sound (`RTP/AVP`) instead is a phone's, as FreeSWITCH bridges one:
+`SipPhoneCall` answers it with a SIPSorcery `RTPSession` (no ICE, no DTLS), with the viewers' audio
+formats and, if the offer takes H.264, one H.264 track. Once answered it is one of the server's
+clients (`StreamServer.AddPhone`), counted among the viewers. Its stream counts as wanted in H.264
+(`WantsH264`), so the stream is captured. Its live encoder is set to `SipPhoneCall.VideoBitrateBps`
+(`LiveTargets`, with or without congestion control), which `LiveEncoding.Choose` makes smaller to
+suit. `SendVideo` gives it that encoder's frames, from a key frame on, packetized as for WebRTC
+(`H264Packetizer`), and `SendAudio` gives it the sound in the codec it agreed on, from the same
+Opus or G.711 the WebRTC viewers get. A PLI or FIR from the phone asks the live encoder for a key
+frame, through the same limit as viewers' (`StreamServer.RequestKeyFrame`).
+
+The page's side, `sip-socket.js`, is a `SipSocket` that looks like a WebSocket (`readyState`,
+`onopen`, `onmessage`, `onclose`, `send`, `close`). It speaks just enough SIP over WebSocket to
+call: the INVITE with its offer, once its candidates are gathered; the ACK along the route the
+answer recorded; BYE and CANCEL; and answers to the server's BYE and OPTIONS. `connection.js` makes
+one instead of a WebSocket for an address with `?call=`.
 
 ## Who may connect
 

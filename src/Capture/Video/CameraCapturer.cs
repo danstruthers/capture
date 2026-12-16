@@ -13,7 +13,9 @@ namespace Capture.Video;
 /// </para>
 /// <para>
 /// The camera is only open while the pipeline wants pictures (<see cref="SetActive"/>), so its
-/// light is off and other programs can use it the rest of the time. If it cannot be read (it was
+/// light is off and other programs can use it the rest of the time; when nobody records or watches
+/// it, it stays open a moment longer (<see cref="SetIdle"/>), in case it is wanted again straight
+/// away, but nothing it sees meanwhile is used. If it cannot be read (it was
 /// unplugged, another program has it, it stopped delivering), <see cref="Capture"/> says so, the
 /// reader thread tries to open it again every two seconds, and the pictures continue when it can.
 /// A camera that stops delivering without saying so is noticed by <see cref="Capture"/> after
@@ -49,6 +51,9 @@ internal sealed unsafe class CameraCapturer : ICameraSource
 
     // When the open camera last gave a picture, or was opened (Environment.TickCount64); 0 while closed.
     private long _lastSign;
+
+    // While pictures are not wanted: until when the open camera stays open (Environment.TickCount64; SetIdle), or 0 to close it now.
+    private long _closeAt;
 
     private bool _fresh;
     private bool _hasPicture;
@@ -235,11 +240,39 @@ internal sealed unsafe class CameraCapturer : ICameraSource
     /// when not. From the moment they are not, nothing the camera delivers is used, and
     /// <see cref="HasPicture"/> is false until it delivers again.
     /// </summary>
-    public void SetActive(bool active)
+    public void SetActive(bool active) => Want(active, closeAt: 0);
+
+    /// <summary>
+    /// Nobody wants pictures for now: as <c>SetActive(false)</c>, but an open camera stays open for
+    /// <see cref="CameraTimings.KeepOpen"/>, and goes on as it was if it is wanted again by then.
+    /// Nothing it sees meanwhile is used. A closed camera is not opened, and one already closing
+    /// keeps its time.
+    /// </summary>
+    public void SetIdle() => Want(false, closeAt: Environment.TickCount64 + (long)_timings.KeepOpen.TotalMilliseconds);
+
+    private void Want(bool active, long closeAt)
     {
-        if (_active == active || _disposed)
+        if (_disposed)
         {
             return;
+        }
+
+        if (active)
+        {
+            if (_active)
+            {
+                return;
+            }
+        }
+        else
+        {
+            if (!_active && closeAt != 0)
+            {
+                return; // already not wanted
+            }
+
+            // Before _active, which the reader thread reads first.
+            Volatile.Write(ref _closeAt, closeAt);
         }
 
         _active = active;
@@ -308,7 +341,10 @@ internal sealed unsafe class CameraCapturer : ICameraSource
         {
             while (!_stopping)
             {
-                if (!_active)
+                // Kept open a moment while nobody wants it (SetIdle): read on, so that the camera's
+                // pictures do not queue up and it is seen to be working, but Store drops them all.
+                bool keptOpen = _reader is not null && Environment.TickCount64 < Volatile.Read(ref _closeAt);
+                if (!_active && !keptOpen)
                 {
                     if (_reader is not null)
                     {
@@ -417,10 +453,12 @@ internal sealed unsafe class CameraCapturer : ICameraSource
 
     /// <summary>
     /// Copies a picture the reader delivered into the latest picture; drops it if the camera is no
-    /// longer wanted (<see cref="SetActive"/> forgets under the same lock).
+    /// longer wanted (<see cref="SetActive"/> forgets under the same lock). Either way the camera is
+    /// working: a camera kept open while nobody wants it is not taken for stalled once it is wanted again.
     /// </summary>
     private void Store(CameraPicture copy)
     {
+        Volatile.Write(ref _lastSign, Environment.TickCount64);
         lock (_frameLock)
         {
             if (!_active)
@@ -432,7 +470,6 @@ internal sealed unsafe class CameraCapturer : ICameraSource
             _fresh = true;
         }
 
-        Volatile.Write(ref _lastSign, Environment.TickCount64);
         Interlocked.Increment(ref _framesReceived);
     }
 }

@@ -123,8 +123,10 @@ internal sealed class CongestionController
     }
 
     /// <summary>
-    /// A receiver report about one of the viewer's video streams: the share of its packets lost
-    /// since the last one (0 to 1), and the round trip, when it can be worked out.
+    /// A receiver report about the viewer's video: the share of packets lost since the last one
+    /// (0 to 1; of a report about several streams, the worst), and the round trip, when it can be
+    /// worked out. One call per report: a call per stream would let a clean stream reset the count
+    /// of lossy reports in a row.
     /// </summary>
     public void OnReport(long now, double fractionLost, double? roundTripMs)
     {

@@ -1,0 +1,257 @@
+using Capture.Video;
+using SIPSorcery.Net;
+using SIPSorcery.SIP;
+using SIPSorcery.SIP.App;
+using SIPSorceryMedia.Abstractions;
+using AppLog = Capture.Log;
+
+namespace Capture.Output;
+
+/// <summary>
+/// A phone's call through the SIP server (<see cref="SipEndpoint"/>), as FreeSWITCH bridges one:
+/// plain RTP, no WebRTC. The phone hears the sound (Opus, or G.711 mu-law) and, if it offered H.264
+/// video, sees one stream: the one its <see cref="SipEndpoint.QueryHeader"/> selects, or else the
+/// first screen. That video comes from the stream's live encoder at <see cref="VideoBitrateBps"/>,
+/// which makes the picture smaller to suit (a 2560x1440 screen becomes 1280x720), since a phone
+/// takes far less than the recording. It watches only: nothing it sends is used but its requests
+/// for a key frame. The call ends when either side hangs up or the phone's media stop coming.
+/// </summary>
+internal sealed class SipPhoneCall : ISipCall
+{
+    /// <summary>The bit rate of a phone's video, which the stream's live encoder is set to.</summary>
+    internal const int VideoBitrateBps = 1_500_000;
+
+    /// <summary>The payload type the capture client gives H.264 in its answer, when the offer leaves it free.</summary>
+    private const int H264PayloadType = 96;
+
+    /// <summary>The H.264 the capture client sends a phone: packetization mode 1 (FU-A), Constrained Baseline, level 3.1.</summary>
+    internal const string H264Parameters = "packetization-mode=1;profile-level-id=42e01f";
+
+    private const int VideoClockRate = 90000;
+
+    private readonly SipEndpoint _endpoint;
+    private readonly StreamServer _server;
+    private readonly SIPRequest _invite;
+    private readonly SIPUserAgent _agent;
+    private readonly RTPSession _session = new(false, false, false); // no multiplexing (a phone has a port for each), no SRTP
+    private readonly object _sendLock = new();
+    private readonly uint _audioTimestampBase = (uint)Random.Shared.Next();
+    private readonly uint _videoTimestampBase = (uint)Random.Shared.Next();
+    private int _audioPayloadType = -1;
+    private WebRtcAudioCodec _audioCodec = WebRtcAudioCodec.None;
+    private int _videoPayloadType = -1;
+    private bool _waitingForKeyFrame = true;
+    private volatile bool _connected;
+    private int _ended;
+
+    /// <param name="endpoint">The endpoint the call came to, which is told when it ends.</param>
+    /// <param name="server">The server whose video and sound the phone gets.</param>
+    /// <param name="transport">The SIP transport the call came on.</param>
+    /// <param name="invite">The INVITE, with the phone's offer (RTP/AVP).</param>
+    /// <param name="identity">Who the phone's token makes it.</param>
+    /// <param name="select">The stream it asked for (select= in <see cref="SipEndpoint.QueryHeader"/>), or null for the first screen.</param>
+    /// <param name="caller">Who called, by SIP address, for the log.</param>
+    public SipPhoneCall(SipEndpoint endpoint, StreamServer server, SIPTransport transport, SIPRequest invite, ClientIdentity identity, string? select, string caller)
+    {
+        _endpoint = endpoint;
+        _server = server;
+        _invite = invite;
+        Identity = identity;
+        Caller = caller;
+        _agent = new SIPUserAgent(transport, null);
+
+        IReadOnlyList<EncodedStream> sources = server.Sources;
+        EncodedStream? source = select is null
+            ? sources.FirstOrDefault(stream => !stream.Id.StartsWith("camera", StringComparison.Ordinal)) ?? sources.FirstOrDefault()
+            : sources.FirstOrDefault(stream => stream.Id == select.Split(',')[0].Trim());
+        SourceId = OffersH264(invite.Body) ? source?.Id : null;
+
+        _session.addTrack(new MediaStreamTrack(WebRtcAudio.Formats(), MediaStreamStatusEnum.SendRecv));
+        if (SourceId is not null)
+        {
+            _session.addTrack(new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.H264, H264PayloadType, VideoClockRate, H264Parameters), MediaStreamStatusEnum.SendRecv));
+        }
+
+        _session.OnReceiveReport += (_, media, report) => OnRtcpReport(media, report);
+        _session.OnTimeout += media => End($"its {media} stopped coming");
+        _session.OnRtpClosed += reason => End($"the call ended ({reason})");
+        _agent.OnCallHungup += _ => End("it hung up");
+    }
+
+    /// <summary>Who the phone's token makes it.</summary>
+    public ClientIdentity Identity { get; }
+
+    /// <summary>Who called, by SIP address.</summary>
+    public string Caller { get; }
+
+    /// <summary>The stream the phone sees; null for sound only (it offered no H.264, or there is no stream).</summary>
+    public string? SourceId { get; }
+
+    /// <summary>The codec the phone hears the sound in, once answered.</summary>
+    public WebRtcAudioCodec AudioCodec => _audioCodec;
+
+    /// <summary>Answers with plain RTP; once answered, the phone is one of the server's clients.</summary>
+    public async Task AnswerAsync()
+    {
+        SIPServerUserAgent incoming = _agent.AcceptCall(_invite);
+        bool answered;
+        try
+        {
+            answered = await _agent.Answer(incoming, _session);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"Could not answer the phone call from {Caller}: {ex.Message}");
+            answered = false;
+        }
+
+        if (!answered || Volatile.Read(ref _ended) == 1)
+        {
+            End("it could not be answered");
+            return;
+        }
+
+        lock (_sendLock)
+        {
+            if (_session.AudioStream?.GetSendingFormat() is { } audio && audio.ID >= 0)
+            {
+                _audioPayloadType = audio.ID;
+                _audioCodec = WebRtcAudio.CodecOf(audio.ToAudioFormat());
+            }
+
+            if (SourceId is not null && _session.VideoStream?.GetSendingFormat() is { } video && video.ID >= 0)
+            {
+                _videoPayloadType = video.ID;
+            }
+
+            _connected = true;
+        }
+
+        _server.AddPhone(this);
+        string watching = _videoPayloadType >= 0 ? $"{SourceId} and the sound" : "the sound only";
+        AppLog.Info($"Phone call from {Caller}{(Identity.Name is { } name ? $" ({name})" : string.Empty)}: it gets {watching} ({_audioCodec}). Clients: {_server.ClientCount}");
+        if (SourceId is not null)
+        {
+            _server.RequestKeyFrame(SourceId, VideoEncoding.Reduced);
+        }
+    }
+
+    /// <summary>
+    /// Sends a frame of the phone's stream from its live encoder (<see cref="VideoEncoding.Reduced"/>),
+    /// starting at a key frame. Called on the live encoder's thread.
+    /// </summary>
+    public void SendVideo(string sourceId, EncodedVideoFrame frame, VideoEncoding encoding)
+    {
+        if (!_connected || encoding != VideoEncoding.Reduced || sourceId != SourceId || _videoPayloadType < 0)
+        {
+            return;
+        }
+
+        try
+        {
+            lock (_sendLock)
+            {
+                if (_waitingForKeyFrame && !frame.IsKeyFrame)
+                {
+                    return;
+                }
+
+                _waitingForKeyFrame = false;
+                uint timestamp = unchecked(_videoTimestampBase + (uint)(frame.Timestamp * VideoClockRate / TimeSpan.TicksPerSecond));
+                foreach ((byte[] payload, bool marker) in H264Packetizer.Packetize(frame.Data))
+                {
+                    _session.SendRtpRaw(SDPMediaTypesEnum.video, payload, timestamp, marker ? 1 : 0, _videoPayloadType);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug($"Video send to the phone {Caller} failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Sends 20 ms of sound, if it is in the codec the phone agreed on. Called on the mixer's thread.</summary>
+    public void SendAudio(WebRtcAudioCodec codec, byte[] payload, long captureTime)
+    {
+        if (!_connected || codec != _audioCodec || _audioPayloadType < 0)
+        {
+            return;
+        }
+
+        try
+        {
+            lock (_sendLock)
+            {
+                _session.SendRtpRaw(SDPMediaTypesEnum.audio, payload, WebRtcAudio.RtpTimestamp(codec, _audioTimestampBase, captureTime), 0, _audioPayloadType);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug($"Audio send to the phone {Caller} failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Ends the call, once: the phone is no longer a client, the call is hung up (unless the phone did) and its media closed.</summary>
+    public void End(string reason)
+    {
+        if (Interlocked.Exchange(ref _ended, 1) == 1)
+        {
+            return;
+        }
+
+        _connected = false;
+        _endpoint.Remove(this);
+        if (_server.RemovePhone(this))
+        {
+            AppLog.Info($"Phone call from {Caller} ended ({reason}). Clients: {_server.ClientCount}");
+        }
+
+        try
+        {
+            if (_agent.IsCallActive)
+            {
+                _agent.Hangup();
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug($"Hanging up the phone call from {Caller}: {ex.Message}");
+        }
+
+        try
+        {
+            _session.Close(reason);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug($"Closing the media of the phone call from {Caller}: {ex.Message}");
+        }
+    }
+
+    /// <summary>A phone that lost video asks for a key frame (PLI or FIR): of the live encoder its stream comes from.</summary>
+    private void OnRtcpReport(SDPMediaTypesEnum media, RTCPCompoundPacket report)
+    {
+        if (media == SDPMediaTypesEnum.video && SourceId is not null
+            && report.Feedback is { } feedback
+            && feedback.Header.PacketType == RTCPReportTypesEnum.PSFB
+            && feedback.Header.PayloadFeedbackMessageType is PSFBFeedbackTypesEnum.PLI or PSFBFeedbackTypesEnum.FIR)
+        {
+            _server.RequestKeyFrame(SourceId, VideoEncoding.Reduced);
+        }
+    }
+
+    /// <summary>Whether an offer has video that takes H.264.</summary>
+    internal static bool OffersH264(string? sdp)
+    {
+        try
+        {
+            return !string.IsNullOrEmpty(sdp) && SDP.ParseSDPDescription(sdp).Media.Any(media =>
+                media.Media == SDPMediaTypesEnum.video && media.Port != 0
+                && media.MediaFormats.Values.Any(format => format.Name()?.Equals("H264", StringComparison.OrdinalIgnoreCase) == true));
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+}

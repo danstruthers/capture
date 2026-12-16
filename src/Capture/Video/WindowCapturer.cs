@@ -384,10 +384,15 @@ internal sealed unsafe class WindowCapturer : IScreenSource
         var shown = new DesktopRect(window.Rect.Left, window.Rect.Top, size.Width, size.Height);
         DesktopView view = DesktopView.FitWithin(shown, Width, Height) with { Window = window.Handle };
         bool samePlace = _card is null && _view is { } last && last.Picture == view.Picture && last.Window == view.Window;
+        // A window that moved without changing gives the same picture, with the boxes over it in
+        // other places: that is a new picture to send, and to record. (The boxes follow the view,
+        // wherever the picture is copied; whether they moved cannot be left to the copies to tell,
+        // one of which may have placed them already.)
+        bool moved = _view != view;
         if (!fresh && samePlace)
         {
-            _view = view; // it may have moved: the boxes over it follow
-            Changed = false;
+            _view = view;
+            Changed = moved;
             return true;
         }
 
@@ -408,7 +413,7 @@ internal sealed unsafe class WindowCapturer : IScreenSource
         if (samePlace && new ReadOnlySpan<byte>(_drawn, SizeInBytes).SequenceEqual(new ReadOnlySpan<byte>(_pixels, SizeInBytes)))
         {
             _view = view;
-            Changed = false;
+            Changed = moved;
             return true;
         }
 

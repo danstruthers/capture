@@ -98,6 +98,42 @@ public sealed class WebRtcVp8Tests : IDisposable
     }
 
     [Fact]
+    public void Two_browsers_that_ask_at_once_get_one_key_frame_of_the_recordings_encoder_between_them()
+    {
+        StreamServer server = _servers.Create(mode: VideoMode.H264, congestion: new CongestionSettings(Enabled: false) { Time = _clock });
+        server.SetSources([Stream()]);
+        var peers = new List<(WebRtcPeer Peer, uint Ssrc, ViewerConnection Connection, StandInBrowser Browser)>();
+        for (int i = 0; i < 2; i++)
+        {
+            var browser = new StandInBrowser(audio: false, videoTracks: 1);
+            var socket = new FakeViewerSocket();
+            ViewerConnection connection = server.Open(socket)!;
+            browser.Connect(connection, socket);
+            peers.Add((connection.Peer!, connection.Peer!.SsrcOf("screen1"), connection, browser));
+        }
+
+        // Each new viewer had one; then both lose a picture, twice two seconds apart.
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref _fullKeyFramesAsked) >= 2, TestTimeouts.Brief), "no key frame was asked for the new viewers");
+        int asked = Volatile.Read(ref _fullKeyFramesAsked);
+        for (int round = 1; round <= 2; round++)
+        {
+            foreach ((WebRtcPeer peer, uint ssrc, _, _) in peers)
+            {
+                peer.OnRtcpReport(SDPMediaTypesEnum.video, new RTCPCompoundPacket([.. ReceiverReport(ssrc, 0), .. new RTCPFeedback(BrowserSsrc, ssrc, PSFBFeedbackTypesEnum.PLI).GetBytes()]));
+            }
+
+            Assert.Equal(asked + round, Volatile.Read(ref _fullKeyFramesAsked));
+            _clock.Advance(ViewerKeyFrames.FullInterval);
+        }
+
+        foreach ((_, _, ViewerConnection connection, StandInBrowser browser) in peers)
+        {
+            connection.Close("test");
+            browser.Dispose();
+        }
+    }
+
+    [Fact]
     public void Key_frame_requests_are_added_to_each_video_format_once_and_nowhere_else()
     {
         string offer = string.Join("\r\n",
@@ -155,6 +191,35 @@ public sealed class WebRtcVp8Tests : IDisposable
         int span = (ushort)(received[^1].Header.SequenceNumber - received[0].Header.SequenceNumber) + 1;
         Assert.True(span > received.Count, $"{received.Count} packets, numbered across {span}: no gap");
         connection.Close("test");
+    }
+
+    [Fact]
+    public void A_viewer_that_gets_vp8_is_told_of_a_stream_whose_vp8_encoder_failed_and_one_that_gets_h264_is_not()
+    {
+        var control = new FakeRemoteControl();
+        SourceInfo screen = new("screen1", 1, SourceKind.Screen, "Screen 1", [1], true, 0, 0, 1920, 1080, 1920, 1080, 30, 4000, true, 2, "GDI", "Microsoft H264 Encoder MFT", false, null, Vp8Failed: true);
+        control.State = control.State with { Sources = [screen] };
+        StreamServer server = _servers.Create(mode: VideoMode.H264, control: control);
+        var h264 = new FakeViewerSocket();
+        var vp8 = new FakeViewerSocket();
+        server.Open(h264);
+        server.Open(vp8)!.HandleMessage("""{"type":"select","video":"vp8"}""");
+
+        h264.Drain();
+        vp8.Drain();
+        server.BroadcastState();
+        JsonElement told = vp8.NextOfType("state").GetProperty("sources")[0];
+        Assert.Equal(StreamServer.Vp8FailedProblem, told.GetProperty("problem").GetString());
+        Assert.False(told.TryGetProperty("vp8Failed", out _)); // what it means is said in the problem
+
+        JsonElement notTold = h264.NextOfType("state").GetProperty("sources")[0];
+        Assert.Equal(JsonValueKind.Null, notTold.GetProperty("problem").ValueKind);
+
+        // A problem with the capture itself comes first: it is why there are no pictures at all.
+        control.State = control.State with { Sources = [screen with { Problem = "the PC is locked or showing a secure prompt" }] };
+        vp8.Drain();
+        server.BroadcastState();
+        Assert.Equal("the PC is locked or showing a secure prompt", vp8.NextOfType("state").GetProperty("sources")[0].GetProperty("problem").GetString());
     }
 
     [Fact]

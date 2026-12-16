@@ -69,7 +69,7 @@ internal sealed class FileSystemStore : IRecordingStore
         }
         catch (Exception ex) when (IsFileProblem(ex))
         {
-            _connected = false; // connected again before the next try
+            Disconnect(); // connected again before the next try
             return Redact(ex.Message);
         }
     }
@@ -89,7 +89,7 @@ internal sealed class FileSystemStore : IRecordingStore
         }
         catch (Exception ex) when (IsFileProblem(ex))
         {
-            _connected = false;
+            Disconnect();
             return Redact(ex.Message);
         }
     }
@@ -204,14 +204,7 @@ internal sealed class FileSystemStore : IRecordingStore
     }
 
     /// <summary>Ends the connection to the share that --copy-user made, if there is one.</summary>
-    public void Dispose()
-    {
-        if (_connected && _login is not null)
-        {
-            _login.Connector.Disconnect(_login.Share);
-            _connected = false;
-        }
-    }
+    public void Dispose() => Disconnect();
 
     private static bool IsFileProblem(Exception ex) => ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
 
@@ -258,6 +251,20 @@ internal sealed class FileSystemStore : IRecordingStore
 
         _connected = true;
         return null;
+    }
+
+    /// <summary>
+    /// Ends the connection <see cref="Connect"/> made, if there is one: before a retry connects again,
+    /// so that a failed retry leaves no connection behind that <see cref="Dispose"/> would not end.
+    /// </summary>
+    private void Disconnect()
+    {
+        if (_connected && _login is not null)
+        {
+            _login.Connector.Disconnect(_login.Share);
+        }
+
+        _connected = false;
     }
 
     private string Redact(string text) => StoreErrors.Redact(text, _login?.Password);

@@ -30,13 +30,19 @@ internal sealed class FakeViewerSocket(string query = "") : IViewerSocket
 
     public bool Disconnected => Disconnects > 0;
 
+    /// <summary>Called with the name each time a value of the query is asked for, before it is given: lets a test act at that moment.</summary>
+    public Action<string>? OnQuery { get; init; }
+
     /// <summary>A value from the query the viewer connected with (such as video=jpeg), unescaped; null if it gave none.</summary>
-    public string? QueryValue(string name) =>
-        query.Split('&', StringSplitOptions.RemoveEmptyEntries)
+    public string? QueryValue(string name)
+    {
+        OnQuery?.Invoke(name);
+        return query.Split('&', StringSplitOptions.RemoveEmptyEntries)
             .Select(pair => pair.Split('=', 2))
             .Where(pair => pair[0] == name)
             .Select(pair => pair.Length > 1 ? Uri.UnescapeDataString(pair[1]) : string.Empty)
             .FirstOrDefault();
+    }
 
     public bool SendText(string text) => Deliver(text);
 

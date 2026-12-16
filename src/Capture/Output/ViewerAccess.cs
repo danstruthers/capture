@@ -42,6 +42,9 @@ internal sealed record ClientIdentity(string? Name, ViewerRights Rights, string 
     /// <summary>Whoever has the view-only token (--view-token).</summary>
     public static ClientIdentity ViewOnlyToken { get; } = new(null, ViewerRights.Watch, "the view-only token");
 
+    /// <summary>A caller the SIP server passed on without a token (--sip-trust): the server decided it may call, and it may watch.</summary>
+    public static ClientIdentity SipServer { get; } = new(null, ViewerRights.Watch, "no token, let through by the SIP server");
+
     /// <summary>The person in the people file whose token it gave; null for the others.</summary>
     public Person? Person { get; init; }
 

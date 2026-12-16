@@ -173,6 +173,10 @@
   // quits. On unless set to false.
   // "tray": true,
 
+  // The priority capture runs at: "above" (above normal, so that other programs keeping every
+  // processor busy cannot starve the recording) or "normal". "above" unless set.
+  // "priority": "above",
+
   // Always hide these parts of the screens, in every recording and for every viewer, leaving the
   // sound alone: "left,top,width,height" in desktop pixels, "screen:left,top,width,height", a
   // screen's number or "all", then optionally "/black", "/white", "/gray" or "/blur".
@@ -205,6 +209,18 @@
 
   // A STUN server for WebRTC, for viewers behind NAT. None unless set.
   // "stun": "stun:stun.l.google.com:19302",
+
+  // Register with a SIP server (such as Kamailio) as this user, over TCP (add ;transport=udp for
+  // UDP), so that viewer pages reach the capture client through the server rather than at its own
+  // address: a copy of the viewer page served anywhere, given ?url=ws://<the server's
+  // WebSocket>/?call=<user>&token=<token>. Viewers can then come from beyond this PC, so a token is
+  // always needed, and made up at each start unless "token" is set. "sipPassword" is for a server
+  // that asks for one (or leave it out and set the CAPTURE_SIP_PASSWORD environment variable).
+  // "sipTrust" lets the server decide who may call (one that checks its callers, as with groups of
+  // phones): a call it passes on without a token may watch, and SIP from anywhere else is refused.
+  // "sip": "capture@10.1.10.39:5060",
+  // "sipPassword": "the-sip-password",
+  // "sipTrust": true,
 
   // WebRTC viewers' video is paced to what each one's network takes, and one whose network cannot
   // take a stream gets it from a second encoder, at a lower bit rate; the recording stays as it

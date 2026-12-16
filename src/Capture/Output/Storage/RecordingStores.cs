@@ -18,6 +18,47 @@ internal static class RecordingStores
     /// <summary>The environment variable that holds a connection string of an Azure storage account.</summary>
     public const string AzureConnectionStringVariable = "CAPTURE_AZURE_CONNECTION_STRING";
 
+    /// <summary>What the empty object a cloud store writes at startup, to see that it can, is called before its own part.</summary>
+    internal const string WriteProbePrefix = ".capture-write-test-";
+
+    /// <summary>
+    /// A cloud store's <see cref="IRecordingStore.Check"/>: that it can be reached
+    /// (<see cref="IRecordingStore.Reach"/>), then that it can write, by writing an empty object of a
+    /// new name, only if the name is free, as recordings are written. That also tells a missing
+    /// bucket from a missing object, which a question about an object cannot. The object is deleted
+    /// again; a destination that lets objects be written but not deleted keeps it, and the log says so.
+    /// </summary>
+    /// <param name="write">Writes the empty object of this name, create-only; throws <see cref="StoreException"/> saying why it cannot.</param>
+    /// <param name="delete">Deletes it; throws <see cref="StoreException"/> saying why it cannot.</param>
+    internal static string? CheckByWriting(IRecordingStore store, Action<string> write, Action<string> delete, CancellationToken cancel)
+    {
+        if (store.Reach(cancel) is { } unreachable)
+        {
+            return unreachable;
+        }
+
+        string probe = WriteProbePrefix + Guid.NewGuid().ToString("N"); // new each time: a store may refuse to replace an object
+        try
+        {
+            write(probe);
+        }
+        catch (StoreException ex)
+        {
+            return ex.Message;
+        }
+
+        try
+        {
+            delete(probe);
+        }
+        catch (StoreException ex)
+        {
+            Log.Info($"{store.Where(probe)}, written to see that recordings can be, cannot be deleted again ({ex.Message}); it can be deleted by hand.");
+        }
+
+        return null;
+    }
+
     /// <summary>
     /// The store for --copy-to, or null without one. Throws <see cref="ArgumentException"/>, saying
     /// what is wrong and without any secret, when the credentials the environment gives cannot be

@@ -34,7 +34,11 @@ param(
     # How much the counts may grow over the run: a little is the runtime warming up, not a leak.
     [int]$HandleMargin = 150,
     [int]$ThreadMargin = 10,
-    [int]$MemoryMarginMB = 100
+    [int]$MemoryMarginMB = 100,
+
+    # How long to wait, at most, for other programs to leave the PC under 60% busy before starting
+    # (0: not at all). A failed check says how busy the PC was, whatever this is.
+    [int]$MaxWaitMinutes = 10
 )
 
 $ErrorActionPreference = 'Stop'
@@ -93,6 +97,7 @@ function Get-State {
     }
 }
 
+Wait-QuietPc $MaxWaitMinutes
 $capture = $null
 try {
     $recording = if ($GpuPath -eq 'on') { @('--record', '--gpu-path', 'on', '--no-audio', '--output-dir', (Join-Path $work 'recordings')) } else { @('--no-record', '--gpu-path', 'off') }

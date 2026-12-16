@@ -100,14 +100,14 @@ internal sealed class PrivacyControl
 
     /// <summary>
     /// Puts the privacy rules' redactions over the windows they match now (<paramref name="wanted"/>),
-    /// cut to the screens being captured; a window that is not on them gets none. Logs, and writes
-    /// in the recordings' event logs, each one that begins (where) and ends; one that only follows
-    /// its window as it moves is not written down each time.
+    /// where <see cref="Placed"/> says. Logs, and writes in the recordings' event logs, each one that
+    /// begins (where) and ends; one that only follows its window as it moves is not written down
+    /// each time.
     /// </summary>
     public void ApplyRules(IReadOnlyList<RuleRedaction> wanted)
     {
         DesktopRect bounds = DesktopRect.Bounds(_displays().Select(display => display.Rect));
-        RuleRedaction[] onScreens = [.. wanted.Select(rule => rule with { Area = rule.Area.Intersect(bounds) }).Where(rule => Privacy.Hides(rule.Area))];
+        RuleRedaction[] onScreens = [.. Placed(wanted, bounds)];
         RedactionAudio audioBefore = _privacy.Audio;
         int versionBefore = _privacy.Screens.Version;
         (IReadOnlyList<Redaction> began, IReadOnlyList<Redaction> ended) = _privacy.SetRuled(onScreens);
@@ -128,6 +128,30 @@ internal sealed class PrivacyControl
         if (_privacy.Screens.Version != versionBefore)
         {
             Changed?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Where the privacy rules' redactions go: over their windows, cut to the screens being
+    /// captured (<paramref name="screens"/>). A window with too little of it on them to redact
+    /// (<see cref="Privacy.Hides"/>) keeps its redaction over all of it all the same, as its own
+    /// picture is captured wherever it is (--window-source window), and its redaction there covers
+    /// all of that picture: off the screens it covers nothing on them. Only a window too small to
+    /// redact at all gets none.
+    /// </summary>
+    internal static IEnumerable<RuleRedaction> Placed(IReadOnlyList<RuleRedaction> wanted, DesktopRect screens)
+    {
+        foreach (RuleRedaction rule in wanted)
+        {
+            DesktopRect onScreens = rule.Area.Intersect(screens);
+            if (Privacy.Hides(onScreens))
+            {
+                yield return rule with { Area = onScreens };
+            }
+            else if (Privacy.Hides(rule.Area))
+            {
+                yield return rule;
+            }
         }
     }
 

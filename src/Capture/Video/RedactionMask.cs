@@ -218,8 +218,8 @@ internal sealed unsafe class RedactionMask
     /// Where a redaction's box goes on this picture; null for none. It covers its part of the
     /// desktop wherever the picture shows that, but for a privacy rule's over the very window whose
     /// own picture this is (<see cref="Redaction.Window"/>, <see cref="DesktopView.Window"/>,
-    /// --window-source window), which covers all of that picture, wherever the rule's box last was
-    /// (a part off the screens included). A rule's box over another window stays at that window's
+    /// --window-source window), which covers all of that picture wherever the window is, off the
+    /// screens too (<see cref="PrivacyControl.Placed"/> keeps it there). A rule's box over another window stays at that window's
     /// place, as on the screens: Windows 10 puts a window's dialogs (the ordinary windows it owns)
     /// in its own picture while they lie within it, so another window can be in it after all.
     /// </summary>

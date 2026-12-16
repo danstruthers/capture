@@ -135,10 +135,30 @@ public sealed class FileSystemStoreTests : IDisposable
         File.WriteAllText(blocker, "the share went away");
 
         Assert.NotNull(store.Reach(default));
+        Assert.Single(connector.Disconnects); // ended before it is made again
         File.Delete(blocker);
         Assert.Null(store.Reach(default));
 
         Assert.Equal(2, connector.Connects.Count);
+        store.Dispose();
+        Assert.Equal(2, connector.Disconnects.Count);
+    }
+
+    [Fact]
+    public void A_share_that_cannot_be_connected_to_again_is_left_with_no_connection()
+    {
+        var connector = new FakeShareConnector();
+        var store = new FileSystemStore(_destination, new ShareLogin(@"\\fileserver\recordings", "recorder", "hush", connector));
+        File.WriteAllText(Path.Combine(_root, "share"), "the share went away");
+
+        Assert.NotNull(store.Reach(default));
+        connector.Error = 53; // the network path was not found
+        Assert.NotNull(store.Reach(default));
+        store.Dispose();
+
+        // Two tries, of which the first connected; it was ended, so none is left behind for Windows to keep.
+        Assert.Equal(2, connector.Connects.Count);
+        Assert.Equal([@"\\fileserver\recordings"], connector.Disconnects);
     }
 
     [Fact]

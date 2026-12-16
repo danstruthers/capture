@@ -67,7 +67,22 @@ internal sealed class S3Store : IRecordingStore
     public string Where(string name) => Description + name;
 
     /// <inheritdoc/>
-    public string? Check(CancellationToken cancel) => Reach(cancel);
+    public string? Check(CancellationToken cancel) =>
+        RecordingStores.CheckByWriting(
+            this,
+            probe => Call(cancel, () => Wait(_client.PutObjectAsync(
+                new PutObjectRequest
+                {
+                    BucketName = _address.Bucket,
+                    Key = Key(probe),
+                    InputStream = new MemoryStream([], writable: false),
+                    ChecksumAlgorithm = ChecksumAlgorithm.SHA256,
+                    ChecksumSHA256 = Convert.ToBase64String(SHA256.HashData([])),
+                    IfNoneMatch = "*", // as recordings are: a service that refuses the header says so now
+                },
+                cancel))),
+            probe => Call(cancel, () => Wait(_client.DeleteObjectAsync(new DeleteObjectRequest { BucketName = _address.Bucket, Key = Key(probe) }, cancel))),
+            cancel);
 
     /// <inheritdoc/>
     public string? Reach(CancellationToken cancel)

@@ -13,8 +13,8 @@ namespace Capture.Video;
 /// surfaces from its own device, whichever path a picture took.
 /// <para>
 /// Every failure throws: the pipeline then sends the stream's pictures down the CPU path for good.
-/// Threads: <see cref="Picture"/> from the capture thread, <see cref="Upload"/> from the H.264 thread,
-/// <see cref="Require"/> from either.
+/// Threads: <see cref="Picture"/> and <see cref="Require"/> from the capture thread, <see cref="Upload"/>
+/// from the H.264 thread.
 /// </para>
 /// </summary>
 internal sealed unsafe class GpuFrames : IDisposable

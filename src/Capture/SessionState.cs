@@ -52,7 +52,8 @@ internal static class SessionState
             pipeline.EncoderIsHardware,
             pipeline.Problem,
             area?.Monitor,
-            pipeline.IsOnGpuPath);
+            pipeline.IsOnGpuPath,
+            pipeline.Vp8Failed);
     }
 
     /// <summary>The "audio" part, with audio on: what is selected, the devices connected now, and how the recordings' sound is laid out.</summary>

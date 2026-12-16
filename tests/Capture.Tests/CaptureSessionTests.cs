@@ -165,6 +165,40 @@ public sealed class CaptureSessionTests : IDisposable
     }
 
     [FactNeeding(Needs.MediaFoundation)]
+    public void A_camera_still_opening_when_the_session_is_disposed_is_let_go_with_the_rest_when_it_opens_and_never_recorded()
+    {
+        var machine = new FakeSessionHost(1, "Test Camera", "Document camera");
+        using var opening = new ManualResetEventSlim();
+        using var opened = new ManualResetEventSlim();
+        machine.OpeningCamera = device =>
+        {
+            if (device.Id == "camera-id-1")
+            {
+                opening.Set();
+                opened.Wait(); // a camera that takes its time
+            }
+        };
+
+        CaptureSession session = Session(machine, "--camera", "Test Camera");
+        session.Start();
+        WaitForFrames(machine.Opened);
+        Task change = Task.Run(() => session.Configure(Configure("""{"cameras":[{"device":"camera-id-1"}]}""")));
+        Assert.True(opening.Wait(Patience), "the camera was not opened");
+
+        // Disposing waits 2 s for the change of streams, then finishes the recording without it.
+        session.Dispose();
+        string[] files = [.. Directory.GetFiles(_directory, "*.mp4").Select(Path.GetFileName).Order()!];
+        Assert.Equal(["take-camera.mp4", "take-screen1.mp4"], files);
+
+        // When the camera has opened, the change lets go of every stream, its own too, and records nothing more.
+        opened.Set();
+        Assert.True(change.Wait(Patience), "the change of cameras did not end");
+        Assert.All(machine.Opened, source => Assert.True(source.IsDisposed, source.Id));
+        Assert.Equal(3, machine.Opened.Count);
+        Assert.Equal(files, Directory.GetFiles(_directory, "*.mp4").Select(Path.GetFileName).Order()!);
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
     public void The_bit_rate_and_JPEG_quality_set_from_a_viewer_apply_to_every_stream_and_to_new_ones()
     {
         var machine = new FakeSessionHost(screens: 2);
@@ -816,6 +850,22 @@ public sealed class CaptureSessionTests : IDisposable
         Assert.Equal(["screen1"], SourceIds(session));
     }
 
+    [TheoryNeeding(Needs.MediaFoundation)]
+    [InlineData("""{"cameras":[{"device":"camera-id-1"},{"id":"camera2","device":"camera-id-2"}]}""")]
+    [InlineData("""{"cameras":[{"id":"camera2","device":"camera-id-2"},{"device":"camera-id-1"}]}""")]
+    public void A_camera_added_with_another_named_in_the_same_request_goes_where_none_is_named(string request)
+    {
+        var machine = new FakeSessionHost(1, "Webcam", "Document camera", "Ceiling camera");
+        using CaptureSession session = Session(machine, "--camera", "Webcam");
+        session.Start();
+
+        session.Configure(Configure(request));
+
+        // In either order the same: and no camera opened only to be replaced.
+        Assert.Equal([("camera", "camera-id-0"), ("camera2", "camera-id-2"), ("camera3", "camera-id-1")], session.GetState().Cameras.Streams.Select(stream => (stream.Id, stream.Selected)));
+        Assert.Equal(3, machine.CamerasOpened.Count());
+    }
+
     [FactNeeding(Needs.MediaFoundation)]
     public void A_camera_change_that_cannot_be_carried_out_is_refused_and_nothing_changes()
     {
@@ -833,7 +883,7 @@ public sealed class CaptureSessionTests : IDisposable
         Assert.Equal(15, session.GetState().Video.FrameRate); // the frame rate in the same request was not applied either
 
         // A camera added that cannot be used is not added.
-        Assert.Contains("Spare camera cannot be used: it is in use by another program", Refusal("""{"cameras":[{"device":"camera-id-3"}]}"""));
+        Assert.Equal("camera3: Spare camera cannot be used: it is in use by another program", Refusal("""{"cameras":[{"device":"camera-id-3"}]}"""));
         Assert.Equal(["camera", "camera2"], session.GetState().Cameras.Streams.Select(stream => stream.Id));
 
         // Up to the most there can be, and no more.

@@ -226,19 +226,7 @@ internal sealed unsafe class GpuComposer : IDisposable
         Com.Release(ref _staging);
         width = Math.Max(width, _stagingWidth);
         height = Math.Max(height, _stagingHeight);
-        var desc = new D3D11_TEXTURE2D_DESC
-        {
-            Width = (uint)width,
-            Height = (uint)height,
-            MipLevels = 1,
-            ArraySize = 1,
-            Format = DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc = new DXGI_SAMPLE_DESC { Count = 1 },
-            Usage = D3D11_USAGE.D3D11_USAGE_STAGING,
-            CPUAccessFlags = (uint)D3D11_CPU_ACCESS_FLAG.D3D11_CPU_ACCESS_READ,
-        };
-        ID3D11Texture2D* staging = null;
-        HResults.Check(_device.Device->CreateTexture2D(&desc, null, &staging), "create the GPU picture's staging texture");
+        HResults.Check(Direct3D.CreateStaging(_device.Device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, out ID3D11Texture2D* staging), "create the GPU picture's staging texture");
         _staging = staging;
         (_stagingWidth, _stagingHeight) = (width, height);
     }
