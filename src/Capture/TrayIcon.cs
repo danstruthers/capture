@@ -10,8 +10,9 @@ namespace Capture;
 
 /// <summary>
 /// The notification-area ("tray") icon (--tray, on unless --no-tray): while the capture client
-/// runs, it shows the person at this PC whether they are being recorded (<see cref="TrayView"/>
-/// says how), and its menu, on a right or left click, pauses, resumes, starts and stops the
+/// runs, it shows the person at this PC whether they are being recorded and who is watching
+/// (<see cref="TrayView"/> says how), with a notification when someone starts watching; and its
+/// menu, on a right or left click, lists who is watching, pauses, resumes, starts and stops the
 /// recording, opens the viewer page, and quits as Ctrl+C would.
 /// <para>
 /// Windows tells a tray icon's clicks to a window, through the message queue of the thread that
@@ -51,6 +52,9 @@ internal sealed unsafe class TrayIcon : IDisposable
     private bool _toldAdded;
     private bool _toldWaiting;
     private bool _inMenu;
+    private long _noticedUpTo; // the highest Watcher.Id a notification has been shown for (TrayView.NoticeFor)
+    private long _talkNoticedUpTo; // the highest TalkBackState.Number a notification has been shown for
+    private IReadOnlyList<Watcher> _watchingBefore = []; // who was watching when last looked (TrayView.NoticeFor)
 
     private TrayIcon(CaptureSession session, Action quit)
     {
@@ -282,7 +286,7 @@ internal sealed unsafe class TrayIcon : IDisposable
         if (!_toldAdded)
         {
             _toldAdded = true;
-            Log.Info("The tray icon shows whether this PC is being recorded; its menu pauses, resumes and quits (--no-tray turns it off).");
+            Log.Info("The tray icon shows whether this PC is being recorded and who is watching; its menu pauses, resumes and quits (--no-tray turns it off).");
         }
     }
 
@@ -324,6 +328,39 @@ internal sealed unsafe class TrayIcon : IDisposable
             NOTIFYICONDATAW data = Data();
             Shell_NotifyIconW((uint)NIM_MODIFY, &data);
         }
+
+        // Someone started watching: a notification, once for each (not again after a pause, say); or
+        // someone started talking back, each time they start.
+        // Another window of someone watching already (a pop-out of the viewer page) is not told of,
+        // now or when the first window closes: whoever is watching is seen, told of or not.
+        TrayNotice? notice = TrayView.NoticeFor(state.Watchers, _noticedUpTo, _talkNoticedUpTo, state.CallersRecorded, _watchingBefore);
+        if (state.Watchers is { Count: > 0 } watchers)
+        {
+            _noticedUpTo = Math.Max(_noticedUpTo, watchers.Max(watcher => watcher.Id));
+            _talkNoticedUpTo = TrayView.TalkSeenUpTo(watchers, _talkNoticedUpTo);
+        }
+
+        _watchingBefore = state.Watchers ?? [];
+        if (notice is { } shown && _added)
+        {
+            Notify(shown);
+        }
+    }
+
+    /// <summary>Shows a notification from the icon (Windows 10 shows it as a toast, and keeps it in the Action Center).</summary>
+    private void Notify(TrayNotice notice)
+    {
+        NOTIFYICONDATAW data = Data();
+        data.uFlags |= (uint)NIF_INFO;
+        data.dwInfoFlags = (uint)NIIF.NIIF_INFO;
+        Span<char> title = data.szInfoTitle;
+        notice.Title.AsSpan(0, Math.Min(notice.Title.Length, title.Length - 1)).CopyTo(title);
+        Span<char> text = data.szInfo;
+        notice.Text.AsSpan(0, Math.Min(notice.Text.Length, text.Length - 1)).CopyTo(text);
+        if (!Shell_NotifyIconW((uint)NIM_MODIFY, &data))
+        {
+            Log.Debug($"The tray icon's notification that someone started watching could not be shown ({LastError()}).");
+        }
     }
 
     /// <summary>The picture for a look, drawn the first time it is needed at the size of the notification area's icons.</summary>
@@ -349,11 +386,16 @@ internal sealed unsafe class TrayIcon : IDisposable
             return;
         }
 
+        // Each item's id is its place in the menu, plus one (0 is no choice): several items can
+        // have the same command, for different callers. The menu is kept as shown, since the state
+        // can change while it is open.
+        IReadOnlyList<TrayMenuItem> items = _shown.Menu;
         int chosen;
         try
         {
-            foreach (TrayMenuItem item in _shown.Menu)
+            for (int i = 0; i < items.Count; i++)
             {
+                TrayMenuItem item = items[i];
                 if (item.SeparatorBefore)
                 {
                     AppendMenuW(menu, (uint)MF.MF_SEPARATOR, 0, null);
@@ -361,7 +403,7 @@ internal sealed unsafe class TrayIcon : IDisposable
 
                 fixed (char* text = item.Text.Replace("&", "&&", StringComparison.Ordinal))
                 {
-                    AppendMenuW(menu, (uint)(MF.MF_STRING | (item.Enabled ? 0 : MF.MF_GRAYED)), (nuint)item.Command, text);
+                    AppendMenuW(menu, (uint)(MF.MF_STRING | (item.Enabled ? 0 : MF.MF_GRAYED) | (item.Checked ? MF.MF_CHECKED : 0)), (nuint)(i + 1), text);
                 }
             }
 
@@ -377,16 +419,29 @@ internal sealed unsafe class TrayIcon : IDisposable
             DestroyMenu(menu);
         }
 
-        if (chosen != 0)
+        if (chosen > 0 && chosen <= items.Count)
         {
-            CarryOut((TrayCommand)chosen);
+            CarryOut(items[chosen - 1]);
         }
     }
 
-    private void CarryOut(TrayCommand command)
+    private void CarryOut(TrayMenuItem item)
     {
-        switch (command)
+        switch (item.Command)
         {
+            case TrayCommand.Mute or TrayCommand.Unmute or TrayCommand.ShowVideo when _session.TalkBack is { } callers:
+                Log.Info($"Tray icon: {item.Text}.");
+                if (item.Command == TrayCommand.ShowVideo)
+                {
+                    callers.ShowVideo(item.Caller);
+                }
+                else
+                {
+                    callers.Mute(item.Caller, item.Command == TrayCommand.Mute);
+                }
+
+                break;
+
             case TrayCommand.OpenViewer when _viewerAddress is not null:
                 Log.Info("Tray icon: opening the viewer page in the browser.");
                 try
@@ -401,13 +456,27 @@ internal sealed unsafe class TrayIcon : IDisposable
 
                 break;
 
+            case TrayCommand.OpenPhone:
+                _session.ShowPhone();
+                break;
+
+            case TrayCommand.CallForHelp:
+                Log.Info("Tray icon: call for help.");
+                _session.CallForHelp();
+                break;
+
+            case TrayCommand.DoNotDisturb:
+                Log.Info($"Tray icon: do not disturb {(item.Checked ? "off" : "on")}.");
+                _session.SetDoNotDisturb(!item.Checked);
+                break;
+
             case TrayCommand.Quit:
                 Log.Info("Tray icon: quit.");
                 _quit();
                 break;
 
             default:
-                if (TrayView.CommandFor(command) is not { } request)
+                if (TrayView.CommandFor(item.Command) is not { } request)
                 {
                     break;
                 }

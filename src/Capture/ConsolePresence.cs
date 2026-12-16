@@ -5,8 +5,9 @@ namespace Capture;
 
 /// <summary>
 /// What the capture client does to this PC's desktop while it runs: the console window's title says
-/// what it is doing, so that it shows even when the window is minimised ("capture: recording · 2
-/// watching · camera on"), and Windows is kept from going to sleep while it records, which would
+/// what it is doing and who watches, so that it shows even when the window is minimised ("capture:
+/// recording · 1 watching: Ada Admin in a browser · camera on"), and Windows is kept from going to
+/// sleep while it records, which would
 /// stop an unattended recording part way (the screens may still turn off).
 /// <para>
 /// Threads: the session's update thread only. Windows wants that, too: a request to stay awake
@@ -28,10 +29,13 @@ internal sealed class ConsolePresence(Action<bool>? keepAwake, Action<string>? s
     /// <summary>Sets the console window's title. It may throw when the process has no console window.</summary>
     public static void SetConsoleTitle(string title) => Console.Title = title;
 
-    /// <summary>The title for what the capture client is doing now.</summary>
-    /// <param name="viewers">How many viewers watch; null without a server.</param>
+    /// <summary>
+    /// The title for what the capture client is doing now: "capture: recording · 2 watching: Ada
+    /// Admin in a browser, Front desk (400001) on a phone · camera on" (and "nobody watching").
+    /// </summary>
+    /// <param name="watchers">Who is watching, in the order they came; null without a server.</param>
     /// <param name="camerasOn">How many cameras are being captured.</param>
-    public static string Title(RecordingState recording, PauseReason? pauseReason, int? viewers, int camerasOn, PrivacyInfo privacy)
+    public static string Title(RecordingState recording, PauseReason? pauseReason, IReadOnlyList<Watcher>? watchers, int camerasOn, PrivacyInfo privacy)
     {
         var parts = new List<string>
         {
@@ -43,9 +47,9 @@ internal sealed class ConsolePresence(Action<bool>? keepAwake, Action<string>? s
             },
         };
 
-        if (viewers is { } watching)
+        if (watchers is not null)
         {
-            parts.Add($"{watching} watching");
+            parts.Add(watchers.Count == 0 ? HowMany(watchers) : $"{HowMany(watchers)}: {string.Join(", ", watchers.Select(watcher => watcher.Describe()))}");
         }
 
         if (CamerasOn(camerasOn) is { } cameras)
@@ -69,6 +73,9 @@ internal sealed class ConsolePresence(Action<bool>? keepAwake, Action<string>? s
 
         return $"capture: {string.Join(" · ", parts)}";
     }
+
+    /// <summary>"nobody watching", "1 watching", "2 watching" and so on.</summary>
+    public static string HowMany(IReadOnlyList<Watcher> watchers) => watchers.Count == 0 ? "nobody watching" : $"{watchers.Count} watching";
 
     /// <summary>"camera on", or "2 cameras on" and so on; null when none is.</summary>
     public static string? CamerasOn(int count) => count switch

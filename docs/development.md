@@ -106,6 +106,33 @@ decoder as it went in), the offer (Opus first, as `opus/48000/2`, then G.711), a
 SIPSorcery peer on 127.0.0.1 in the browser's place, that a session whose browser takes Opus is
 sent Opus packets 960 apart in RTP time, and one whose browser takes only G.711 is sent G.711.
 
+Talking back is tested without this PC's camera or microphone, and without showing a
+window: the decoders on pictures and sounds made in the test (`VideoDecoderTests`: VP8 through
+the shipped libvpx, H.264 through Media Foundation, the YUV conversion; `CallerAudioDecoderTests`:
+a tone through Opus, G.711 and G.722 and back), the mix (`CallerMixTests`), the speakers against a
+stand-in stream (`CallerSpeakersTests`), the windows hidden (`CallerWindowsTests`: one per caller,
+left out of screen capture, closing and Mute), the callers' state on a moved clock
+(`TalkBackCallersTests`), where callers are heard (`CallerPlaybackTests`: a playback device that
+is not recorded, Windows' default first; the default when all are, with the warning), which
+playback devices are recorded with this program's own sound (`AudioDeviceSupervisorTests`), and
+the default playback device recorded without it through process loopback (`ProcessLoopbackTests`,
+the one test that needs this PC's speakers, on Windows 10 21H1 or later). End to end, a stand-in
+browser (`TalkBackWebRtcTests`: the offers' sections, Opus and VP8 to the output, stopping) and a
+stand-in phone (`SipEndpointTests`: answered both ways, PCMU, PCMA and G.722, H.264) send to a
+stand-in output.
+The page's side is in `tests/web/talk-back.test.mjs`.
+
+The phone (R37) is tested against SIPSorcery user agents behind a stand-in SIP server
+(`SipStandIns.cs`: `StandInRegistrar`, `StandInPhone` that calls, `StandInCallee` that is called,
+challenges with 407, rings, plays early media, answers or refuses), with a stand-in output and
+microphone (`FakeMicrophone`). `PhoneLineTests`: what rings and what watches, Do not disturb,
+Decline and missed calls, dialing through the server with its challenge, early media and refusals,
+cancelling, hold both ways, tones, mute, a second call waiting and a third busy, Call for help
+(0, holding the call that is up), and the video
+sent (the camera's live encoder, a screen instead, Camera off). `PhoneViewTests` has what the
+window says and offers for each state; `PhoneWindowTests` works the window, hidden, through its
+own buttons. `TrayViewTests` has the tray's phone items, and who is one watcher in several windows.
+
 Congestion control is tested in layers, on clocks the tests move themselves. The estimate
 (`CongestionControllerTests`): loss and round trips give the expected cuts and growth, the floor
 and the ceiling, and the hysteresis between the full and the reduced streams. The
@@ -283,10 +310,11 @@ src/Capture/              the capture client
                           pipeline (VideoPipeline.cs) and its live encoder for slow networks (LiveEncoder.cs),
                           the GPU path (--gpu-path: GpuPath.cs has its rules; GpuDevice.cs, GpuComposer.cs,
                           GpuPrivacyPainter.cs, GpuNv12Converter.cs, SurfacePool.cs, GpuFrames.cs),
-                          the PAUSED card, redaction boxes and blur
+                          the PAUSED card, redaction boxes and blur; decoders for callers' video (Vp8Decoder.cs,
+                          H264Decoder.cs, YuvToBgra.cs)
   Audio/                  audio devices and their selection (AudioDeviceSupervisor.cs), recording-device and
                           loopback sources, the timeline, the mixer (AudioMixer.cs), the limiter, the
-                          resampler, the garbler, the AAC and Opus encoders
+                          resampler, the garbler, the AAC, Opus and G.722 encoders
   Output/                 the MP4 recorder (Mp4Recorder.cs) and its files (fragmented MP4 written box by box;
                           the usual layout through Media Foundation), event logs (RecordingJournal.cs),
                           names, retention and --copy-to (RecordingOffload.cs), encryption (--encrypt-to:
@@ -295,14 +323,26 @@ src/Capture/              the capture client
                           (ViewerConnection.cs), WebRTC sessions (WebRtcPeer.cs) and RTP, congestion control
                           (CongestionController.cs, VideoPacer.cs, TrackSwitch.cs); the protocol (ViewerProtocol.cs,
                           ViewerMessages.cs, ViewerRequests.cs); tokens and origins (ViewerAccess.cs); the
-                          people file (PeopleList.cs, read again as it changes by PeopleFile.cs)
+                          people file (PeopleList.cs, read again as it changes by PeopleFile.cs); viewers
+                          and phones through a SIP server (SipEndpoint.cs, SipViewerCall.cs, SipPhoneCall.cs);
+                          who is watching, by name, for the person at the PC (Watchers.cs)
+  Phone/                  the SIP account as a phone (PhoneLine.cs, a PhoneCall.cs each): ringing, dialing
+                          (DialString.cs), hold, tones (PhoneTones.cs), the microphone (PhoneMicrophone.cs),
+                          the window (PhoneWindow.cs, drawing PhoneView.cs, with PhonePreview.cs) and
+                          where calls are heard and seen (PhoneOutput.cs)
     Storage/              where --copy-to puts the files: IRecordingStore and a store for each kind
                           (FileSystemStore, S3Store, AzureBlobStore, GcsStore), the --copy-to address
                           (StoreAddress.cs), RecordingStores.cs, which makes the store
+  TalkBack/               callers who talk back (TalkBackCallers.cs, a CallerFeed.cs each): their sound decoded
+                          (CallerAudioDecoder.cs) and played (CallerMix.cs, CallerSpeakers.cs), their video shown
+                          (CallerWindows.cs) on a playback device that is not recorded (CallerPlayback.cs);
+                          CallerOutput.cs puts the speakers and windows together
   Interop/                helpers over TerraFX's declarations: COM, Media Foundation, Direct3D, Core Audio
-                          (Wasapi.cs), display configuration, Win32, HRESULTs
-  wwwroot/                the viewer page (index.html, viewer.js and its modules, protocol.js, cameras.js) and the
-                          overview of several PCs (overview.html, overview.js), built into capture.exe
+                          (Wasapi.cs, and ProcessLoopback.cs: all Windows plays but this program's sound),
+                          display configuration, Win32, HRESULTs
+  wwwroot/                the viewer page (index.html, viewer.js and its modules, protocol.js, cameras.js,
+                          talk-back.js and its panel) and the overview of several PCs (overview.html,
+                          overview.js), built into capture.exe
 tests/Capture.Tests/      unit and round-trip tests, with their stand-ins (Fake*.cs) and helpers
 tests/web/                tests of the page's modules that need no page (node --test)
 tests/EndToEnd.ps1        the capture client and the viewer in headless Edge, driven through every control

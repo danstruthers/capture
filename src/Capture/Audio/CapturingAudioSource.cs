@@ -61,6 +61,9 @@ internal abstract class CapturingAudioSource : IAudioSource
     /// <inheritdoc/>
     public Exception? Failure { get; private set; }
 
+    /// <inheritdoc/>
+    public virtual bool LeavesOutOwnSound => false;
+
     /// <summary>Whether the source is being disposed: a read should return.</summary>
     protected bool Stopping => _stopping;
 

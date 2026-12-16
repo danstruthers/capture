@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace Capture.Interop;
 
 /// <summary>
-/// The parts of libvpx that encoding VP8 takes, from the vpx.dll beside the program (libvpx
+/// The parts of libvpx that encoding and decoding VP8 take, from the vpx.dll beside the program (libvpx
 /// 1.17.0, VP8 only, built for 64-bit Windows with Visual C++ by native/libvpx/build.ps1, with the
 /// C runtime inside it, so it needs nothing but Windows).
 /// <para>
@@ -22,6 +22,12 @@ internal static unsafe partial class Vpx
     /// VPX_EXT_RATECTRL_ABI_VERSION (12). An encoder made with another is refused.
     /// </summary>
     public const int EncoderAbiVersion = 39;
+
+    /// <summary>
+    /// VPX_DECODER_ABI_VERSION of libvpx 1.17: 3 + VPX_CODEC_ABI_VERSION (9). A decoder made with
+    /// another is refused.
+    /// </summary>
+    public const int DecoderAbiVersion = 12;
 
     /// <summary>VPX_IMG_FMT_I420: 8-bit Y, then U and V at half the width and height.</summary>
     public const int ImageFormatI420 = 0x102;
@@ -116,6 +122,22 @@ internal static unsafe partial class Vpx
     [LibraryImport(Library)]
     public static partial int vpx_codec_destroy(CodecContext* ctx);
 
+    /// <summary>vpx_codec_iface_t *vpx_codec_vp8_dx(void): the VP8 decoder.</summary>
+    [LibraryImport(Library)]
+    public static partial nint vpx_codec_vp8_dx();
+
+    /// <summary>vpx_codec_err_t vpx_codec_dec_init_ver(vpx_codec_ctx_t *ctx, vpx_codec_iface_t *iface, const vpx_codec_dec_cfg_t *cfg, vpx_codec_flags_t flags, int ver).</summary>
+    [LibraryImport(Library)]
+    public static partial int vpx_codec_dec_init_ver(CodecContext* ctx, nint iface, DecoderConfig* cfg, int flags, int ver);
+
+    /// <summary>vpx_codec_err_t vpx_codec_decode(vpx_codec_ctx_t *ctx, const uint8_t *data, unsigned int data_sz, void *user_priv, long deadline): a deadline of 0 is as good as it can.</summary>
+    [LibraryImport(Library)]
+    public static partial int vpx_codec_decode(CodecContext* ctx, byte* data, uint size, nint userPriv, int deadline);
+
+    /// <summary>vpx_image_t *vpx_codec_get_frame(vpx_codec_ctx_t *ctx, vpx_codec_iter_t *iter): the pictures decoded, one a call, then null.</summary>
+    [LibraryImport(Library)]
+    public static partial Image* vpx_codec_get_frame(CodecContext* ctx, nint* iter);
+
     /// <summary>const char *vpx_codec_err_to_string(vpx_codec_err_t err).</summary>
     [LibraryImport(Library)]
     public static partial nint vpx_codec_err_to_string(int err);
@@ -155,6 +177,15 @@ internal static unsafe partial class Vpx
         public int init_flags;
         public nint config;
         public nint priv;
+    }
+
+    /// <summary>vpx_codec_dec_cfg_t: how many threads may decode (VP8 uses them only for partitions), and the size, which the stream says anyway.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct DecoderConfig
+    {
+        public uint threads;
+        public uint w;
+        public uint h;
     }
 
     /// <summary>vpx_codec_enc_cfg_t, 504 bytes: an encoder's settings.</summary>

@@ -2,7 +2,8 @@
 // all H.264 or all VP8, and the sound), answering it, and asking for a new one when it fails.
 // After a few failures in a row the window falls back to JPEG pictures over its WebSocket. A
 // browser whose answer turns H.264 down cannot play it: the window takes VP8 instead (or JPEG
-// pictures, when the capture client does not offer VP8).
+// pictures, when the capture client does not offer VP8). A window that talks back also sends its
+// microphone and camera on the session (talk-back-panel.js).
 
 import { answerRefusesH264 } from './codecs.js';
 import { retrySeconds } from './connection-status.js';
@@ -12,6 +13,7 @@ import { offeredModes, restartMessage, STOPPED, usesWebrtc, VIDEO_MODE, VIDEO_MO
 import { invalidate } from './render-scheduler.js';
 import { role } from './role.js';
 import { send, session, Session } from './session.js';
+import { attachTalkBack } from './talk-back-panel.js';
 import { tiles } from './tiles.js';
 import { ownVideoMode, setOwnVideoMode, videoMode } from './watch.js';
 
@@ -160,6 +162,12 @@ export async function acceptOffer(s, offer) {
       }
     }
     invalidate(); // the tiles get their tracks
+
+    // A window that talks back sends its microphone and camera on the sections made for them.
+    await attachTalkBack(peer, offer.sdp);
+    if (s.rtc.peer !== peer) {
+      return;
+    }
 
     await peer.setLocalDescription(await peer.createAnswer());
     if (s.rtc.peer === peer && answerRefusesH264(offer.sdp, peer.localDescription.sdp)) {

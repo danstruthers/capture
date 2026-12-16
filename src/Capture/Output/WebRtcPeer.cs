@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Capture.Audio;
+using Capture.TalkBack;
 using Capture.Video;
 using SIPSorcery.Net;
 using SIPSorceryMedia.Abstractions;
@@ -88,6 +89,13 @@ internal sealed record WebRtcStreamInfo(string Source, int EstimateKbps, bool Re
 /// of the codec it chose. Each video track gets its own payload type, which is what ties the
 /// browser's tracks (known to it by mid) back to the streams.
 /// <para>
+/// A viewer that talks back (<see cref="TalkBackRequest"/>) sends its microphone on the audio track,
+/// which then sends and receives (or only receives, when the capture client has no sound), and its
+/// camera on a video track of its own after the streams', which only receives and takes VP8 or
+/// H.264. What it sends goes to its <see cref="CallerFeed"/>, and nowhere else; a camera frame that
+/// cannot be decoded asks the browser for a key frame (a PLI).
+/// </para>
+/// <para>
 /// An H.264 session carries the stream's own encoder, or its live encoder for slow networks
 /// (<see cref="TrackSwitch"/>, below). A VP8 session carries the stream's one VP8 encoder, whose bit
 /// rate follows the slowest of its VP8 viewers (<see cref="Vp8TargetBps"/>): a VP8 track never
@@ -124,6 +132,9 @@ internal sealed class WebRtcPeer
     private const int TelephoneEventPayloadType = 101; // taken by the audio track, as is WebRtcAudio.OpusPayloadType
     private const int VideoClockRate = 90000;
 
+    /// <summary>The H.264 a viewer's camera may come in: packetization mode 1 (FU-A), Constrained Baseline as browsers send it, any level.</summary>
+    private const string CameraH264Parameters = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f";
+
     /// <summary>A stream (or the sound) not sent for this long no longer counts towards what the viewer receives.</summary>
     private static readonly TimeSpan IdleAfter = TimeSpan.FromSeconds(2);
 
@@ -146,6 +157,8 @@ internal sealed class WebRtcPeer
     // Wakes the pacing thread. Never disposed: a frame sent as the session ends can still set it, and
     // its handle is let go when the peer is collected.
     private readonly AutoResetEvent _paceSignal = new(false);
+    private readonly CallerFeed? _feed;      // where what the viewer sends back goes, if it talks back
+    private readonly int _cameraIndex = -1;  // the viewer's camera's track among the video tracks, if it sends it
     private VideoPacer? _pacer;      // made once connected, with congestion control
     private long _audioSentAt = long.MinValue;
     private bool _offerSent;
@@ -154,6 +167,7 @@ internal sealed class WebRtcPeer
     private volatile bool _connected;
     private volatile bool _pacing;
     private int _ended;
+    private uint _cameraSsrc; // the SSRC the viewer's camera comes with, once it has come
 
     /// <param name="session">The session's number among the viewer's (see <see cref="OfferMessage"/>).</param>
     /// <param name="viewer">Names the viewer in the log.</param>
@@ -166,6 +180,8 @@ internal sealed class WebRtcPeer
     /// </param>
     /// <param name="congestion">Whether, and how, it copes with a slow network; as it is unless given.</param>
     /// <param name="codec">The video codec it offers, alone: H.264 unless given.</param>
+    /// <param name="talkBack">What the viewer sends back on the session: nothing unless given.</param>
+    /// <param name="feed">Where what it sends back goes: needed if it talks back.</param>
     public WebRtcPeer(
         int session,
         IReadOnlyList<EncodedStream> sources,
@@ -176,10 +192,14 @@ internal sealed class WebRtcPeer
         Action<string> signal,
         Action<string, VideoEncoding> requestKeyFrame,
         CongestionSettings? congestion = null,
-        WebRtcVideoCodec codec = WebRtcVideoCodec.H264)
+        WebRtcVideoCodec codec = WebRtcVideoCodec.H264,
+        TalkBackRequest talkBack = default,
+        CallerFeed? feed = null)
     {
         Session = session;
         Codec = codec;
+        TalkBack = feed is null ? default : talkBack;
+        _feed = feed;
         _requestKeyFrame = requestKeyFrame;
         _hasAudio = hasAudio;
         _viewer = viewer;
@@ -189,25 +209,45 @@ internal sealed class WebRtcPeer
         _connection = new RTCPeerConnection(configuration);
 
         int payloadType = FirstVideoPayloadType;
-        foreach (EncodedStream source in sources)
+        int NextPayloadType()
         {
-            VideoFormat format = codec == WebRtcVideoCodec.Vp8
-                ? new VideoFormat(VideoCodecsEnum.VP8, payloadType, VideoClockRate)
-                : new VideoFormat(VideoCodecsEnum.H264, payloadType, VideoClockRate, h264Parameters);
-            var track = new MediaStreamTrack(format, MediaStreamStatusEnum.SendOnly);
-            _connection.addTrack(track);
-            _videos[source.Id] = new VideoTrack(source, track, payloadType);
-            _sourceByPayloadType[payloadType] = source.Id;
+            int taken = payloadType;
             do
             {
                 payloadType++;
             }
             while (payloadType is TelephoneEventPayloadType or WebRtcAudio.OpusPayloadType);
+            return taken;
         }
 
-        if (hasAudio)
+        foreach (EncodedStream source in sources)
         {
-            _connection.addTrack(new MediaStreamTrack(WebRtcAudio.Formats(), MediaStreamStatusEnum.SendOnly));
+            int taken = NextPayloadType();
+            VideoFormat format = codec == WebRtcVideoCodec.Vp8
+                ? new VideoFormat(VideoCodecsEnum.VP8, taken, VideoClockRate)
+                : new VideoFormat(VideoCodecsEnum.H264, taken, VideoClockRate, h264Parameters);
+            var track = new MediaStreamTrack(format, MediaStreamStatusEnum.SendOnly);
+            _connection.addTrack(track);
+            _videos[source.Id] = new VideoTrack(source, track, taken);
+            _sourceByPayloadType[taken] = source.Id;
+        }
+
+        if (hasAudio || TalkBack.Audio)
+        {
+            MediaStreamStatusEnum direction = !TalkBack.Audio ? MediaStreamStatusEnum.SendOnly : hasAudio ? MediaStreamStatusEnum.SendRecv : MediaStreamStatusEnum.RecvOnly;
+            _connection.addTrack(new MediaStreamTrack(WebRtcAudio.Formats(), direction));
+        }
+
+        if (TalkBack.Video)
+        {
+            // The viewer's camera: VP8 first, which every browser sends, then H.264.
+            _cameraIndex = sources.Count;
+            List<VideoFormat> camera =
+            [
+                new VideoFormat(VideoCodecsEnum.VP8, NextPayloadType(), VideoClockRate),
+                new VideoFormat(VideoCodecsEnum.H264, NextPayloadType(), VideoClockRate, CameraH264Parameters),
+            ];
+            _connection.addTrack(new MediaStreamTrack(camera, MediaStreamStatusEnum.RecvOnly));
         }
 
         if (_congestionSettings.Enabled)
@@ -218,7 +258,16 @@ internal sealed class WebRtcPeer
         _connection.onicecandidate += OnIceCandidate;
         _connection.onconnectionstatechange += OnConnectionStateChanged;
         _connection.OnReceiveReportByIndex += (_, _, media, report) => OnRtcpReport(media, report);
+        if (feed is not null && TalkBack.Any)
+        {
+            _connection.OnRtpPacketReceivedByIndex += OnRtpReceived;
+            _connection.OnVideoFrameReceivedByIndex += OnVideoFrameReceived;
+            feed.KeyFrameWanted += AskForCameraKeyFrame;
+        }
     }
+
+    /// <summary>What the viewer sends back on this session: nothing, its microphone, its camera, or both.</summary>
+    public TalkBackRequest TalkBack { get; }
 
     /// <summary>Raised once, when media can flow.</summary>
     public event Action<WebRtcPeer>? Connected;
@@ -606,6 +655,11 @@ internal sealed class WebRtcPeer
     public void Close(string reason)
     {
         StopPacing();
+        if (_feed is not null)
+        {
+            _feed.KeyFrameWanted -= AskForCameraKeyFrame;
+        }
+
         try
         {
             _connection.Close(reason);
@@ -613,6 +667,57 @@ internal sealed class WebRtcPeer
         catch (Exception ex)
         {
             Log.Debug($"Closing the WebRTC connection to {_viewer}: {ex.Message}");
+        }
+    }
+
+    /// <summary>A packet from the viewer: its microphone, which goes to its feed; or its camera, whose SSRC is noted for asking it for key frames. Called on SIPSorcery's thread.</summary>
+    private void OnRtpReceived(int index, System.Net.IPEndPoint from, SDPMediaTypesEnum media, RTPPacket packet)
+    {
+        if (media == SDPMediaTypesEnum.audio && TalkBack.Audio)
+        {
+            WebRtcAudioCodec codec = packet.Header.PayloadType switch
+            {
+                WebRtcAudio.OpusPayloadType => WebRtcAudioCodec.Opus,
+                0 => WebRtcAudioCodec.G711, // PCMU's static payload type
+                _ => WebRtcAudioCodec.None, // comfort noise, a telephone event
+            };
+            if (codec != WebRtcAudioCodec.None)
+            {
+                _feed!.Audio(codec, packet.Payload);
+            }
+        }
+        else if (media == SDPMediaTypesEnum.video && index == _cameraIndex)
+        {
+            _cameraSsrc = packet.Header.SyncSource;
+        }
+    }
+
+    /// <summary>A frame of the viewer's camera, put together from its packets: to its feed. Called on SIPSorcery's thread.</summary>
+    private void OnVideoFrameReceived(int index, System.Net.IPEndPoint from, uint timestamp, byte[] frame, VideoFormat format)
+    {
+        if (index == _cameraIndex)
+        {
+            _feed!.Video(format.Codec, frame);
+        }
+    }
+
+    /// <summary>The viewer's camera could not be decoded: asks its browser for a key frame (a PLI), once its camera has come.</summary>
+    private void AskForCameraKeyFrame()
+    {
+        uint ssrc = _cameraSsrc;
+        if (ssrc == 0 || _cameraIndex < 0 || Volatile.Read(ref _ended) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            VideoStream camera = _connection.VideoStreamList[_cameraIndex];
+            camera.SendRtcpFeedback(new RTCPFeedback(camera.LocalTrack?.Ssrc ?? 0, ssrc, PSFBFeedbackTypesEnum.PLI));
+        }
+        catch (Exception ex)
+        {
+            Log.Debug($"Asking {_viewer} for a key frame of its camera failed: {ex.Message}");
         }
     }
 

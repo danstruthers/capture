@@ -78,7 +78,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
     private readonly BackgroundWork _work = new(); // devices opening and closing
     private readonly object _lock = new();
 
-    private readonly Dictionary<string, DeviceSlot> _devices = new(AudioDevices.IdComparer); // device ID -> how it is doing, while wanted or opening
+    private readonly Dictionary<string, DeviceSlot> _devices = new(AudioDevices.IdComparer); // SlotKey (the device ID) -> how it is doing, while wanted or opening
     private readonly ProblemLog _problems = new();                                           // by device ID or selection entry
     private string[] _selection;
     private Dictionary<string, AudioEntryResolution> _resolved;
@@ -111,7 +111,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
         _openTimeout = openTimeout ?? DefaultOpenTimeout;
         _maxRetryDelay = maxRetryDelay ?? DefaultMaxRetryDelay;
         _selection = AudioSelection.Normalize(selection);
-        _resolved = _resolver.ResolveAll(_selection);
+        _resolved = Resolve(_selection);
         _checkTimer = new Timer(_ => RefreshDevices(), null, Timeout.Infinite, Timeout.Infinite);
     }
 
@@ -178,7 +178,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
             // While active, what was just selected is opened now: if it cannot be, the person is told and nothing changes.
             needed = _active
                 ? [.. added.Select(entry => resolved[entry]).Where(resolution => resolution.CanRecord).Select(resolution => resolution.Device!)
-                    .DistinctBy(device => device.Id, AudioDevices.IdComparer).Where(device => _devices.GetValueOrDefault(device.Id)?.IsOpen != true)]
+                    .DistinctBy(SlotKey, AudioDevices.IdComparer).Where(device => _devices.GetValueOrDefault(SlotKey(device))?.IsOpen != true)]
                 : [];
         }
 
@@ -241,13 +241,43 @@ internal sealed class AudioDeviceSupervisor : IDisposable
                     slot.ForgetRetries();
                 }
 
-                _resolved = _resolver.ResolveAll(_selection);
+                _resolved = Resolve(_selection);
             }
 
             _active = active;
             ReconcileLocked();
             TimeSpan interval = active ? _checkInterval : Timeout.InfiniteTimeSpan;
             _checkTimer.Change(interval, interval);
+        }
+    }
+
+    /// <summary>
+    /// The IDs of the playback devices recorded with all they play, this program's own sound
+    /// included, so that callers who talk back would be recorded if they were played on one: each
+    /// playback device the selection stands for, but the default one's entry recorded without that
+    /// sound, unless Windows could not leave it out after all (<see cref="IAudioSource.LeavesOutOwnSound"/>).
+    /// Said of the selection whether or not it is being recorded now, as it is as soon as anyone
+    /// records or watches.
+    /// </summary>
+    public IReadOnlyList<string> PlaybackRecordedWithOwnSound()
+    {
+        lock (_lock)
+        {
+            var recorded = new List<string>();
+            foreach (AudioEntryResolution resolution in _resolved.Values)
+            {
+                if (resolution.Device is not { Kind: AudioDeviceKind.Output } device || recorded.Contains(device.Id, AudioDevices.IdComparer))
+                {
+                    continue;
+                }
+
+                if (!device.WithoutOwnSound || _devices.GetValueOrDefault(SlotKey(device))?.Source is { LeavesOutOwnSound: false })
+                {
+                    recorded.Add(device.Id);
+                }
+            }
+
+            return recorded;
         }
     }
 
@@ -280,7 +310,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
             }
 
             Dictionary<string, AudioEntryResolution> previous = _resolved;
-            _resolved = _resolver.ResolveAll(_selection);
+            _resolved = Resolve(_selection);
             foreach ((string entry, AudioEntryResolution now) in _resolved)
             {
                 if (AudioSelection.KindOfDefault(entry) is { } kind
@@ -343,10 +373,36 @@ internal sealed class AudioDeviceSupervisor : IDisposable
             : selection;
     }
 
+    /// <summary>
+    /// The key of a device's slot: its ID, marked for a device recorded without this program's own
+    /// sound, which is another stream (process loopback, not the device's own loopback), so that
+    /// switching between the two closes one and opens the other.
+    /// </summary>
+    private static string SlotKey(AudioDeviceInfo device) => device.WithoutOwnSound ? $"{device.Id}|without own sound" : device.Id;
+
+    /// <summary>
+    /// Which device each entry of <paramref name="selection"/> stands for. The default playback
+    /// device's entry is recorded without this program's own sound (<see cref="AudioDeviceInfo.WithoutOwnSound"/>),
+    /// so that callers who talk back are not recorded, unless a playback device is named as well:
+    /// then every playback device is recorded with all it plays, as a named one has to be, so that
+    /// nothing is recorded twice (the default device named by its ID as well, say).
+    /// </summary>
+    private Dictionary<string, AudioEntryResolution> Resolve(IReadOnlyCollection<string> selection)
+    {
+        Dictionary<string, AudioEntryResolution> resolved = _resolver.ResolveAll(selection);
+        bool playbackNamed = resolved.Any(pair => AudioSelection.KindOfDefault(pair.Key) is null && pair.Value.Device?.Kind == AudioDeviceKind.Output);
+        if (!playbackNamed && resolved.TryGetValue(AudioSelection.DefaultOutput, out AudioEntryResolution entry) && entry.Device is { } device)
+        {
+            resolved[AudioSelection.DefaultOutput] = entry with { Device = device with { WithoutOwnSound = true } };
+        }
+
+        return resolved;
+    }
+
     /// <summary>Resolves the selection; throws if an entry that is new in it cannot be recorded.</summary>
     private Dictionary<string, AudioEntryResolution> ResolveRefusingAddedLocked(string[] selection, string[] added)
     {
-        Dictionary<string, AudioEntryResolution> resolved = _resolver.ResolveAll(selection);
+        Dictionary<string, AudioEntryResolution> resolved = Resolve(selection);
         foreach (string entry in added)
         {
             if (!resolved[entry].CanRecord)
@@ -383,7 +439,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
         }
 
         AudioDeviceInfo device = resolved.Device;
-        DeviceSlot? slot = _devices.GetValueOrDefault(device.Id);
+        DeviceSlot? slot = _devices.GetValueOrDefault(SlotKey(device));
         if (slot?.Source is { } source)
         {
             return source.Failure is { } failure
@@ -406,7 +462,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
             {
                 if (resolution.CanRecord)
                 {
-                    wanted.TryAdd(resolution.Device.Id, resolution.Device);
+                    wanted.TryAdd(SlotKey(resolution.Device), resolution.Device);
                 }
             }
         }
@@ -451,7 +507,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
             throw new RefusedException($"{failed.Device.Name} cannot be recorded: {reason}", failed.Task.Exception?.InnerException);
         }
 
-        return opening.ToDictionary(item => item.Device.Id, item => item.Task.Result, AudioDevices.IdComparer);
+        return opening.ToDictionary(item => SlotKey(item.Device), item => item.Task.Result, AudioDevices.IdComparer);
     }
 
     /// <summary>
@@ -501,7 +557,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
 
         foreach (AudioDeviceInfo device in wanted.Values)
         {
-            DeviceSlot slot = SlotLocked(device.Id);
+            DeviceSlot slot = SlotLocked(SlotKey(device));
             if (slot.Source is null && !slot.Opening && !slot.IsWaiting(RetryClock))
             {
                 slot.StartOpening(now);
@@ -511,7 +567,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
             {
                 // Not tried again alongside: another open would most likely hang as well, and leave
                 // another thread stuck in the driver. It is recorded if this one ever returns.
-                _problems.Report(device.Id, $"{device.Name} cannot be recorded: {NotAnsweringReason}. It is recorded if it does.");
+                _problems.Report(SlotKey(device), $"{device.Name} cannot be recorded: {NotAnsweringReason}. It is recorded if it does.");
             }
         }
 
@@ -572,9 +628,9 @@ internal sealed class AudioDeviceSupervisor : IDisposable
         IAudioSource? closeNow = null;
         lock (_lock)
         {
-            DeviceSlot slot = SlotLocked(device.Id);
+            DeviceSlot slot = SlotLocked(SlotKey(device));
             slot.OpeningDone();
-            bool wanted = WantedLocked().ContainsKey(device.Id);
+            bool wanted = WantedLocked().ContainsKey(SlotKey(device));
 
             if (source is not null && wanted && slot.Source is null)
             {
@@ -597,12 +653,12 @@ internal sealed class AudioDeviceSupervisor : IDisposable
             else if (error is not null && wanted)
             {
                 slot.Failed(error.Message, RetryClock);
-                _problems.Report(device.Id, $"{device.Name} cannot be recorded: {error.Message.TrimEnd('.')}. It is tried again from time to time.");
+                _problems.Report(SlotKey(device), $"{device.Name} cannot be recorded: {error.Message.TrimEnd('.')}. It is tried again from time to time.");
             }
 
             if (!wanted && slot.Source is null)
             {
-                _devices.Remove(device.Id);
+                _devices.Remove(SlotKey(device));
             }
         }
 
@@ -629,7 +685,7 @@ internal sealed class AudioDeviceSupervisor : IDisposable
         bool recovered = _problems.Clear(id);
         foreach ((string entry, AudioEntryResolution resolution) in _resolved)
         {
-            recovered |= AudioDevices.IdComparer.Equals(resolution.Device?.Id, id) && _problems.Clear(entry);
+            recovered |= resolution.Device is { } device && AudioDevices.IdComparer.Equals(SlotKey(device), id) && _problems.Clear(entry);
         }
 
         if (recovered)

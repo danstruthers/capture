@@ -1,0 +1,168 @@
+using Capture.Phone;
+
+namespace Capture.Tests;
+
+/// <summary>What the phone window says and offers for each state of the phone (<see cref="PhoneView"/>, R37).</summary>
+public sealed class PhoneViewTests
+{
+    private static readonly PhoneState Idle = new(
+        Registered: true,
+        Number: "400001",
+        DoNotDisturb: false,
+        Calls: [],
+        LastEnded: null,
+        Muted: false,
+        CameraOff: false,
+        Screen: null,
+        Camera: "camera",
+        Screens: ["screen1", "screen2"]);
+
+    private static readonly PhoneCallInfo Talking = new(-1, Incoming: false, "400002", "400002", PhoneCallState.Connected, Sending: "camera", ConnectedAt: 1_000);
+    private static readonly PhoneCallInfo FrontDesk = new(-2, Incoming: true, "400003", "Front desk", PhoneCallState.Ringing);
+
+    [Fact]
+    public void Idle_it_says_its_number_and_whether_it_can_be_called_and_offers_to_call()
+    {
+        PhoneView view = PhoneView.For(Idle, now: 0);
+        Assert.Equal("Phone", view.Title);
+        Assert.Equal("400001 · registered", view.Status);
+        Assert.Empty(view.Calls);
+        Assert.Null(view.Warning);
+        Assert.Equal(new PhoneButton(PhoneCommand.Call, "Call"), view.Call);
+        Assert.Equal(new PhoneButton(PhoneCommand.HangUp, "Hang up", Enabled: false), view.HangUp);
+        Assert.Equal(new PhoneButton(PhoneCommand.CallForHelp, "Call for help"), view.Help);
+        Assert.Null(view.Answer);
+        Assert.Null(view.Decline);
+        Assert.Equal(new PhoneButton(PhoneCommand.Hold, "Hold", Enabled: false), view.Hold);
+        Assert.Equal(new PhoneButton(PhoneCommand.Mute, "Mute", Enabled: false), view.Mute);
+        Assert.Equal(new PhoneButton(PhoneCommand.CameraOff, "Camera off"), view.Camera);
+        Assert.Equal(new PhoneButton(PhoneCommand.ChooseScreen, "Send a screen…"), view.Screen);
+        Assert.False(view.KeysSendTones);
+
+        // Not registered, it can still call out (911 above all); it says it cannot be called.
+        PhoneView away = PhoneView.For(Idle with { Registered = false, DoNotDisturb = true, Camera = null, Screens = [] }, now: 0);
+        Assert.Equal("400001 · not registered: calls cannot reach it · do not disturb", away.Status);
+        Assert.Equal(new PhoneButton(PhoneCommand.Call, "Call"), away.Call);
+        Assert.Equal(new PhoneButton(PhoneCommand.CallForHelp, "Call for help"), away.Help); // the help line, above all
+        Assert.Equal(new PhoneButton(PhoneCommand.CameraOff, "No camera", Enabled: false), away.Camera);
+        Assert.Equal(new PhoneButton(PhoneCommand.ChooseScreen, "Send a screen…", Enabled: false), away.Screen);
+    }
+
+    [Fact]
+    public void A_call_that_rings_can_be_answered_or_declined_and_no_other_placed()
+    {
+        PhoneView view = PhoneView.For(Idle with { Calls = [FrontDesk] }, now: 0);
+        Assert.Equal("Phone: Front desk (400003) is calling", view.Title);
+        Assert.Equal(["Front desk (400003) is calling"], view.Calls);
+        Assert.Equal(new PhoneButton(PhoneCommand.Answer, "Answer"), view.Answer);
+        Assert.Equal(new PhoneButton(PhoneCommand.Decline, "Decline"), view.Decline);
+        Assert.Equal(new PhoneButton(PhoneCommand.Call, "Call", Enabled: false), view.Call);
+        Assert.Equal(new PhoneButton(PhoneCommand.HangUp, "Hang up", Enabled: false), view.HangUp);
+        Assert.Equal(new PhoneButton(PhoneCommand.CallForHelp, "Call for help", Enabled: false), view.Help); // as for any call: answer or decline first
+        Assert.False(view.KeysSendTones);
+    }
+
+    [Fact]
+    public void A_call_placed_says_so_until_it_is_answered_and_can_be_hung_up()
+    {
+        PhoneCallInfo calling = new(-3, Incoming: false, "*9400005", "*9400005", PhoneCallState.Calling);
+        PhoneView view = PhoneView.For(Idle with { Calls = [calling] }, now: 0);
+        Assert.Equal("Phone: calling *9400005", view.Title);
+        Assert.Equal(["Calling *9400005…"], view.Calls);
+        Assert.Equal(new PhoneButton(PhoneCommand.HangUp, "Hang up"), view.HangUp);
+        Assert.Equal(new PhoneButton(PhoneCommand.Call, "Call", Enabled: false), view.Call); // one at a time
+        Assert.Equal(new PhoneButton(PhoneCommand.Hold, "Hold", Enabled: false), view.Hold);
+
+        Assert.Equal(["*9400005 is ringing…"], PhoneView.For(Idle with { Calls = [calling with { Alerting = true }] }, now: 0).Calls);
+    }
+
+    [Fact]
+    public void An_answered_call_says_how_long_it_has_lasted_and_the_dial_pad_sends_tones()
+    {
+        PhoneView view = PhoneView.For(Idle with { Calls = [Talking] }, now: 1_000 + 135_000);
+        Assert.Equal("Phone: 400002", view.Title);
+        Assert.Equal(["400002 · 2:15"], view.Calls);
+        Assert.Equal(new PhoneButton(PhoneCommand.HangUp, "Hang up"), view.HangUp);
+        Assert.Equal(new PhoneButton(PhoneCommand.Hold, "Hold"), view.Hold);
+        Assert.Equal(new PhoneButton(PhoneCommand.Mute, "Mute"), view.Mute);
+        Assert.True(view.KeysSendTones);
+
+        Assert.Equal(["400002 · 1:02:03"], PhoneView.For(Idle with { Calls = [Talking] }, now: 1_000 + 3_723_000).Calls);
+
+        PhoneView quiet = PhoneView.For(Idle with { Calls = [Talking with { Sending = null }], Muted = true, CameraOff = true }, now: 1_000);
+        Assert.Equal(new PhoneButton(PhoneCommand.Unmute, "Unmute"), quiet.Mute);
+        Assert.Equal(new PhoneButton(PhoneCommand.CameraOn, "Camera on"), quiet.Camera);
+    }
+
+    [Fact]
+    public void A_screen_sent_is_named_and_the_camera_can_be_sent_again()
+    {
+        PhoneView view = PhoneView.For(Idle with { Calls = [Talking with { Sending = "screen2" }], Screen = "screen2" }, now: 1_000);
+        Assert.Equal(["400002 · 0:00 · sending Screen 2"], view.Calls);
+        Assert.Equal(new PhoneButton(PhoneCommand.SendCamera, "Send the camera"), view.Screen);
+        Assert.Equal(new PhoneButton(PhoneCommand.SendCamera, "Stop sending the screen"), PhoneView.For(Idle with { Screen = "screen2", CameraOff = true }, now: 0).Screen);
+
+        Assert.Equal("Screen 1", PhoneView.ScreenLabel("screen1"));
+        Assert.Equal("All screens", PhoneView.ScreenLabel("desktop"));
+        Assert.Equal("Part of the screen", PhoneView.ScreenLabel("region"));
+        Assert.Equal("A window", PhoneView.ScreenLabel("window"));
+    }
+
+    [Fact]
+    public void A_call_on_hold_can_be_resumed_and_one_the_other_side_holds_says_so()
+    {
+        PhoneView held = PhoneView.For(Idle with { Calls = [Talking with { OnHold = true, Sending = null }] }, now: 1_000);
+        Assert.Equal(["400002 · 0:00 · on hold"], held.Calls);
+        Assert.Equal(new PhoneButton(PhoneCommand.Resume, "Resume"), held.Hold);
+        Assert.Equal(new PhoneButton(PhoneCommand.HangUp, "Hang up"), held.HangUp);
+        Assert.Equal(new PhoneButton(PhoneCommand.Call, "Call"), held.Call); // another call can be placed while this one waits
+        Assert.Equal(new PhoneButton(PhoneCommand.CallForHelp, "Call for help"), held.Help);
+        Assert.False(held.KeysSendTones);
+
+        PhoneView theirs = PhoneView.For(Idle with { Calls = [Talking with { HeldByOther = true, Sending = null }] }, now: 1_000);
+        Assert.Equal(["400002 · 0:00 · they put you on hold"], theirs.Calls);
+        Assert.Equal(new PhoneButton(PhoneCommand.Hold, "Hold"), theirs.Hold);
+        Assert.False(theirs.KeysSendTones);
+    }
+
+    [Fact]
+    public void A_second_call_waits_and_answering_it_is_offered()
+    {
+        PhoneView view = PhoneView.For(Idle with { Calls = [Talking, FrontDesk] }, now: 1_000);
+        Assert.Equal("Phone: Front desk (400003) is calling", view.Title);
+        Assert.Equal(["400002 · 0:00", "Front desk (400003) is calling (waiting)"], view.Calls);
+        Assert.Equal(new PhoneButton(PhoneCommand.Answer, "Answer"), view.Answer);
+        Assert.Equal(new PhoneButton(PhoneCommand.HangUp, "Hang up"), view.HangUp);
+        Assert.True(view.KeysSendTones);
+
+        // Two answered, one on hold: Hold and Hang up act on the one talked on.
+        PhoneView two = PhoneView.For(Idle with { Calls = [Talking with { OnHold = true, Sending = null }, FrontDesk with { State = PhoneCallState.Connected, ConnectedAt = 1_000 }] }, now: 1_000);
+        Assert.Equal("Phone: Front desk (400003)", two.Title);
+        Assert.Equal(["400002 · 0:00 · on hold", "Front desk (400003) · 0:00"], two.Calls);
+        Assert.Equal(new PhoneButton(PhoneCommand.Hold, "Hold"), two.Hold);
+        Assert.Equal(new PhoneButton(PhoneCommand.HangUp, "Hang up"), two.HangUp);
+        Assert.Equal(new PhoneButton(PhoneCommand.Call, "Call", Enabled: false), two.Call); // every line in use
+        Assert.Equal(new PhoneButton(PhoneCommand.CallForHelp, "Call for help", Enabled: false), two.Help);
+    }
+
+    [Fact]
+    public void How_the_last_call_ended_is_said()
+    {
+        PhoneCallInfo refused = new(-4, Incoming: false, "5551234", "5551234", PhoneCallState.Ended, Ended: "404 Not Found");
+        Assert.Equal(["Call to 5551234: 404 Not Found"], PhoneView.For(Idle with { LastEnded = refused }, now: 0).Calls);
+        Assert.Equal(["Missed call from Front desk (400003)"], PhoneView.For(Idle with { LastEnded = FrontDesk with { State = PhoneCallState.Ended, Ended = "missed" } }, now: 0).Calls);
+        Assert.Equal(["Call from Front desk (400003): declined"], PhoneView.For(Idle with { LastEnded = FrontDesk with { State = PhoneCallState.Ended, Ended = "declined" } }, now: 0).Calls);
+
+        // Under the calls still going.
+        Assert.Equal(["400002 · 0:00", "Call to 5551234: 404 Not Found"], PhoneView.For(Idle with { Calls = [Talking], LastEnded = refused }, now: 1_000).Calls);
+    }
+
+    [Fact]
+    public void While_a_call_is_answered_and_callers_are_recorded_the_window_says_so()
+    {
+        const string Recorded = "Callers are heard on Speakers, which is recorded.";
+        Assert.Equal(Recorded, PhoneView.For(Idle with { Calls = [Talking] }, now: 1_000, Recorded).Warning);
+        Assert.Null(PhoneView.For(Idle with { Calls = [FrontDesk] }, now: 1_000, Recorded).Warning);
+        Assert.Null(PhoneView.For(Idle, now: 1_000, Recorded).Warning);
+    }
+}

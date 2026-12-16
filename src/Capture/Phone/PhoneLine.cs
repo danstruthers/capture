@@ -1,0 +1,712 @@
+using System.Diagnostics;
+using Capture.Audio;
+using Capture.Output;
+using Capture.TalkBack;
+using Capture.Video;
+using SIPSorcery.SIP;
+
+namespace Capture.Phone;
+
+/// <summary>
+/// The capture client as a phone, on its SIP account's number (--sip): one line, which a call to
+/// that number rings at this PC, and which places calls through the SIP server
+/// (<see cref="PhoneCall"/>). The phone window shows it and works it.
+/// <para>
+/// A call from the SIP server the capture client trusts (--sip-trust) that is not to watch
+/// (<see cref="SipEndpoint.WatchHeader"/>) rings here, unless Do not disturb is on, which turns it
+/// away as busy (486). At most <see cref="MaxCalls"/> calls are up at once: a second rings over
+/// the first with a quieter tone, answering it holds the first, and a third is busy.
+/// </para>
+/// <para>
+/// What is said goes from the microphone (<see cref="PhoneDevices.OpenMicrophone"/>, open while a
+/// call is answered) to the call the buttons act on (<see cref="PhoneState.Current"/>); with it
+/// goes the camera's stream, or a screen's instead, from its live encoder, as a phone that
+/// watches gets it. What the other side sends, and the phone's tones, go to
+/// <see cref="PhoneDevices.Output"/>: at this PC the speakers callers who talk back are heard on,
+/// which are not recorded (<see cref="CallerPlayback"/>), and the phone window. Thread-safe.
+/// </para>
+/// </summary>
+internal sealed class PhoneLine : IDisposable
+{
+    /// <summary>The most calls up at once: the one talked on, and one waiting or held.</summary>
+    public const int MaxCalls = 2;
+
+    /// <summary>Who the phone's tones are played as (<see cref="ITalkBackOutput.Play"/>): no call's, and no viewer's.</summary>
+    public const long ToneCaller = long.MinValue;
+
+    /// <summary>
+    /// What Call for help dials: the SIP server sends it to the help line of the capture client's
+    /// group (which queues the caller until a helper answers). To the capture client it is an
+    /// ordinary call.
+    /// </summary>
+    public const string HelpLine = "0";
+
+    private static readonly TimeSpan ToneFrame = TimeSpan.FromMilliseconds(20);
+
+    private readonly SipAccount _account;
+    private readonly SIPTransport _transport;
+    private readonly StreamServer _server;
+    private readonly PhoneDevices _devices;
+    private readonly Func<bool> _registered;
+    private readonly TalkBackCallers _callers;
+    private readonly object _lock = new();
+    private readonly List<PhoneCall> _calls = []; // under _lock, in the order they came
+    private readonly AutoResetEvent _toneChanged = new(false);
+    private PhoneCallInfo? _lastEnded;
+    private bool _doNotDisturb;
+    private bool _muted;
+    private bool _cameraOff;
+    private string? _screen;
+    private long _ids;
+    private IPhoneMicrophone? _microphone; // under _lock: open while a call is answered
+    private Thread? _toneThread;
+    private volatile PhoneTone _tone;
+    private volatile bool _disposed;
+
+    /// <param name="account">The SIP account: its number, and how calls are placed.</param>
+    /// <param name="transport">The transport registered on, which calls go along.</param>
+    /// <param name="server">The server whose streams a call sends, and which is told when what it sends changes.</param>
+    /// <param name="devices">What the phone plays, shows and listens with.</param>
+    /// <param name="registered">Whether the SIP server has the account registered now.</param>
+    public PhoneLine(SipAccount account, SIPTransport transport, StreamServer server, PhoneDevices devices, Func<bool> registered)
+    {
+        _account = account;
+        _transport = transport;
+        _server = server;
+        _devices = devices;
+        _registered = registered;
+        _callers = new TalkBackCallers(devices.Output, label: "Phone");
+    }
+
+    /// <summary>Raised, on the thread that noticed, when anything <see cref="State"/> shows changes.</summary>
+    public event Action? Changed;
+
+    /// <summary>
+    /// Raised with each frame of video a call sends (the stream's live encoding, Annex B), on the
+    /// live encoder's thread: for the phone window's picture of what the other side sees.
+    /// </summary>
+    public event Action<string, EncodedVideoFrame>? VideoSent;
+
+    /// <summary>The phone as it is now.</summary>
+    public PhoneState State
+    {
+        get
+        {
+            EncodedStream[] sources = [.. _server.Sources];
+            lock (_lock)
+            {
+                return new PhoneState(
+                    _registered(),
+                    _account.User,
+                    _doNotDisturb,
+                    [.. _calls.Select(call => call.Info)],
+                    _lastEnded,
+                    _muted,
+                    _cameraOff,
+                    _screen,
+                    CameraOf(sources),
+                    [.. sources.Select(source => source.Id).Where(id => !IsCamera(id))]);
+            }
+        }
+    }
+
+    /// <summary>Whether calls are turned away as busy (486), while calls to watch go through.</summary>
+    public bool DoNotDisturb
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _doNotDisturb;
+            }
+        }
+        set
+        {
+            lock (_lock)
+            {
+                if (_doNotDisturb == value)
+                {
+                    return;
+                }
+
+                _doNotDisturb = value;
+            }
+
+            Log.Info(value ? "Phone: do not disturb: calls are turned away as busy." : "Phone: calls ring again.");
+            Notify();
+        }
+    }
+
+    /// <summary>Whether the microphone is muted: silence is sent in its place.</summary>
+    public bool Muted
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _muted;
+            }
+        }
+        set
+        {
+            lock (_lock)
+            {
+                if (_muted == value)
+                {
+                    return;
+                }
+
+                _muted = value;
+            }
+
+            Notify();
+        }
+    }
+
+    /// <summary>Whether the camera is off: no video is sent, unless a screen is (<see cref="Screen"/>).</summary>
+    public bool CameraOff
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _cameraOff;
+            }
+        }
+        set
+        {
+            lock (_lock)
+            {
+                if (_cameraOff == value)
+                {
+                    return;
+                }
+
+                _cameraOff = value;
+            }
+
+            UpdateSending();
+            Notify();
+        }
+    }
+
+    /// <summary>The stream of the screen sent instead of the camera ("screen2"); null for the camera.</summary>
+    public string? Screen
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _screen;
+            }
+        }
+        set
+        {
+            lock (_lock)
+            {
+                if (_screen == value)
+                {
+                    return;
+                }
+
+                _screen = value;
+            }
+
+            UpdateSending();
+            Notify();
+        }
+    }
+
+    /// <summary>
+    /// Calls <paramref name="typed"/> through the SIP server, unless it is not a number
+    /// (<see cref="DialString"/>) or the phone cannot place a call now: one is being placed, one
+    /// rings here, or every line is in use. A call answered and not on hold is put on hold first.
+    /// </summary>
+    /// <returns>Whether the call is being placed.</returns>
+    public bool Dial(string typed)
+    {
+        if (DialString.Clean(typed) is not { } dialed)
+        {
+            return false;
+        }
+
+        PhoneCall call;
+        PhoneCall[] talking;
+        lock (_lock)
+        {
+            if (_disposed || _calls.Count >= MaxCalls || _calls.Any(other => other.Info.State is PhoneCallState.Calling or PhoneCallState.Ringing))
+            {
+                return false;
+            }
+
+            talking = [.. _calls.Where(other => other.Info is { State: PhoneCallState.Connected, OnHold: false })];
+            long id = NextId();
+            var info = new PhoneCallInfo(id, Incoming: false, dialed, dialed, PhoneCallState.Calling);
+            call = PhoneCall.Outgoing(this, _transport, info, _callers.Join(id, () => info.Name));
+            _calls.Add(call);
+            _lastEnded = null;
+        }
+
+        foreach (PhoneCall other in talking)
+        {
+            Hold(other, true);
+        }
+
+        Log.Info($"Phone: calling {dialed}.");
+        Notify();
+        call.Place(_account, dialed);
+        return true;
+    }
+
+    /// <summary>
+    /// Calls the help line (<see cref="HelpLine"/>), as dialing it would: a call that is up is put
+    /// on hold. False, as for <see cref="Dial"/>, while a call is being placed or rings, or every
+    /// line is in use.
+    /// </summary>
+    public bool CallForHelp()
+    {
+        Log.Info("Phone: calling for help.");
+        return Dial(HelpLine);
+    }
+
+    /// <summary>Answers the call that rings, putting any other call answered on hold first.</summary>
+    public void Answer()
+    {
+        PhoneCall? ringing;
+        PhoneCall[] talking;
+        lock (_lock)
+        {
+            ringing = _calls.FirstOrDefault(call => call.Info.State == PhoneCallState.Ringing);
+            talking = [.. _calls.Where(call => call != ringing && call.Info is { State: PhoneCallState.Connected, OnHold: false })];
+        }
+
+        if (ringing is null)
+        {
+            return;
+        }
+
+        foreach (PhoneCall other in talking)
+        {
+            Hold(other, true);
+        }
+
+        _ = AnswerAsync(ringing);
+    }
+
+    /// <summary>Turns the call that rings away as busy (486).</summary>
+    public void Decline()
+    {
+        PhoneCall? ringing;
+        lock (_lock)
+        {
+            ringing = _calls.FirstOrDefault(call => call.Info.State == PhoneCallState.Ringing);
+        }
+
+        ringing?.Decline();
+    }
+
+    /// <summary>Ends the current call (<see cref="PhoneState.Current"/>): cancels it if it is not answered yet. Another call on hold stays on hold.</summary>
+    public void HangUp() => Current()?.HangUp();
+
+    /// <summary>Puts the current call on hold.</summary>
+    public void Hold()
+    {
+        if (Current() is { } call && call.Info is { State: PhoneCallState.Connected, OnHold: false })
+        {
+            Hold(call, true);
+        }
+    }
+
+    /// <summary>Takes the call on hold off hold (the newest, if two are), putting the one answered and not on hold, if any, on hold first.</summary>
+    public void Resume()
+    {
+        PhoneCall? held;
+        PhoneCall[] talking;
+        lock (_lock)
+        {
+            held = _calls.LastOrDefault(call => call.Info is { State: PhoneCallState.Connected, OnHold: true });
+            talking = [.. _calls.Where(call => call.Info is { State: PhoneCallState.Connected, OnHold: false })];
+        }
+
+        if (held is null)
+        {
+            return;
+        }
+
+        foreach (PhoneCall other in talking)
+        {
+            Hold(other, true);
+        }
+
+        Hold(held, false);
+    }
+
+    /// <summary>Sends a key of the dial pad (0-9, *, #) to the current call, as an RFC 4733 telephone event.</summary>
+    public void SendDigit(char key) => Current()?.SendDigit(key);
+
+    /// <summary>Closes the windows of the other side's video that stopped coming a while ago: called every second or so.</summary>
+    public void Tick() => _callers.Tick();
+
+    /// <summary>The streams a call sends now, each from its live encoder: they have to be captured.</summary>
+    internal IReadOnlyList<string> SourcesSent
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _calls.Select(call => call.Info.Sending).OfType<string>().Distinct()];
+            }
+        }
+    }
+
+    /// <summary>A frame of a stream's live encoding, for the calls that send it. Called on the live encoder's thread.</summary>
+    internal void SendVideo(string sourceId, EncodedVideoFrame frame, VideoEncoding encoding)
+    {
+        PhoneCall[] calls;
+        lock (_lock)
+        {
+            if (_calls.Count == 0)
+            {
+                return;
+            }
+
+            calls = [.. _calls];
+        }
+
+        foreach (PhoneCall call in calls)
+        {
+            call.SendVideo(sourceId, frame, encoding);
+        }
+
+        if (encoding == VideoEncoding.Reduced && calls.Any(call => call.Info.Sending == sourceId))
+        {
+            try
+            {
+                VideoSent?.Invoke(sourceId, frame);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"Phone: showing the video sent failed: {ex.Message}", ex);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A call came from the SIP server, not to watch: it rings, unless Do not disturb is on or
+    /// every line is in use, when it is turned away as busy (486 Busy Here).
+    /// </summary>
+    internal async Task Ring(SIPRequest invite, string? serverName)
+    {
+        string number = ViewerNames.FromCaller(invite) ?? "unknown";
+        string name = serverName ?? ViewerNames.Clean(invite.Header.From?.FromName) ?? number;
+        string? busy = null;
+        PhoneCall? call = null;
+        PhoneCallInfo? info = null;
+        lock (_lock)
+        {
+            if (_disposed)
+            {
+                busy = "the capture client is stopping";
+            }
+            else if (_doNotDisturb)
+            {
+                busy = "do not disturb";
+                _lastEnded = new PhoneCallInfo(NextId(), Incoming: true, number, name, PhoneCallState.Ended, Ended: "not answered: do not disturb");
+            }
+            else if (_calls.Count >= MaxCalls)
+            {
+                busy = "every line is in use";
+            }
+            else
+            {
+                long id = NextId();
+                info = new PhoneCallInfo(id, Incoming: true, number, name, PhoneCallState.Ringing);
+                PhoneCallInfo named = info;
+                call = PhoneCall.Incoming(this, _transport, invite, info, _callers.Join(id, () => named.Name));
+                _calls.Add(call);
+                _lastEnded = null;
+            }
+        }
+
+        if (call is null || info is null)
+        {
+            Log.Info($"Phone: the call from {PhoneCall.Describe(new PhoneCallInfo(0, true, number, name, PhoneCallState.Ended))} was turned away as busy ({busy}).");
+            await _transport.SendResponseAsync(SIPResponse.GetResponse(invite, SIPResponseStatusCodesEnum.BusyHere, busy is "do not disturb" ? "Do Not Disturb" : null));
+            Notify();
+            return;
+        }
+
+        call.Ring();
+        Log.Info($"Phone: {PhoneCall.Describe(info)} is calling.");
+        UpdateTone();
+        Notify();
+    }
+
+    /// <summary>Asks a stream's live encoder for a key frame, for a call that begins to send it or lost it.</summary>
+    internal void RequestKeyFrame(string sourceId) => _server.RequestKeyFrame(sourceId, VideoEncoding.Reduced);
+
+    /// <summary>The SIP server registered the account, or no longer has it registered: the window says so.</summary>
+    internal void OnRegistrationChanged() => Notify();
+
+    /// <summary>A call changed: what is sent and played follows, and the window is told.</summary>
+    internal void OnChanged(PhoneCall call)
+    {
+        UpdateMicrophone(); // a call placed from here is answered
+        UpdateSending();
+        UpdateTone();
+        Notify();
+    }
+
+    /// <summary>A call ended: it is forgotten, and what is sent and played follows.</summary>
+    internal void OnEnded(PhoneCall call, PhoneCallInfo ended)
+    {
+        lock (_lock)
+        {
+            _calls.Remove(call);
+            _lastEnded = ended;
+        }
+
+        Log.Info($"Phone: the call {(ended.Incoming ? "from" : "to")} {PhoneCall.Describe(ended)} ended ({ended.Ended}).");
+        UpdateMicrophone();
+        UpdateSending();
+        UpdateTone();
+        Notify();
+    }
+
+    /// <summary>Hangs up every call, and closes the microphone.</summary>
+    public void Dispose()
+    {
+        PhoneCall[] calls;
+        lock (_lock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            calls = [.. _calls];
+        }
+
+        foreach (PhoneCall call in calls)
+        {
+            call.End("the capture client stopped");
+        }
+
+        _toneChanged.Set();
+        if (_toneThread is { } thread)
+        {
+            Threads.Stop(thread, TimeSpan.FromSeconds(1), "the phone's tones may still be playing");
+        }
+
+        UpdateMicrophone();
+    }
+
+    private async Task AnswerAsync(PhoneCall call)
+    {
+        if (await call.AnswerAsync())
+        {
+            UpdateMicrophone();
+            UpdateSending();
+            UpdateTone();
+            Notify();
+        }
+    }
+
+    /// <summary>Puts a call on hold or takes it off; while it is on hold, what it sends is not played.</summary>
+    private void Hold(PhoneCall call, bool held)
+    {
+        call.Hold(held);
+        _callers.Mute(call.Id, held);
+        UpdateSending();
+        Notify();
+    }
+
+    private PhoneCall? Current()
+    {
+        lock (_lock)
+        {
+            return _calls.FirstOrDefault(call => call.Info.State == PhoneCallState.Calling)
+                ?? _calls.FirstOrDefault(call => call.Info is { State: PhoneCallState.Connected, OnHold: false })
+                ?? _calls.LastOrDefault(call => call.Info.State == PhoneCallState.Connected);
+        }
+    }
+
+    /// <summary>A call's number: negative, so as never to be a viewer's (<see cref="Watcher.Id"/>), whose sound goes to the same speakers.</summary>
+    private long NextId() => -Interlocked.Increment(ref _ids);
+
+    private static bool IsCamera(string id) => id.StartsWith("camera", StringComparison.Ordinal);
+
+    private static string? CameraOf(IEnumerable<EncodedStream> sources) => sources.Select(source => source.Id).FirstOrDefault(IsCamera);
+
+    /// <summary>
+    /// Which stream each call sends: the call talked on (answered, and neither side holding it)
+    /// sends the screen chosen, or else the camera unless it is off; the others send nothing. A
+    /// call that begins to send a stream gets a key frame of it, and the server is told, so that
+    /// the streams sent are captured and encoded.
+    /// </summary>
+    private void UpdateSending()
+    {
+        EncodedStream[] sources = [.. _server.Sources];
+        var changes = new List<(PhoneCall Call, string? Source)>();
+        lock (_lock)
+        {
+            string? video = _screen is { } screen && sources.Any(source => source.Id == screen)
+                ? screen
+                : _cameraOff ? null : CameraOf(sources);
+            PhoneCall? talking = _calls.FirstOrDefault(call => call.Info is { State: PhoneCallState.Connected, OnHold: false, HeldByOther: false });
+            foreach (PhoneCall call in _calls)
+            {
+                string? sending = call == talking ? video : null;
+                if (call.Info.Sending != sending)
+                {
+                    changes.Add((call, sending));
+                }
+            }
+        }
+
+        if (changes.Count == 0)
+        {
+            return;
+        }
+
+        foreach ((PhoneCall call, string? source) in changes)
+        {
+            call.Sending = source;
+            if (source is not null)
+            {
+                RequestKeyFrame(source);
+            }
+        }
+
+        _server.OnPhoneChanged();
+    }
+
+    /// <summary>Opens the microphone while a call is answered, and closes it once none is.</summary>
+    private void UpdateMicrophone()
+    {
+        IPhoneMicrophone? close = null;
+        bool open;
+        lock (_lock)
+        {
+            bool wanted = !_disposed && _calls.Any(call => call.Info.State == PhoneCallState.Connected);
+            open = wanted && _microphone is null;
+            if (!wanted && _microphone is not null)
+            {
+                close = _microphone;
+                _microphone = null;
+            }
+        }
+
+        if (close is not null)
+        {
+            close.Captured -= OnMicrophone;
+            close.Dispose();
+            Log.Debug($"Phone: the microphone ({close.Name}) is closed.");
+        }
+
+        if (!open)
+        {
+            return;
+        }
+
+        IPhoneMicrophone microphone;
+        try
+        {
+            microphone = _devices.OpenMicrophone();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Phone: the microphone could not be opened ({ex.Message}); the other side hears nothing.");
+            return;
+        }
+
+        lock (_lock)
+        {
+            if (_microphone is null && !_disposed && _calls.Any(call => call.Info.State == PhoneCallState.Connected))
+            {
+                _microphone = microphone;
+                microphone.Captured += OnMicrophone;
+                Log.Debug($"Phone: the microphone ({microphone.Name}) is open.");
+                return;
+            }
+        }
+
+        microphone.Dispose(); // opened twice at once, or not wanted by the time it opened
+    }
+
+    /// <summary>20 ms of the microphone: to the call talked on, if any. On the microphone's thread.</summary>
+    private void OnMicrophone(AudioFrame frame)
+    {
+        PhoneCall? talking;
+        bool muted;
+        lock (_lock)
+        {
+            talking = _calls.FirstOrDefault(call => call.Info is { State: PhoneCallState.Connected, OnHold: false, HeldByOther: false });
+            muted = _muted;
+        }
+
+        talking?.SendAudio(frame, muted);
+    }
+
+    /// <summary>Plays the tone that goes with the calls now: a ring, a call waiting, a ringback, or none.</summary>
+    private void UpdateTone()
+    {
+        PhoneTone tone;
+        lock (_lock)
+        {
+            bool talking = _calls.Any(call => call.Info is { State: PhoneCallState.Connected, OnHold: false });
+            tone = _disposed ? PhoneTone.None
+                : _calls.Any(call => call.Info.State == PhoneCallState.Ringing) ? (talking ? PhoneTone.CallWaiting : PhoneTone.Ring)
+                : _calls.Any(call => call.Info is { State: PhoneCallState.Calling, Alerting: true } && !call.HasEarlyMedia) ? PhoneTone.Ringback
+                : PhoneTone.None;
+            if (tone == _tone)
+            {
+                return;
+            }
+
+            _tone = tone;
+            if (tone != PhoneTone.None && _toneThread is null)
+            {
+                _toneThread = new Thread(PlayTones) { IsBackground = true, Name = "phone-tones" };
+                _toneThread.Start();
+            }
+        }
+
+        _toneChanged.Set();
+    }
+
+    /// <summary>The tones' thread: plays the tone of the moment 20 ms at a time, in step with the clock, from its start each time it changes.</summary>
+    private void PlayTones()
+    {
+        while (!_disposed)
+        {
+            PhoneTone tone = _tone;
+            if (tone == PhoneTone.None)
+            {
+                _devices.Output.Silence(ToneCaller);
+                _toneChanged.WaitOne();
+                continue;
+            }
+
+            var clock = Stopwatch.StartNew();
+            for (long frame = 0; !_disposed && _tone == tone; frame++)
+            {
+                _devices.Output.Play(ToneCaller, PhoneTones.Frame(tone, frame));
+                TimeSpan wait = ((frame + 1) * ToneFrame) - clock.Elapsed;
+                if (wait > TimeSpan.Zero)
+                {
+                    _toneChanged.WaitOne(wait);
+                }
+            }
+        }
+
+        _devices.Output.Silence(ToneCaller);
+    }
+
+    private void Notify()
+    {
+        Changed?.Invoke();
+        _server.OnPhoneChanged();
+    }
+}

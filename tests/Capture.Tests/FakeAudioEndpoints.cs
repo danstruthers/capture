@@ -21,6 +21,9 @@ internal sealed class FakeAudioDevice(string id, AudioDeviceKind kind)
     /// <summary>Opening waits until <see cref="FakeAudioEndpoints.OpenAll"/>, like a device that is slow to wake up.</summary>
     public bool HeldBack { get; set; }
 
+    /// <summary>Recorded with this program's own sound even when asked to leave it out, as on a Windows without process loopback.</summary>
+    public bool KeepsOwnSound { get; set; }
+
     /// <summary>The value of every sample it records.</summary>
     public short Level { get; set; }
 }
@@ -44,6 +47,15 @@ internal sealed class FakeAudioEndpoints : IAudioEndpoints
             {
                 return [.. _sources.Where(source => !source.Disposed).Select(source => source.Device.Id).Order()];
             }
+        }
+    }
+
+    /// <summary>Whether the device's open source was asked to leave out this program's own sound; null when it is not open.</summary>
+    public bool? OpenWithoutOwnSound(string id)
+    {
+        lock (_lock)
+        {
+            return _sources.LastOrDefault(source => !source.Disposed && source.Device.Id == id)?.Device.WithoutOwnSound;
         }
     }
 
@@ -172,7 +184,7 @@ internal sealed class FakeAudioEndpoints : IAudioEndpoints
                 throw new InvalidOperationException("Another program is using it.");
             }
 
-            var source = new FakeAudioSource(device, fake.Level, clock);
+            var source = new FakeAudioSource(device, fake.Level, clock) { LeavesOutOwnSound = device.WithoutOwnSound && !fake.KeepsOwnSound };
             if (fake.StopsWhenOpened)
             {
                 source.Failure = new InvalidOperationException("The recording device stopped delivering data.");
@@ -227,6 +239,8 @@ internal sealed class FakeAudioSource : IAudioSource
     }
 
     public Exception? Failure { get; set; }
+
+    public bool LeavesOutOwnSound { get; init; }
 
     public bool Disposed { get; private set; }
 

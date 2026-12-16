@@ -45,6 +45,16 @@
     </section>
 
     <aside class="panel">
+      <section id="talk-back" aria-labelledby="talk-back-title">
+        <h2 id="talk-back-title">Talk back</h2>
+        <p id="talk-back-note" class="note" role="status">Connect to talk back.</p>
+        <video id="talk-back-preview" class="talk-back-preview" playsinline muted hidden aria-label="What you send"></video>
+        <div class="buttons">
+          <button id="talk-back-start" type="button" title="Send your camera and microphone to the person at the capture PC. The browser asks you first; the note below says whether anything you send is recorded." disabled>Talk back</button>
+          <button id="talk-back-stop" type="button" hidden>Stop talking back</button>
+        </div>
+      </section>
+
       <section aria-labelledby="control-title">
         <h2 id="control-title">Remote control</h2>
         <p id="control-note" class="note" role="status">Connect to control the capture client.</p>

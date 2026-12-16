@@ -20,4 +20,10 @@ internal interface IAudioSource : IDisposable
 
     /// <summary>Set if the source stopped by itself (device unplugged, format changed, ...).</summary>
     Exception? Failure { get; }
+
+    /// <summary>
+    /// Whether this program's own sound (callers who talk back) is left out of what it records:
+    /// only a playback device recorded through Windows' process loopback (<see cref="AudioDeviceInfo.WithoutOwnSound"/>).
+    /// </summary>
+    bool LeavesOutOwnSound { get; }
 }

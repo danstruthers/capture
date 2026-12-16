@@ -5,6 +5,8 @@ using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
 using Capture.Audio;
+using Capture.Phone;
+using Capture.TalkBack;
 using Capture.Video;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -116,18 +118,22 @@ internal sealed class StreamServer : IDisposable
     /// <summary>How long stopping the web server waits for requests in progress (a download, say) before it drops them.</summary>
     private static readonly TimeSpan ServerStopTimeout = TimeSpan.FromSeconds(1.5);
 
-    private readonly ConcurrentDictionary<ViewerConnection, byte> _connections = new();
-    private readonly ConcurrentDictionary<SipPhoneCall, byte> _phones = new(); // phones' calls through the SIP server, answered
+    // Each client with the number it came as (_joined): the order the person at this PC is shown them in (Watchers).
+    private readonly ConcurrentDictionary<ViewerConnection, long> _connections = new();
+    private readonly ConcurrentDictionary<SipPhoneCall, long> _phones = new(); // phones' calls through the SIP server, answered
     private readonly object _peopleLock = new(); // Open and OnPeopleChanged, in step
     private readonly ViewerKeyFrames _viewerKeyFrames; // on the clock the peers go by (CongestionSettings.Time)
     private readonly object _stateLock = new();
     private readonly StreamDownsampler _downsampler = new(); // on the mixer's thread only (SendAudio)
     private readonly OpusStreamEncoder _opusEncoder = new(); // likewise
+    private readonly G722StreamEncoder _g722Encoder = new(); // likewise
     private WebApplication? _server;
     private SipEndpoint? _sip;
+    private volatile PhoneLine? _phone; // the SIP account's phone (SipEndpoint.Line), while there is one
     private StreamingState _state;
     private VideoMode _mode;
     private volatile EncodedStream[] _sources = [];
+    private long _joined; // clients numbered so far
 
     /// <summary>Sets the server up; it listens only once <see cref="Start"/> is called.</summary>
     /// <param name="control">What viewers' requests are passed to, and where the state they are sent comes from.</param>
@@ -200,6 +206,26 @@ internal sealed class StreamServer : IDisposable
     /// <summary>Viewers receiving the given stream.</summary>
     public int ViewersOf(string sourceId) => _connections.Keys.Count(connection => connection.Receives(sourceId)) + (State == StreamingState.Streaming ? _phones.Keys.Count(phone => phone.SourceId == sourceId) : 0);
 
+    /// <summary>
+    /// Who is being sent media right now, as <see cref="ViewerCount"/> counts them, in the order they
+    /// came: for the person at this PC. Each viewer by the name of the person in the people file it
+    /// is, or else the name its SIP call gave, or else its address; each phone likewise, or else by
+    /// the name its call gave or its number. Each says whether they are talking back (<see cref="TalkBack"/>).
+    /// </summary>
+    public IReadOnlyList<Watcher> Watchers
+    {
+        get
+        {
+            IEnumerable<Watcher> viewers = _connections
+                .Where(pair => pair.Key.ReceivesAnything)
+                .Select(pair => new Watcher(pair.Value, pair.Key.WatcherName, ViewerKind.Browser, TalkBack.StateOf(pair.Value)));
+            IEnumerable<Watcher> phones = State == StreamingState.Streaming
+                ? _phones.Select(pair => new Watcher(pair.Value, pair.Key.WatcherName, ViewerKind.Phone, TalkBack.StateOf(pair.Value)))
+                : [];
+            return [.. viewers.Concat(phones).OrderBy(watcher => watcher.Id)];
+        }
+    }
+
     /// <summary>Who is connected, by name (null for the shared tokens) and role, in no particular order: for GET /health.</summary>
     public IReadOnlyList<ConnectedClient> ConnectedClients =>
         [.. _connections.Keys.Select(connection => connection.Identity).Concat(_phones.Keys.Select(phone => phone.Identity)).Select(who => new ConnectedClient(who.Name, who.Role))];
@@ -207,10 +233,14 @@ internal sealed class StreamServer : IDisposable
     // Each viewer gets its video in its own mode (ViewerConnection.Mode): the capture client's
     // mode, unless the viewer chose another. So a stream may be wanted as H.264 and as JPEG at once.
 
-    /// <summary>Whether any viewer is being sent this stream as H.264, over WebRTC, now.</summary>
+    /// <summary>
+    /// Whether any viewer is being sent this stream as H.264, over WebRTC, now; or a call of the
+    /// phone sends it, whether viewers are sent anything or not (<see cref="PhoneLine.SourcesSent"/>).
+    /// </summary>
     public bool WantsH264(string sourceId) =>
         _connections.Keys.Any(connection => connection.Mode == VideoMode.H264 && connection.Receives(sourceId))
-        || (State == StreamingState.Streaming && _phones.Keys.Any(phone => phone.SourceId == sourceId)); // a phone's stream comes from its live encoder, fed by the stream's capture
+        || (State == StreamingState.Streaming && _phones.Keys.Any(phone => phone.SourceId == sourceId)) // a phone's stream comes from its live encoder, fed by the stream's capture
+        || (_phone?.SourcesSent.Contains(sourceId) ?? false); // likewise a call's
 
     /// <summary>
     /// What each stream's VP8 encoder should make for the viewers that are sent it as VP8 now: by
@@ -425,6 +455,8 @@ internal sealed class StreamServer : IDisposable
     /// </summary>
     public void SendVideo(string sourceId, EncodedVideoFrame frame, VideoEncoding encoding = VideoEncoding.Full)
     {
+        // The phone's calls, whether viewers are sent anything or not: the person at this PC placed or answered them.
+        _phone?.SendVideo(sourceId, frame, encoding);
         if (State != StreamingState.Streaming)
         {
             return;
@@ -446,27 +478,43 @@ internal sealed class StreamServer : IDisposable
     /// the stream as it is, and for the phones calling through the SIP server, whose video always
     /// comes from it (<see cref="SipPhoneCall.VideoBitrateBps"/>): by stream id, the lowest bit rate
     /// any of them takes of it. A stream none of them receives is not listed. Without congestion
-    /// control, only the phones' streams.
+    /// control, only the phones' streams. The streams the phone's calls send are listed whether
+    /// viewers are sent anything or not, at a phone's bit rate.
     /// </summary>
     public IReadOnlyDictionary<string, int> LiveTargets()
     {
-        if (State != StreamingState.Streaming)
+        Dictionary<string, int> targets = [];
+        if (State == StreamingState.Streaming)
         {
-            return new Dictionary<string, int>();
+            if (Settings.CongestionControl)
+            {
+                targets = Lowest((connection, _) => connection.LiveTargets());
+            }
+
+            // A phone's video always comes from the live encoder, congestion control or not.
+            foreach (SipPhoneCall phone in _phones.Keys)
+            {
+                if (phone.SourceId is { } id)
+                {
+                    AddPhoneTarget(id);
+                }
+            }
         }
 
-        Dictionary<string, int> targets = Settings.CongestionControl ? Lowest((connection, _) => connection.LiveTargets()) : [];
-
-        // A phone's video always comes from the live encoder, congestion control or not.
-        foreach (SipPhoneCall phone in _phones.Keys)
+        foreach (string id in _phone?.SourcesSent ?? [])
         {
-            if (phone.SourceId is { } id && Find(id) is not null)
+            AddPhoneTarget(id);
+        }
+
+        return targets;
+
+        void AddPhoneTarget(string id)
+        {
+            if (Find(id) is not null)
             {
                 targets[id] = targets.TryGetValue(id, out int lowest) ? Math.Min(lowest, SipPhoneCall.VideoBitrateBps) : SipPhoneCall.VideoBitrateBps;
             }
         }
-
-        return targets;
     }
 
     /// <summary>
@@ -545,7 +593,10 @@ internal sealed class StreamServer : IDisposable
             }
         }
 
-        // Phones calling through the SIP server likewise, in the codec each agreed on.
+        // Phones calling through the SIP server likewise, in the codec each agreed on: A-law and
+        // G.722 as well, which phones often prefer.
+        byte[]? aLaw = null;
+        byte[]? g722 = null;
         foreach (SipPhoneCall phone in _phones.Keys)
         {
             switch (phone.AudioCodec)
@@ -559,11 +610,21 @@ internal sealed class StreamServer : IDisposable
                     muLaw ??= MuLaw(samples);
                     phone.SendAudio(WebRtcAudioCodec.G711, muLaw, frame.Timestamp);
                     break;
+                case WebRtcAudioCodec.G711ALaw:
+                    samples ??= _downsampler.Process(frame);
+                    aLaw ??= ALaw(samples);
+                    phone.SendAudio(WebRtcAudioCodec.G711ALaw, aLaw, frame.Timestamp);
+                    break;
+                case WebRtcAudioCodec.G722:
+                    g722 ??= _g722Encoder.Encode(frame);
+                    phone.SendAudio(WebRtcAudioCodec.G722, g722, frame.Timestamp);
+                    break;
             }
         }
     }
 
-    private static byte[] MuLaw(short[] samples)
+    /// <summary>8 kHz samples in G.711 mu-law.</summary>
+    internal static byte[] MuLaw(short[] samples)
     {
         byte[] muLaw = new byte[samples.Length];
         for (int i = 0; i < muLaw.Length; i++)
@@ -572,6 +633,18 @@ internal sealed class StreamServer : IDisposable
         }
 
         return muLaw;
+    }
+
+    /// <summary>8 kHz samples in G.711 A-law.</summary>
+    internal static byte[] ALaw(short[] samples)
+    {
+        byte[] aLaw = new byte[samples.Length];
+        for (int i = 0; i < aLaw.Length; i++)
+        {
+            aLaw[i] = ALawEncoder.LinearToALawSample(samples[i]);
+        }
+
+        return aLaw;
     }
 
     /// <summary>Sends the current state to every viewer.</summary>
@@ -597,6 +670,37 @@ internal sealed class StreamServer : IDisposable
 
     /// <summary>How long a viewer may take to take one message before it is let go (<see cref="ViewerConnection.CloseIfStuck"/>).</summary>
     internal TimeSpan StuckSendLimit { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// The viewers and phones who talk back: what they send is played and shown at this PC, and
+    /// nowhere else. Without an output given (tests, a server without a PC to play on), it is
+    /// decoded and dropped.
+    /// </summary>
+    internal TalkBackCallers TalkBack { get; init; } = new(TalkBackCallers.Nowhere);
+
+    /// <summary>
+    /// What the phone on the SIP account (--sip) plays, shows and listens with (<see cref="PhoneLine"/>);
+    /// without it given (tests, a server without a PC), nothing and silence.
+    /// </summary>
+    internal PhoneDevices Phone { get; init; } = PhoneDevices.None;
+
+    /// <summary>The phone on the SIP account, once it is registering (--sip); null without one.</summary>
+    internal PhoneLine? PhoneLine => _phone;
+
+    /// <summary>The SIP account's phone is there: the streams its calls send are captured, and sent to them.</summary>
+    internal void AttachPhone(PhoneLine phone) => _phone = phone;
+
+    /// <summary>The SIP account's phone is gone.</summary>
+    internal void DetachPhone(PhoneLine phone)
+    {
+        if (_phone == phone)
+        {
+            _phone = null;
+        }
+    }
+
+    /// <summary>The phone's calls, or what they send, changed: the capture is brought in line (<see cref="Changed"/>).</summary>
+    internal void OnPhoneChanged() => Changed?.Invoke();
 
     /// <summary>
     /// Disconnects every viewer and stops listening, giving up after <see cref="StopTimeout"/>: a
@@ -704,8 +808,10 @@ internal sealed class StreamServer : IDisposable
             refusal = Admit(token, who);
             if (refusal is null)
             {
+                long id = Interlocked.Increment(ref _joined);
                 connection = new ViewerConnection(this, socket, who);
-                _connections[connection] = 0;
+                connection.Feed = TalkBack.Join(id, () => connection.WatcherName);
+                _connections[connection] = id;
             }
         }
 
@@ -802,8 +908,9 @@ internal sealed class StreamServer : IDisposable
     /// <summary>
     /// A WebRTC session for a viewer, with a track for each of the current streams in
     /// <paramref name="codec"/>; without congestion control for a viewer on this PC (<see cref="CongestionSettings.For"/>).
+    /// A viewer that talks back sends its microphone, its camera or both on it, to <paramref name="feed"/>.
     /// </summary>
-    internal WebRtcPeer CreatePeer(int session, string viewer, Action<string> signal, bool viewerOnThisPc = false, WebRtcVideoCodec codec = WebRtcVideoCodec.H264)
+    internal WebRtcPeer CreatePeer(int session, string viewer, Action<string> signal, bool viewerOnThisPc = false, WebRtcVideoCodec codec = WebRtcVideoCodec.H264, TalkBackRequest talkBack = default, CallerFeed? feed = null)
     {
         // profile-level-id: the profile, with level 3.1. That level is lower than large streams
         // need, but browsers decode what they are sent whatever level was declared (the end-to-end
@@ -825,7 +932,9 @@ internal sealed class StreamServer : IDisposable
             signal,
             RequestKeyFrame,
             (Settings.Congestion ?? CongestionSettings.Default).For(viewerOnThisPc),
-            codec);
+            codec,
+            talkBack,
+            feed);
     }
 
     /// <summary>
@@ -857,7 +966,9 @@ internal sealed class StreamServer : IDisposable
     /// <summary>A phone's call through the SIP server was answered: it is a client now.</summary>
     internal void AddPhone(SipPhoneCall phone)
     {
-        _phones[phone] = 0;
+        long id = Interlocked.Increment(ref _joined);
+        phone.Feed = TalkBack.Join(id, () => phone.WatcherName);
+        _phones[phone] = id;
         Changed?.Invoke();
     }
 
@@ -869,6 +980,7 @@ internal sealed class StreamServer : IDisposable
             return false;
         }
 
+        phone.Feed?.Dispose();
         Changed?.Invoke();
         return true;
     }

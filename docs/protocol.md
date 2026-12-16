@@ -20,9 +20,9 @@ From the capture client:
 
 | Message | Meaning |
 |---|---|
-| `{"type":"state", "version":"1.0.0+5f1c2a9", "remoteControl":true, "layout":"separate", "recording":{…}, "streaming":{…}, "video":{…}, "sources":[…], "audio":{…}, "camera":{…}, "cameras":{…}, "privacy":{…}, "you":{…}, "webRtc":[…]}` | Current state; sent on connect, on every change and once a second. `version` is what `capture --version` prints. `remoteControl` says whether this client may control the capture: false with `--no-remote-control`, and for a client whose token may only watch (the view-only token, or that of a person whose role is `view`). `you` says who the client is, by its token, and `webRtc` how its streams reach it over WebRTC. |
+| `{"type":"state", "version":"1.0.0+5f1c2a9", "remoteControl":true, "layout":"separate", "recording":{…}, "streaming":{…}, "video":{…}, "sources":[…], "audio":{…}, "camera":{…}, "cameras":{…}, "privacy":{…}, "you":{…}, "webRtc":[…], "talkBack":{…}}` | Current state; sent on connect, on every change and once a second. `version` is what `capture --version` prints. `remoteControl` says whether this client may control the capture: false with `--no-remote-control`, and for a client whose token may only watch (the view-only token, or that of a person whose role is `view`). `you` says who the client is, by its token, `webRtc` how its streams reach it over WebRTC, and `talkBack` whether what a client that talks back sends is recorded. |
 | `{"type":"error","message":"…","request":7,"code":null}` | A request was refused or failed, or a message could not be understood. `message` is written for the person who asked; `request` is the `id` of the request it answers, if that had one. `code` says what kind of error it is: `invalid` (a message this capture client does not understand: not JSON, no type or one it does not know, or a field it cannot take), `webrtc` (a WebRTC session could not be set up; ask for another with `restart`) or `refused` (the connection is not accepted: no token, the wrong one, or too many clients; the capture client closes it next, and trying the same address again will not help). A request that was understood, and then refused or failed, has no `code`. |
-| `{"type":"offer","session":1,"sdp":"…","sources":{"1":"screen1","2":"screen2"}}` | WebRTC offer (H.264 and VP8 mode), with the stream each video section (by `mid`) carries. Its video sections offer H.264 alone in H.264 mode and VP8 alone in VP8 mode (RFC 7741 packetization, a 15-bit picture ID). Reply with the answer. `session` numbers this client's WebRTC sessions; see below. |
+| `{"type":"offer","session":1,"sdp":"…","sources":{"1":"screen1","2":"screen2"}}` | WebRTC offer (H.264 and VP8 mode), with the stream each video section (by `mid`) carries. Its video sections offer H.264 alone in H.264 mode and VP8 alone in VP8 mode (RFC 7741 packetization, a 15-bit picture ID). For a client that talks back (`select`'s `talkBack`), the audio section is `sendrecv` (`recvonly` when the client asked for no sound, or the capture client has none) and, if it sends its camera, one more video section after the streams', `recvonly`, offering VP8 then H.264 and in no `sources`: the client answers them sending its tracks. Reply with the answer. `session` numbers this client's WebRTC sessions; see below. |
 | `{"candidate":"…","sdpMid":"…","sdpMLineIndex":0,"session":1}` | ICE candidate. |
 | `{"type":"close","session":1,"reason":"streaming stopped","failed":false}` | The capture client ended the session: close it. When `failed`, ask for a new one with `restart`. |
 
@@ -40,6 +40,7 @@ The parts of the state:
 | `privacy` | `redactions` (each one's `id`, `kind` (`pci`, `sensitive` or `display`), `left`, `top`, `width`, `height` in desktop pixels, `video` (`blank` or `blur`), `color` (for a blank one: `black`, `white` or `gray`), `audio` (`none`, `mute` or `garble`), `fixed` for those set with `--redact` or kept by a privacy rule, which cannot be changed, and `rule`, the privacy rule that keeps one over a window (null for the others); those set with `--redact` first, then the rules', then the others oldest first: the order they are painted in), `screens` (the screens paused on their own: `screen`, its number, and `reason`), `camera` (why the cameras, every one of them together, are paused on their own, or null), `microphone` and `speakers` (why each is paused on its own, or null), `audio` (what the redactions do to the sound now: `none`, `mute` or `garble`; muting wins). See [Privacy](../README.md#privacy). |
 | `you` | `name` (the person in the capture client's people file whose token the client gave; null for a shared token, and when none is needed) and `role` (`control`, or `view`: what the token lets it do; `remoteControl` says whether it may control now). Each client is sent its own. A person's name or role can change while connected, when the people file changes; a client whose person was taken out of the file, or whose role went down, is disconnected. |
 | `webRtc` | For a client with a WebRTC session, how each stream it receives reaches it (see [On a slow network](../README.md#on-a-slow-network)), one entry per stream: `source` (the stream's id), `codec` (`h264` or `vp8`), `estimateKbps` (the stream's share of what the client's network is reckoned to take), `reduced` (in H.264, whether it is sent from a second encoder, at a lower bit rate and perhaps size or frame rate, because the network cannot take it as it is recorded; in VP8, whether the stream's VP8 encoder, which follows the slowest of its VP8 clients, runs below the stream's own bit rate), and the `width`, `height`, `frameRate` and `bitrateKbps` of what is sent. Each client is sent its own. `null` for a client without a WebRTC session, for one on the capture PC itself (which gets no congestion control), and when the capture client runs with `--no-congestion-control`. |
+| `talkBack` | `recordedOn`: the name of the playback device the capture PC plays callers' sound on, when that device is recorded with all it plays, so that what a client talking back says is recorded and other viewers hear it (every playback device is recorded; see [Talking back](../README.md#talking-back)); `null` while callers are not recorded, as they are not meant to be. The viewer page tells whoever talks back. |
 
 Each entry of `audio.devices`:
 
@@ -55,7 +56,7 @@ To the capture client:
 
 | Message | Meaning |
 |---|---|
-| `{"type":"select","sources":["screen1"],"audio":true,"video":"jpeg"}` | Which streams this client wants, whether it wants sound, and how it gets its video: `"h264"` or `"vp8"` (WebRTC; VP8 for a browser that cannot play H.264, refused where the capture client cannot encode VP8, which `video.modes` says) or `"jpeg"` (pictures over the WebSocket) for this client alone, or `null` (or no `video`) for the capture client's video mode. A change between H.264 and VP8 replaces the client's WebRTC session with one in the other codec. Optionally `"maxFps":1` (0.1 to 60): at most that many JPEG pictures of each stream a second, each the newest there is when its turn comes (the overview of several PCs asks for one); without it, or `null`, every picture. It does not limit H.264 over WebRTC, and the capture client still encodes its JPEG pictures at the screens' frame rate for whichever client wants the most. Each `select` says it again. Until a client says, it gets everything, in the capture client's mode. Allowed even when remote control is off. |
+| `{"type":"select","sources":["screen1"],"audio":true,"video":"jpeg"}` | Which streams this client wants, whether it wants sound, and how it gets its video: `"h264"` or `"vp8"` (WebRTC; VP8 for a browser that cannot play H.264, refused where the capture client cannot encode VP8, which `video.modes` says) or `"jpeg"` (pictures over the WebSocket) for this client alone, or `null` (or no `video`) for the capture client's video mode. A change between H.264 and VP8 replaces the client's WebRTC session with one in the other codec. Optionally `"maxFps":1` (0.1 to 60): at most that many JPEG pictures of each stream a second, each the newest there is when its turn comes (the overview of several PCs asks for one); without it, or `null`, every picture. It does not limit H.264 over WebRTC, and the capture client still encodes its JPEG pictures at the screens' frame rate for whichever client wants the most. Optionally `"talkBack":{"audio":true,"video":true}`: the client talks back, sending its microphone, its camera or both over WebRTC, to be played and shown at the capture PC and nowhere else; without it, or `null`, it sends nothing. A change of `talkBack` replaces the client's WebRTC session with one that takes what it sends (below). Each `select` says it again. Until a client says, it gets everything, in the capture client's mode. Allowed even when remote control is off. |
 | `{"type":"command","target":"recording","action":"start","id":7}` | `target`: `recording` or `streaming`; `action`: `start`, `stop`, `pause`, `resume`. Pausing a recording can say why: `"reason":"pci"` (`manual`, the default, `pci`, `privacy` or `break`); see [Pauses](../README.md#pauses). `"action":"mark"` on the recording puts a marker in its event logs, with an optional `"label"` (at most 200 characters). The targets `screen` (with `"screen":2`, its number), `camera` (every camera together), `microphone` and `speakers` pause and resume just that, also with a reason: `{"type":"command","target":"screen","screen":2,"action":"pause","reason":"pci"}`; see [Paused on their own](../README.md#paused-on-their-own). |
 | `{"type":"redact","action":"add","kind":"pci","left":100,"top":80,"width":400,"height":120,"id":9}` | Hides an area: `kind` is `pci`, `sensitive` (both also do something to the sound) or `display`; the area is in desktop pixels, or with `"screen":2` relative to that screen, or with `screen` alone all of it; `"screen":"all"` is every screen. `video` is `blank` (the default; `color` `black`, the default, `white` or `gray`) or `blur`; `audio`, for `pci` and `sensitive` only, is `mute` (the default) or `garble`. The area is cut to the screens being captured, and refused if less than 4 pixels each way of it is on them. `"action":"update"` with `"redaction":<id>` moves or resizes one (a new area or screen) or changes any of `kind`, `video`, `color` and `audio`; `"action":"remove"` with `"redaction":<id>` ends one; `"action":"clear"` ends all but those set with `--redact`, which cannot be changed. The new redaction is in the next state, with the highest `id`. |
 | `{"type":"configure","frameRate":15,"id":8}` | Also `"layout":"separate"\|"desktop"` (refused when the capture client captures a region or a window), `"videoMode":"h264"\|"vp8"\|"jpeg"` (`vp8` refused where the capture client cannot encode VP8), `"camera":"<id from camera.devices>"\|"none"` (`false` or `null` mean `none` too) and `"cameraFrameRate":15` for the first camera, `"cameras":[…]` for any camera (below), `"bitrateKbps":2500` (100-100000, or 0 to work it out for each stream again), `"jpegQuality":40` (1-100), `"audioDevices":["default-input","{0.0.0.00000000}.{…}"]` (exactly the devices to record) and `"audioSource":"microphone"\|"desktop"\|"both"\|"none"` (shorthand for the default devices). Every setting is checked before any is applied, against what there is too (audio on, the cameras and audio devices connected, the screens there): a request that cannot be carried out changes nothing, and its error names the setting (for a camera, its stream id: `camera2: …`). They are applied in this order: frame rate, bit rate and JPEG quality, cameras, video mode, layout, audio; only a device that fails as it is opened can leave the ones before it applied. |
@@ -83,7 +84,8 @@ that follows it). A change of streams sends a new offer only to the clients that
 that is new or was replaced; a client that later selects such a stream gets a new offer then.
 
 A `select` whose `sources` is not a list of stream ids, whose `audio` is not `true` or `false`,
-whose `video` is not `h264`, `vp8`, `jpeg` or `null`, or whose `maxFps` is not a number from 0.1 to 60,
+whose `video` is not `h264`, `vp8`, `jpeg` or `null`, whose `maxFps` is not a number from 0.1 to 60,
+or whose `talkBack` is not an object whose `audio` and `video` are `true` or `false` (or `null`),
 is refused with an `invalid` error. Both sides
 ignore fields they do not know, except that `configure` refuses a setting it does not know, so
 that a mistyped one changes nothing. A field that is `null` counts as not given, except where
@@ -114,7 +116,7 @@ an `X-Capture-Token` header, and what would be the rest of the WebSocket address
 The capture client answers `200` with its side of the connection, its candidates in the SDP. Or it
 refuses the call before answering, with the reason phrase written for the person: `403` without
 one of its tokens, `486` when it has as many clients as it takes, `488` for an offer without a data
-channel (without one, a phone's plain RTP offer: below). With `--sip-trust`, a call without the header is let in to watch (the SIP server has decided it may call), and any INVITE or OPTIONS that does not come from the server, from its address and port over the transport registered on, is refused with `403`. Once the client opens a data channel labelled `viewer` on the answered call, everything
+channel (without one, a phone's plain RTP offer: below). With `--sip-trust`, a call from the server without the header is let in to watch (the SIP server has decided it may call) if it offers a data channel or carries `X-Capture-Watch: 1`; any other is a call to the capture client's own phone, which rings (below). Any INVITE or OPTIONS that does not come from the server, from its address and port over the transport registered on, is refused with `403`. Such a server can name the caller, for the person at the capture PC, in an `X-Capture-Viewer` header: a display string, percent-encoded UTF-8 in the characters `encodeURIComponent` leaves (`A-Z a-z 0-9 - _ . ! ~ * ' ( )` and `%`), as in `X-Capture-Viewer: Front%20desk%20(400001)`. The capture client decodes it and reads nothing else into it. It ignores the header without `--sip-trust`, and when it is empty, malformed (another character, a `%` without two hex digits, bytes that are not UTF-8), longer than 4096 characters, or there is more than one; the caller is then named by the user of its From address, or else "Someone". The name is shown as plain text, on one line, at most 100 characters. Once the client opens a data channel labelled `viewer` on the answered call, everything
 above happens over it: text messages are the same JSON, and binary ones the same framing. The
 channel carries the state, the requests, and the signaling of the media sessions, whose video and
 sound go in sessions of their own as for any client. A message larger than the client's
@@ -125,11 +127,45 @@ the connection closing ends it too, as does the capture client letting the clien
 [`SipEndpoint.cs`](../src/Capture/Output/SipEndpoint.cs) the capture client's.
 
 A phone's call, as a PBX bridges one, offers plain RTP (`RTP/AVP`) sound, and maybe video, instead
-of a data channel; the token comes in the same header. The capture client answers with Opus or
-G.711 mu-law sound and, if the offer takes H.264, one H.264 video track (packetization mode 1,
+of a data channel; the token comes in the same header, and its name in `X-Capture-Viewer` (else
+its number, from the From address). The capture client answers with Opus, G.711 (mu-law or
+A-law) or G.722 sound, as the offer allows (G.722 with its 8 kHz RTP clock, 160 bytes
+every 20 ms), and, if the offer takes H.264, one H.264 video track (packetization mode 1,
 `profile-level-id=42e01f`). The track carries the stream named by `select` in `X-Capture-Query`,
-or else the first screen, from that stream's live encoder. It sends media and never uses what the
-phone sends, but a PLI or FIR asking for a key frame.
+or else the first screen, from that stream's live encoder. Both are `sendrecv` (the video
+`recvonly` when there is no stream to send): the call is two-way, and what the phone sends (its
+sound in any of those codecs, its camera in H.264) is played and shown at the capture PC and
+nowhere else. A frame of its camera that cannot be decoded gets a PLI.
+
+### The capture client's phone
+
+The SIP account is a phone too (R37). With `--sip-trust`, an INVITE from the server that offers
+plain RTP sound and carries neither `X-Capture-Watch` nor `X-Capture-Token` is a phone call: the
+capture client answers `180 Ringing` at once and rings at the PC. The person there answers it
+(`200` with an answer of G.722, G.711 mu-law or A-law, or Opus, and H.264 if offered, as for a
+phone that watches) or declines it (`486 Busy Here`). It is also turned away with `486` while Do
+not disturb is on (reason phrase `Do Not Disturb`), or while two calls are going on already. A
+`CANCEL` ends it as a missed call. The caller is named by `X-Capture-Viewer`, as above, or else by
+the From display name, or else its number. The server marks a call to watch with
+`X-Capture-Watch: 1` (it adds it to the token calls of viewer pages and to the `*9` calls it
+bridges from phones, and strips it from anything a phone sends); a viewer page's call, which offers
+a data channel, is to watch with or without it.
+
+Calls it places are INVITEs to `sip:<dialed>@<server>` (`#` as `%23`), From its own address of
+record, sent over the connection it registered on. It answers a `401` or `407` with the account's
+user and password (`--sip-password`). The offer is `RTP/AVP` sound (G.722, PCMU, PCMA, Opus, and
+`telephone-event`) and H.264 video (payload type 96, `packetization-mode=1`,
+`profile-level-id=42e01f`), both `sendrecv`. **Call for help** calls `sip:0@<server>`, which the
+server sends to the help line of the capture client's group. A `183` with SDP is early media, and is played; a
+`180` without it plays a ringback tone at the PC. A final refusal ends the call and is shown as
+its status and reason phrase (`404 Not Found`).
+
+In a call, either side can hold it with a re-INVITE: the capture client sends `a=sendonly` to
+hold and `a=sendrecv` to resume, and takes `sendonly` or `inactive` from the other side as being
+held, sending nothing until it is resumed. The dial pad's keys go as RFC 4733 telephone events
+(0–9, `*` as 10, `#` as 11) on the sound's RTP. Video is sent only on the call talked on (answered,
+held by neither side), from the stream's live encoder: the first camera on, or a screen the person
+chose. The PLI and FIR in the other side's RTCP ask for a key frame.
 
 ## HTTP control requests
 

@@ -28,6 +28,14 @@ internal sealed record AudioDeviceInfo(string Id, string Name, AudioDeviceKind K
 
     /// <summary>Its number in <see cref="AudioDevices.Enumerate"/> (and --list-devices), from 1; 0 for a device looked up by ID.</summary>
     public int Number { get; init; }
+
+    /// <summary>
+    /// Whether it is to be recorded without this program's own sound, the sound of callers who talk
+    /// back: through Windows' process loopback, which records all Windows plays but that sound.
+    /// Only the default playback device's entry asks for it, and only while no playback device is
+    /// named as well (<see cref="AudioDeviceSupervisor"/>), so that nothing is recorded twice.
+    /// </summary>
+    public bool WithoutOwnSound { get; init; }
 }
 
 /// <summary>
@@ -145,6 +153,9 @@ internal static unsafe class AudioDevices
     /// <summary>The ID of Windows' default device of a kind, or null when there is none.</summary>
     public static string? GetDefaultId(AudioDeviceKind kind) => WithEnumerator(enumerator => GetDefaultId(enumerator, kind));
 
+    /// <summary>The ID of Windows' default communications device of a kind (a headset's, often, for calls), or null when there is none.</summary>
+    public static string? GetDefaultCommunicationsId(AudioDeviceKind kind) => WithEnumerator(enumerator => GetDefaultId(enumerator, kind, ERole.eCommunications));
+
     /// <summary>
     /// A device by its number in <see cref="Enumerate"/> or by its name or part of it. A name is
     /// looked for among the connected devices first, then among those that are unplugged or
@@ -172,12 +183,12 @@ internal static unsafe class AudioDevices
     internal static AudioDeviceInfo? FindByName(IReadOnlyList<AudioDeviceInfo> devices, string selector) =>
         DeviceLookup.ByIdOrName(devices, selector, device => device.Id, device => device.Name, "audio devices", "the device number");
 
-    /// <summary>eConsole: the device Windows' sound settings call the default.</summary>
-    private static string? GetDefaultId(IMMDeviceEnumerator* enumerator, AudioDeviceKind kind)
+    /// <summary>eConsole, unless another role is given: the device Windows' sound settings call the default.</summary>
+    private static string? GetDefaultId(IMMDeviceEnumerator* enumerator, AudioDeviceKind kind, ERole role = ERole.eConsole)
     {
         EDataFlow dataFlow = kind == AudioDeviceKind.Input ? EDataFlow.eCapture : EDataFlow.eRender;
         IMMDevice* device = null;
-        if (enumerator->GetDefaultAudioEndpoint(dataFlow, ERole.eConsole, &device).FAILED)
+        if (enumerator->GetDefaultAudioEndpoint(dataFlow, role, &device).FAILED)
         {
             return null; // E_NOTFOUND: there are no devices of this kind
         }
@@ -222,6 +233,8 @@ internal static unsafe class AudioDevices
 
     private sealed class SystemEndpoints : IAudioEndpoints
     {
+        private int _toldWhole; // whether the log has said that the default playback device is recorded whole after all
+
         /// <inheritdoc/>
         public string? GetDefaultId(AudioDeviceKind kind) => AudioDevices.GetDefaultId(kind);
 
@@ -229,8 +242,38 @@ internal static unsafe class AudioDevices
         public AudioDeviceInfo? Get(string id) => AudioDevices.Get(id);
 
         /// <inheritdoc/>
-        public IAudioSource Open(AudioDeviceInfo device, MediaClock clock) =>
-            device.Kind == AudioDeviceKind.Input ? new RecordingDeviceSource(device, clock) : new LoopbackSource(device, clock);
+        /// <remarks>
+        /// A playback device to be recorded without this program's own sound that cannot be (an older
+        /// Windows) is recorded whole instead, rather than not at all: its source says so
+        /// (<see cref="IAudioSource.LeavesOutOwnSound"/>), and callers who talk back are then played
+        /// on another playback device if there is one (<see cref="TalkBack.CallerPlayback"/>).
+        /// </remarks>
+        public IAudioSource Open(AudioDeviceInfo device, MediaClock clock)
+        {
+            if (device.Kind == AudioDeviceKind.Input)
+            {
+                return new RecordingDeviceSource(device, clock);
+            }
+
+            if (device.WithoutOwnSound)
+            {
+                try
+                {
+                    return new LoopbackSource(device, clock);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    if (Interlocked.Exchange(ref _toldWhole, 1) == 0)
+                    {
+                        Log.Warn($"{device.Name} is recorded with all it plays, callers who talk back included: Windows cannot leave this program's own sound out ({ex.Message.TrimEnd('.')}).");
+                    }
+
+                    return new LoopbackSource(device with { WithoutOwnSound = false }, clock);
+                }
+            }
+
+            return new LoopbackSource(device, clock);
+        }
 
         /// <inheritdoc/>
         public IReadOnlyList<AudioDeviceInfo> List() => AudioDevices.Enumerate();

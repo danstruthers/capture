@@ -13,6 +13,7 @@ import { isSipAddress, SipSocket } from './sip-socket.js';
 import { closeSocketMedia, handleMedia } from './socket-media.js';
 import { applyState } from './state-changes.js';
 import { clearStats, pollStats } from './stats-panels.js';
+import { stopTalkingBack } from './talk-back-panel.js';
 import { tiles } from './tiles.js';
 import { closePopouts, ownVideoMode, videoMode } from './watch.js';
 import { acceptOffer, clearWebrtcFailure, closePeer, webrtcFailed } from './webrtc.js';
@@ -301,6 +302,7 @@ export function wireConnection() {
     event.preventDefault();
     if (session || link.timer) {
       log('Disconnected');
+      stopTalkingBack('disconnected'); // the camera and microphone go back to the browser
       link.problem = null;
       stopConnecting();
     } else {

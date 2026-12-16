@@ -49,3 +49,20 @@ test('a browser that cannot play h264 takes vp8 for itself while the capture cli
   assert.equal(vp8InsteadOf(stateWith('h264', ['h264', 'jpeg']), false), null); // libvpx missing on the capture pc
   assert.equal(vp8InsteadOf({ video: { mode: 'h264' } }, false), null); // a capture client that does not say offers no vp8
 });
+
+test('the section for the camera of a page that talks back is not taken for the video it watches', () => {
+  // The capture client's offer: its streams in VP8, and a section that receives the page's camera in VP8 or H.264.
+  const withCamera = (watched, camera) => ['v=0',
+    'm=video 9 UDP/TLS/RTP/SAVPF 96', 'a=mid:1', `a=${watched}`, 'a=rtpmap:96 VP8/90000',
+    'm=video 9 UDP/TLS/RTP/SAVPF 97 98', 'a=mid:2', `a=${camera}`, 'a=rtpmap:97 VP8/90000', 'a=rtpmap:98 H264/90000'].join('\r\n');
+  const vp8Offer = withCamera('sendonly', 'recvonly');
+  assert.deepEqual(videoCodecs(vp8Offer, 'recvonly'), ['vp8']);
+  assert.equal(answerRefusesH264(vp8Offer, withCamera('recvonly', 'sendonly')), false, 'a VP8 offer, whatever the camera takes');
+
+  // An H.264 offer whose answer takes H.264 for the streams, though the camera goes in VP8.
+  const h264Offer = withCamera('sendonly', 'recvonly').replace('96 VP8', '96 H264');
+  const answer = ['v=0', 'm=video 9 UDP/TLS/RTP/SAVPF 96', 'a=mid:1', 'a=recvonly', 'a=rtpmap:96 H264/90000',
+    'm=video 9 UDP/TLS/RTP/SAVPF 97', 'a=mid:2', 'a=sendonly', 'a=rtpmap:97 VP8/90000'].join('\r\n');
+  assert.equal(answerRefusesH264(h264Offer, answer), false);
+  assert.equal(answerRefusesH264(h264Offer, answer.replace('96 H264', '96 VP8').replace('UDP/TLS/RTP/SAVPF 96', 'UDP/TLS/RTP/SAVPF 96')), true);
+});

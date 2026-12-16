@@ -29,28 +29,41 @@ function browserCapabilities() {
 
 /**
  * The video codecs an SDP description takes, in lower case, each once: those of the rtpmap lines
- * of its video sections, leaving out a section turned down (port 0).
+ * of its video sections, leaving out a section turned down (port 0) and, if <skip> is given, those
+ * of that direction (the section a page that talks back sends its camera on is no video it watches).
  */
-export function videoCodecs(sdp) {
+export function videoCodecs(sdp, skip = null) {
   const codecs = new Set();
-  let taken = false;
+  const sections = [];
+  let section = null;
   for (const line of (sdp ?? '').split(/\r?\n/)) {
     if (line.startsWith('m=')) {
       const [, port] = line.split(' ');
-      taken = line.startsWith('m=video') && port !== '0';
-    } else if (taken && line.startsWith('a=rtpmap:')) {
+      section = { taken: line.startsWith('m=video') && port !== '0', direction: 'sendrecv', names: [] };
+      sections.push(section);
+    } else if (section && /^a=(sendrecv|sendonly|recvonly|inactive)$/.test(line.trim())) {
+      section.direction = line.trim().slice(2);
+    } else if (section && line.startsWith('a=rtpmap:')) {
       const name = line.split(' ')[1]?.split('/')[0];
       if (name) {
-        codecs.add(name.toLowerCase());
+        section.names.push(name.toLowerCase());
       }
+    }
+  }
+  for (const { taken, direction, names } of sections) {
+    if (taken && direction !== skip) {
+      names.forEach((name) => codecs.add(name));
     }
   }
   return [...codecs];
 }
 
-/** Whether an answer to an offer of H.264 turned H.264 down: the browser cannot play it. */
+/**
+ * Whether an answer to an offer of H.264 turned H.264 down: the browser cannot play it. The camera
+ * of a page that talks back (a section the capture client only receives on) does not count.
+ */
 export function answerRefusesH264(offerSdp, answerSdp) {
-  return videoCodecs(offerSdp).includes(VIDEO_MODE.h264) && !videoCodecs(answerSdp).includes(VIDEO_MODE.h264);
+  return videoCodecs(offerSdp, 'recvonly').includes(VIDEO_MODE.h264) && !videoCodecs(answerSdp, 'sendonly').includes(VIDEO_MODE.h264);
 }
 
 

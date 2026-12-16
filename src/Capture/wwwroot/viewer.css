@@ -530,6 +530,23 @@ body.popout .tile-view {
   gap: 6px;
 }
 
+/* The Talk back section: what this page sends, as a mirror shows it. */
+
+.talk-back-preview {
+  display: block;
+  width: 100%;
+  max-height: 180px;
+  margin-top: 8px;
+  border-radius: var(--radius);
+  background: #000;
+  transform: scaleX(-1);
+}
+
+/* display: block above would show it even while the page sends no picture. */
+.talk-back-preview[hidden] {
+  display: none;
+}
+
 /* The Privacy section: what can be paused on its own, and the redactions. */
 
 /* Lists without bullets or indent. */

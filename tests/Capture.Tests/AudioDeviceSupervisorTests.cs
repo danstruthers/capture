@@ -73,6 +73,65 @@ public sealed class AudioDeviceSupervisorTests : IDisposable
     }
 
     [Fact]
+    public void The_default_playback_entry_leaves_out_this_programs_own_sound_unless_a_playback_device_is_named()
+    {
+        _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true);
+        _endpoints.Add("speakers", AudioDeviceKind.Output, isDefault: true);
+        _endpoints.Add("headset", AudioDeviceKind.Output);
+        AudioDeviceSupervisor devices = Devices(AudioSelection.DefaultInput, AudioSelection.DefaultOutput);
+        Assert.Empty(devices.PlaybackRecordedWithOwnSound()); // nor while idle
+
+        devices.SetActive(true);
+        devices.Settle();
+        Assert.Equal(["mic", "speakers"], _endpoints.OpenIds);
+        Assert.Equal((false, true), (_endpoints.OpenWithoutOwnSound("mic"), _endpoints.OpenWithoutOwnSound("speakers")));
+        Assert.Empty(devices.PlaybackRecordedWithOwnSound());
+        Assert.All(devices.GetEntries(), entry => Assert.Equal(AudioEntryState.Capturing, entry.State));
+
+        // A playback device named as well: every playback device is recorded as all it plays, as
+        // the named one has to be, so that nothing it plays is recorded twice.
+        devices.SetSelection([AudioSelection.DefaultInput, AudioSelection.DefaultOutput, "headset"]);
+        devices.Settle();
+        Assert.Equal(["headset", "mic", "speakers"], _endpoints.OpenIds);
+        Assert.Equal((false, false), (_endpoints.OpenWithoutOwnSound("speakers"), _endpoints.OpenWithoutOwnSound("headset")));
+        Assert.Equal(2, _endpoints.TimesOpened("speakers"));
+        Assert.Equal(["headset", "speakers"], devices.PlaybackRecordedWithOwnSound().Order());
+
+        devices.SetSelection([AudioSelection.DefaultOutput]);
+        devices.Settle();
+        Assert.Equal(["speakers"], _endpoints.OpenIds);
+        Assert.Equal(true, _endpoints.OpenWithoutOwnSound("speakers"));
+        Assert.Empty(devices.PlaybackRecordedWithOwnSound());
+    }
+
+    [Fact]
+    public void The_default_playback_device_named_as_well_is_recorded_once_with_this_programs_own_sound()
+    {
+        _endpoints.Add("speakers", AudioDeviceKind.Output, isDefault: true);
+        AudioDeviceSupervisor devices = Devices(AudioSelection.DefaultOutput, "speakers");
+        Assert.Equal(["speakers"], devices.PlaybackRecordedWithOwnSound()); // already while idle: as soon as anything is recorded, they are
+
+        devices.SetActive(true);
+        devices.Settle();
+        Assert.Equal(["speakers"], _endpoints.OpenIds);
+        Assert.Equal(false, _endpoints.OpenWithoutOwnSound("speakers"));
+        Assert.Equal(["speakers"], devices.PlaybackRecordedWithOwnSound());
+    }
+
+    [Fact]
+    public void A_playback_device_recorded_with_this_programs_own_sound_after_all_counts_as_such()
+    {
+        _endpoints.Add("speakers", AudioDeviceKind.Output, isDefault: true).KeepsOwnSound = true;
+        AudioDeviceSupervisor devices = Devices(AudioSelection.DefaultOutput);
+        Assert.Empty(devices.PlaybackRecordedWithOwnSound());
+
+        devices.SetActive(true);
+        devices.Settle();
+        Assert.Equal(true, _endpoints.OpenWithoutOwnSound("speakers")); // asked, but Windows could not
+        Assert.Equal(["speakers"], devices.PlaybackRecordedWithOwnSound());
+    }
+
+    [Fact]
     public void A_device_that_cannot_be_recorded_is_refused_and_the_selection_stays_as_it_was()
     {
         _endpoints.Add("mic", AudioDeviceKind.Input, isDefault: true);

@@ -57,12 +57,34 @@ public sealed class StreamDownsamplerTests
         Assert.Throws<ArgumentException>(() => new StreamDownsampler().Process(new AudioFrame { Samples = new short[160], Timestamp = 0 }));
     }
 
+    [Fact]
+    public void For_g722_it_cuts_to_16_kHz_keeping_speech_up_to_7_kHz()
+    {
+        var downsampler = new StreamDownsampler(StreamDownsampler.Wideband);
+        var output = new List<short>();
+        short[] tone = Tone(5000, seconds: 0.2);
+        for (int frame = 0; frame < 10; frame++)
+        {
+            short[] samples = downsampler.Process(new AudioFrame { Samples = tone[(frame * PcmFormat.SamplesPerFrame)..((frame + 1) * PcmFormat.SamplesPerFrame)], Timestamp = frame * PcmFormat.FrameDuration });
+            Assert.Equal(320, samples.Length);
+            output.AddRange(samples);
+        }
+
+        // 5 kHz, which 8 kHz cannot carry, comes through whole.
+        double rms = Math.Sqrt(output.Skip(320).Average(sample => (double)sample * sample));
+        Assert.InRange(rms, Amplitude / Math.Sqrt(2) * 0.95, Amplitude / Math.Sqrt(2) * 1.05);
+
+        short[] cut = Downsample(Tone(9000, seconds: 0.2), StreamDownsampler.Wideband);
+        double above = Math.Sqrt(cut.Skip(320).Average(sample => (double)sample * sample));
+        Assert.True(above < Amplitude / Math.Sqrt(2) / 1000, $"9 kHz comes through at {above:0.0} RMS");
+    }
+
     private static short[] Tone(double hz, double seconds) =>
         [.. Enumerable.Range(0, (int)(seconds * PcmFormat.SampleRate)).Select(i => (short)Math.Round(Amplitude * Math.Sin(2 * Math.PI * hz * i / PcmFormat.SampleRate)))];
 
-    private static short[] Downsample(short[] input)
+    private static short[] Downsample(short[] input, int factor = StreamFormat.Factor)
     {
-        var downsampler = new StreamDownsampler();
+        var downsampler = new StreamDownsampler(factor);
         var output = new List<short>();
         for (int frame = 0; frame * PcmFormat.SamplesPerFrame < input.Length; frame++)
         {

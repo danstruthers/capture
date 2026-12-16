@@ -22,6 +22,9 @@ internal sealed class FakeViewerSocket(string query = "") : IViewerSocket
     /// <summary>Whether it stands for a viewer on this PC (<see cref="HttpRequests.FromThisPc"/>).</summary>
     public bool FromThisPc { get; init; }
 
+    /// <summary>Who called, when it stands for a viewer page's SIP call (as <see cref="IViewerSocket.CallerName"/>); null for a WebSocket.</summary>
+    public string? CallerName { get; init; }
+
     /// <summary>Every send fails from now on, as when the network went away.</summary>
     public bool FailSends { get; set; }
 
