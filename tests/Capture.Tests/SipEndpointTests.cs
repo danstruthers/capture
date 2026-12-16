@@ -9,6 +9,7 @@ using SIPSorcery.Net;
 using SIPSorcery.SIP;
 using SIPSorcery.SIP.App;
 using SIPSorceryMedia.Abstractions;
+using static Capture.Tests.SipTesting;
 
 namespace Capture.Tests;
 
@@ -333,10 +334,10 @@ public sealed class SipEndpointTests : IDisposable
             Assert.Equal(SIPResponseStatusCodesEnum.Forbidden, caller.FailureStatus);
         }
 
-        // A phone without a token, as a PBX bridges it: it hears the sound.
+        // A phone without a token, as a PBX bridges its *9 call (marked to watch): it hears the sound.
         using (var phone = new StandInPhone(_registrar, video: false))
         {
-            Assert.True(phone.Call(null), phone.Failure);
+            Assert.True(phone.Call(null, watch: true), phone.Failure);
             WaitUntil(() => server.ClientCount == 1, "the phone to become a client");
             server.SendAudio(new Capture.Audio.AudioFrame { Samples = new short[Capture.Audio.PcmFormat.SamplesPerFrame], Timestamp = 0 });
             Assert.Equal(0, phone.NextPacket(SDPMediaTypesEnum.audio).Header.PayloadType);
@@ -362,7 +363,7 @@ public sealed class SipEndpointTests : IDisposable
 
         using (var phone = new StandInPhone(_registrar, video: false, from: "400001"))
         {
-            Assert.True(phone.Call(null, viewer: "Front%20desk%20(400001)"), phone.Failure);
+            Assert.True(phone.Call(null, viewer: "Front%20desk%20(400001)", watch: true), phone.Failure);
             WaitUntil(() => server.Watchers.Count == 2, "the phone to be watching");
             Assert.Equal([("Ada Admin", ViewerKind.Browser), ("Front desk (400001)", ViewerKind.Phone)], Watching(server));
         }
@@ -374,7 +375,7 @@ public sealed class SipEndpointTests : IDisposable
         {
             using (var phone = new StandInPhone(_registrar, video: false, from: from))
             {
-                Assert.True(phone.Call(null, viewer: viewer), phone.Failure);
+                Assert.True(phone.Call(null, viewer: viewer, watch: true), phone.Failure);
                 WaitUntil(() => server.Watchers.Count == 2, $"the phone {from} to be watching");
                 Assert.Equal(("Ada Admin", ViewerKind.Browser), Watching(server)[0]);
                 Assert.Equal((from, ViewerKind.Phone), Watching(server)[1]);
@@ -456,91 +457,10 @@ public sealed class SipEndpointTests : IDisposable
         Assert.False(SipEndpoint.IsServer(new SIPEndPoint(SIPProtocolsEnum.tcp, IPAddress.Parse("10.0.0.2"), 5060), account, _ => throw new System.Net.Sockets.SocketException()));
     }
 
-    /// <summary>A phone in FreeSWITCH's place: plain RTP with G.711 sound (or another codec) and, unless told not to, H.264 video, each both ways.</summary>
-    private sealed class StandInPhone : IDisposable
-    {
-        private readonly RTPSession _session = new(false, false, false, IPAddress.Loopback);
-        private readonly SIPUserAgent _agent;
-        private readonly BlockingCollection<(SDPMediaTypesEnum Media, RTPPacket Packet)> _packets = [];
-        private readonly string _from;
-
-        /// <param name="from">The phone's number: the user of its SIP address, in the call's From header.</param>
-        /// <param name="audio">The one audio codec it offers: G.711 mu-law unless given.</param>
-        public StandInPhone(StandInRegistrar registrar, bool video = true, string from = "400999", SDPWellKnownMediaFormatsEnum audio = SDPWellKnownMediaFormatsEnum.PCMU)
-        {
-            _from = from;
-            _agent = new SIPUserAgent(registrar.Transport, registrar.Registered);
-            _agent.ClientCallFailed += (_, error, response) =>
-            {
-                Failure = error;
-                FailureStatus = response?.Status;
-            };
-            _session.addTrack(new MediaStreamTrack(new SIPSorceryMedia.Abstractions.AudioFormat(audio), MediaStreamStatusEnum.SendRecv));
-            if (video)
-            {
-                _session.addTrack(new MediaStreamTrack(new SIPSorceryMedia.Abstractions.VideoFormat(SIPSorceryMedia.Abstractions.VideoCodecsEnum.H264, 100, 90000, "packetization-mode=1"), MediaStreamStatusEnum.SendRecv));
-            }
-
-            _session.OnRtpPacketReceived += (_, media, packet) => _packets.Add((media, packet));
-        }
-
-        public string? Failure { get; private set; }
-
-        public SIPResponseStatusCodesEnum? FailureStatus { get; private set; }
-
-        /// <param name="viewer">What the server would name the phone in <see cref="SipEndpoint.ViewerHeader"/>, as it is sent; null for no header.</param>
-        public bool Call(string? token, string? viewer = null) =>
-            _agent.Call(new SIPCallDescriptor("sip:capture@127.0.0.1", null) { From = $"<sip:{_from}@127.0.0.1>", CustomHeaders = Headers(token, null, viewer) }, _session).GetAwaiter().GetResult();
-
-        public RTPPacket NextPacket(SDPMediaTypesEnum media)
-        {
-            DateTime deadline = DateTime.UtcNow + TestTimeouts.Patience;
-            while (_packets.TryTake(out (SDPMediaTypesEnum Media, RTPPacket Packet) received, TimeSpan.FromMilliseconds(200)) || DateTime.UtcNow < deadline)
-            {
-                if (received.Packet is not null && received.Media == media)
-                {
-                    return received.Packet;
-                }
-            }
-
-            throw new TimeoutException($"No {media} packet came.");
-        }
-
-        public void HangUp() => _agent.Hangup();
-
-        /// <summary>The capture client's answer, once the call is up.</summary>
-        public SDP? Answer => _session.RemoteDescription;
-
-        /// <summary>Sends 20 ms of its microphone, in the codec agreed (160 bytes of G.711 or G.722).</summary>
-        public void SendAudio(byte[] payload) => _session.SendAudio(160, payload);
-
-        /// <summary>Sends a frame of its camera (H.264, Annex B), 1/30 s after the one before.</summary>
-        public void SendVideo(byte[] frame) => _session.SendVideo(3000, frame);
-
-        public void Dispose()
-        {
-            if (_agent.IsCallActive)
-            {
-                _agent.Hangup();
-            }
-
-            _session.Close("test over");
-            _agent.Dispose();
-        }
-    }
-
     private StreamServer Server() => _servers.Create(token: Token, mode: Capture.Output.VideoMode.H264);
 
     /// <summary>Who the server lists as watching, by name and how.</summary>
     private static (string Name, ViewerKind Kind)[] Watching(StreamServer server) => [.. server.Watchers.Select(watcher => (watcher.Name, watcher.Kind))];
-
-    /// <summary>The headers of a call with this token, query and viewer's name, leaving out those that are null.</summary>
-    private static List<string> Headers(string? token, string? query, string? viewer) =>
-    [
-        .. token is null ? Array.Empty<string>() : [$"{SipEndpoint.TokenHeader}: {token}"],
-        .. query is null ? Array.Empty<string>() : [$"{SipEndpoint.QueryHeader}: {query}"],
-        .. viewer is null ? Array.Empty<string>() : [$"{SipEndpoint.ViewerHeader}: {viewer}"],
-    ];
 
     private SipEndpoint Start(StreamServer server, bool trustsServer = false)
     {
@@ -548,53 +468,6 @@ public sealed class SipEndpointTests : IDisposable
         endpoint.Start();
         WaitUntil(() => _registrar.Registered is not null && endpoint.IsRegistered, "the capture client to register");
         return endpoint;
-    }
-
-    private static void WaitUntil(Func<bool> condition, string what)
-    {
-        DateTime deadline = DateTime.UtcNow + TestTimeouts.Patience;
-        while (!condition())
-        {
-            Assert.True(DateTime.UtcNow < deadline, $"Waited too long for {what}.");
-            Thread.Sleep(20);
-        }
-    }
-
-    /// <summary>
-    /// A SIP server in Kamailio's place, on 127.0.0.1 over TCP: it takes any REGISTER, and keeps
-    /// the connection it came on, along which calls are sent to the capture client.
-    /// </summary>
-    private sealed class StandInRegistrar : IDisposable
-    {
-        public StandInRegistrar()
-        {
-            Port = TestStreamServers.FreePort();
-            Transport.AddSIPChannel(new SIPTCPChannel(new IPEndPoint(IPAddress.Loopback, Port)));
-            Transport.SIPTransportRequestReceived += async (_, remote, request) =>
-            {
-                if (request.Method == SIPMethodsEnum.REGISTER)
-                {
-                    SIPResponse ok = SIPResponse.GetResponse(request, SIPResponseStatusCodesEnum.Ok, null);
-                    ok.Header.Contact = request.Header.Contact;
-                    ok.Header.Expires = request.Header.Expires;
-                    await Transport.SendResponseAsync(ok);
-                    Registered = remote;
-                    Contact = request.Header.Contact.FirstOrDefault()?.ContactURI;
-                }
-            };
-        }
-
-        public SIPTransport Transport { get; } = new();
-
-        public int Port { get; }
-
-        /// <summary>Where the capture client registered from: the connection calls go along.</summary>
-        public SIPEndPoint? Registered { get; private set; }
-
-        /// <summary>Where the capture client said it takes requests: its own listening port, which SIP can be sent to without the server.</summary>
-        public SIPURI? Contact { get; private set; }
-
-        public void Dispose() => Transport.Shutdown();
     }
 
     /// <summary>A viewer page in the call's place: a SIPSorcery peer with a data channel, calling through the registrar's connection.</summary>

@@ -623,7 +623,12 @@ phone) and the number the client was given when it came (`_joined`, kept as the 
 change. `ConsolePresence.Title` and `TrayView` (the tooltip, fitted to 127 characters by cutting the
 names; a greyed menu line for each viewer; `NoticeFor`, a notification for each viewer whose number
 is higher than the last one announced) turn it into words. Because a viewer keeps its number while
-it stops being sent media (a pause, a new WebRTC session), it is announced only once.
+it stops being sent media (a pause, a new WebRTC session), it is announced only once. Someone who
+watches in several windows of a browser (the page's pop-outs, each a connection of its own) is one
+watcher: the session lists `Watcher.OnePerPerson(server.Watchers)` (browsers by the same name are
+one, except those that talk back, each with its own Mute), and `NoticeFor` is given who was
+watching at the tray's last look (`watchingBefore`), so that a second window of someone already
+there, or the window left when the first closes, is not announced.
 
 The page's side, `sip-socket.js`, is a `SipSocket` that looks like a WebSocket (`readyState`,
 `onopen`, `onmessage`, `onclose`, `send`, `close`). It speaks just enough SIP over WebSocket to
@@ -699,6 +704,48 @@ stream to send. On the page, `talk-back.js` has the rules (which sections take w
 the browser for) and `talk-back-panel.js` the panel; `acceptOffer` calls `attachTalkBack` between
 `setRemoteDescription` and `createAnswer`, which sets the sections' directions and
 `replaceTrack`s the microphone and camera onto them.
+
+## The phone (R37)
+
+The SIP account is a phone too (`Phone/`). `SipEndpoint` makes a `PhoneLine` as it is made, and
+attaches it to the server (`StreamServer.AttachPhone`); with `--sip-trust`, `OnInvite` hands it an
+INVITE from the server that is not a viewer page's (no data channel), has no token and no
+`X-Capture-Watch` header (`PhoneLine.Ring`). Each call is a `PhoneCall`: a SIPSorcery
+`SIPUserAgent` and `RTPSession` of its own (G.722, PCMU, PCMA, Opus and telephone-event; H.264 at
+payload type 96), both ways. An incoming one is accepted (`AcceptCall`) and rings (`180`); one
+placed (`PhoneLine.Dial`, `DialString.Clean`) goes to `sip:<dialed>@<server>` with a
+`SIPCallDescriptor` that carries the account's credentials, which SIPSorcery uses for a `401` or
+`407`, over the transport the registration uses. `PhoneCallInfo` is each call's state, replaced as
+a whole under the call's lock; `PhoneState` is the line's, for the window and the tray. At most two
+calls (`MaxCalls`); a third, and any while Do not disturb is on, gets `486`.
+
+The other side's sound and video go through a `TalkBackCallers` of the line's own (labelled
+"Phone" in the log, by negative ids, never a viewer's) to `PhoneDevices.Output`: at the PC a
+`PhoneOutput`, which plays on `CallerOutput`'s speakers (the same not-recorded device as callers
+who talk back) and shows pictures in the `PhoneWindow`. The line's tones (ring, call waiting,
+ringback: `PhoneTones`) play on its own thread, paced by a stopwatch, as `PhoneLine.ToneCaller`.
+The microphone (`PhoneDevices.OpenMicrophone`; at the PC `PhoneMicrophone`, a
+`RecordingDeviceSource` of Windows' default communications device read in 20 ms frames) is open
+while a call is answered; each frame goes to the call talked on, encoded by `PhoneAudioEncoder`,
+or silence while muted.
+
+Video goes only to the call talked on (answered, held by neither side). `PhoneLine.UpdateSending`
+chooses its stream (the screen chosen, else the first camera unless Camera off) and asks for a key
+frame; `StreamServer.WantsH264` and `LiveTargets` include `PhoneLine.SourcesSent` whether or not
+the server is streaming, so the stream is captured and its live encoder runs at
+`SipPhoneCall.VideoBitrateBps`; `StreamServer.SendVideo` gives the line every frame before its
+own streaming check. A call is not a viewer: it is not in `Watchers` or `ViewerCount`. The frames
+sent are also raised as `VideoSent`, which the window's `PhonePreview` decodes for its corner.
+
+`PhoneWindow` is Win32 on a thread of its own, like `CallerWindows`, left out of screen capture
+(WDA_EXCLUDEFROMCAPTURE), with standard controls in Windows' current look (an activation context
+from shell32's common controls 6 manifest, as the program has no manifest of its own). It draws
+`PhoneView`, which is pure (labels, which buttons can be pressed, a line per call), and does the
+buttons' work on the thread pool. It comes up for a call that rings, and the tray's **Phone…**
+shows it; **Do not disturb** is `PresenceState.Phone`, a checked menu item. **Call for help**, in
+the window (larger, bold, at the top) and in the tray's menu (`CaptureSession.CallForHelp`, which
+shows the window first), is `PhoneLine.CallForHelp`: `Dial(PhoneLine.HelpLine)`, "0", which the
+server sends to the group's help line. It holds a call that is up, as dialing would.
 
 ## Who may connect
 

@@ -122,6 +122,17 @@ stand-in phone (`SipEndpointTests`: answered both ways, PCMU, PCMA and G.722, H.
 stand-in output.
 The page's side is in `tests/web/talk-back.test.mjs`.
 
+The phone (R37) is tested against SIPSorcery user agents behind a stand-in SIP server
+(`SipStandIns.cs`: `StandInRegistrar`, `StandInPhone` that calls, `StandInCallee` that is called,
+challenges with 407, rings, plays early media, answers or refuses), with a stand-in output and
+microphone (`FakeMicrophone`). `PhoneLineTests`: what rings and what watches, Do not disturb,
+Decline and missed calls, dialing through the server with its challenge, early media and refusals,
+cancelling, hold both ways, tones, mute, a second call waiting and a third busy, Call for help
+(0, holding the call that is up), and the video
+sent (the camera's live encoder, a screen instead, Camera off). `PhoneViewTests` has what the
+window says and offers for each state; `PhoneWindowTests` works the window, hidden, through its
+own buttons. `TrayViewTests` has the tray's phone items, and who is one watcher in several windows.
+
 Congestion control is tested in layers, on clocks the tests move themselves. The estimate
 (`CongestionControllerTests`): loss and round trips give the expected cuts and growth, the floor
 and the ceiling, and the hysteresis between the full and the reduced streams. The
@@ -315,6 +326,10 @@ src/Capture/              the capture client
                           people file (PeopleList.cs, read again as it changes by PeopleFile.cs); viewers
                           and phones through a SIP server (SipEndpoint.cs, SipViewerCall.cs, SipPhoneCall.cs);
                           who is watching, by name, for the person at the PC (Watchers.cs)
+  Phone/                  the SIP account as a phone (PhoneLine.cs, a PhoneCall.cs each): ringing, dialing
+                          (DialString.cs), hold, tones (PhoneTones.cs), the microphone (PhoneMicrophone.cs),
+                          the window (PhoneWindow.cs, drawing PhoneView.cs, with PhonePreview.cs) and
+                          where calls are heard and seen (PhoneOutput.cs)
     Storage/              where --copy-to puts the files: IRecordingStore and a store for each kind
                           (FileSystemStore, S3Store, AzureBlobStore, GcsStore), the --copy-to address
                           (StoreAddress.cs), RecordingStores.cs, which makes the store

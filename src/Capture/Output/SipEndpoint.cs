@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using Capture.Phone;
 using SIPSorcery.Net;
 using SIPSorcery.SIP;
 using SIPSorcery.SIP.App;
@@ -30,6 +31,12 @@ internal interface ISipCall
 /// (<see cref="SipPhoneCall"/>): it hears the sound and, if it takes H.264, sees one stream.
 /// </para>
 /// <para>
+/// The account's number is the capture client's phone too (<see cref="Line"/>). With a SIP server
+/// trusted to decide who may call (--sip-trust), a call it passes on that is not to watch (no
+/// <see cref="WatchHeader"/>, no token, and no data channel) rings at this PC instead, as a desk
+/// phone would; and the phone places calls through the server.
+/// </para>
+/// <para>
 /// The caller gives its token in a header (<see cref="TokenHeader"/>), and what it wants up front
 /// in another (<see cref="QueryHeader"/>, the query string a WebSocket address would have). A call
 /// the server would refuse a WebSocket for is refused before it is answered: 403 without a token
@@ -55,6 +62,14 @@ internal sealed class SipEndpoint : IDisposable
     /// From anything else it is not believed.
     /// </summary>
     internal const string ViewerHeader = "X-Capture-Viewer";
+
+    /// <summary>
+    /// The header a trusted SIP server (--sip-trust) marks a call to watch with: "1". The server adds
+    /// it to the calls of viewer pages that give a token, and to the *9 calls it bridges from phones,
+    /// and strips it from anything a phone sends; a call from the server without it is a phone call,
+    /// which rings (<see cref="PhoneLine"/>).
+    /// </summary>
+    internal const string WatchHeader = "X-Capture-Watch";
 
     /// <summary>
     /// How long a registration lasts before it is renewed: short, so that a capture client that
@@ -96,10 +111,16 @@ internal sealed class SipEndpoint : IDisposable
         _registration.RegistrationSuccessful += (_, _) => OnRegistered();
         _registration.RegistrationFailed += (_, response, error) => OnNotRegistered(response, error);
         _registration.RegistrationTemporaryFailure += (_, response, error) => OnNotRegistered(response, error);
+
+        Line = new PhoneLine(account, _transport, server, server.Phone, () => IsRegistered);
+        server.AttachPhone(Line);
     }
 
     /// <summary>Whether the SIP server has the capture client registered now.</summary>
     public bool IsRegistered => _registration.IsRegistered;
+
+    /// <summary>The capture client's phone, on the account's number.</summary>
+    public PhoneLine Line { get; }
 
     /// <summary>Calls in progress: for tests.</summary>
     internal int CallCount => _calls.Count;
@@ -125,6 +146,9 @@ internal sealed class SipEndpoint : IDisposable
             call.End("capture stopped");
         }
 
+        _server.DetachPhone(Line);
+        Line.Dispose();
+
         try
         {
             _registration.Stop();
@@ -145,6 +169,7 @@ internal sealed class SipEndpoint : IDisposable
         if (Interlocked.Exchange(ref _registered, 1) == 0)
         {
             AppLog.Info($"Registered with the SIP server as {_account.AddressOfRecord}: viewers can call {_account.User}.");
+            Line.OnRegistrationChanged();
         }
     }
 
@@ -159,6 +184,7 @@ internal sealed class SipEndpoint : IDisposable
         if (Interlocked.Exchange(ref _registered, 0) == 1)
         {
             AppLog.Warn($"No longer registered with the SIP server ({why}); viewers cannot call until it is reached again.");
+            Line.OnRegistrationChanged();
         }
         else
         {
@@ -246,8 +272,15 @@ internal sealed class SipEndpoint : IDisposable
             return;
         }
 
-        // Without a token, a caller the server passed on may watch (--sip-trust); otherwise a token is needed.
+        // Without a token, a caller the server passed on may watch (--sip-trust); otherwise a token is
+        // needed. One the server passed on that is not to watch is a phone call, which rings.
         string? token = Header(invite, TokenHeader);
+        if (_account.TrustsServer && !viewerPage && token is null && Header(invite, WatchHeader) is null)
+        {
+            await Line.Ring(invite, ViewerNames.FromServer(invite));
+            return;
+        }
+
         ClientIdentity who = token is null && _account.TrustsServer ? ClientIdentity.SipServer : ViewerAccess.IdentityOf(token, _server.Settings);
         if (_server.Admit(token, who) is { } refusal)
         {

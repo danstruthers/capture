@@ -12,7 +12,8 @@ namespace Capture;
 /// <param name="Watchers">Who is watching, in the order they came (<see cref="StreamServer.Watchers"/>); null without the server.</param>
 /// <param name="CamerasOn">How many cameras are being captured.</param>
 /// <param name="CallersRecorded">What to tell the person at this PC while callers who talk back are recorded (<see cref="CallerPlayback.Warning"/>); null while they are not.</param>
-internal readonly record struct PresenceState(RecordingState Recording, PauseReason? PauseReason, IReadOnlyList<Watcher>? Watchers, int CamerasOn, string? CallersRecorded = null)
+/// <param name="Phone">The phone on the SIP account (<see cref="Phone.PhoneLine"/>); null without one.</param>
+internal readonly record struct PresenceState(RecordingState Recording, PauseReason? PauseReason, IReadOnlyList<Watcher>? Watchers, int CamerasOn, string? CallersRecorded = null, PhonePresence? Phone = null)
 {
     /// <summary>How many are watching; null without the server.</summary>
     public int? Viewers => Watchers?.Count;
@@ -23,10 +24,15 @@ internal readonly record struct PresenceState(RecordingState Recording, PauseRea
         && PauseReason == other.PauseReason
         && CamerasOn == other.CamerasOn
         && CallersRecorded == other.CallersRecorded
+        && Phone == other.Phone
         && (Watchers is null ? other.Watchers is null : other.Watchers is not null && Watchers.SequenceEqual(other.Watchers));
 
-    public override int GetHashCode() => HashCode.Combine(Recording, PauseReason, Watchers?.Count, CamerasOn, CallersRecorded);
+    public override int GetHashCode() => HashCode.Combine(Recording, PauseReason, Watchers?.Count, CamerasOn, CallersRecorded, Phone);
 }
+
+/// <summary>The phone on the SIP account, as the tray icon shows it (R37).</summary>
+/// <param name="DoNotDisturb">Whether calls to it are turned away as busy (<see cref="Phone.PhoneLine.DoNotDisturb"/>).</param>
+internal readonly record struct PhonePresence(bool DoNotDisturb);
 
 /// <summary>A notification from the tray icon: someone started watching (<see cref="TrayView.NoticeFor"/>).</summary>
 /// <param name="Title">At most <see cref="MaxTitleLength"/> characters.</param>
@@ -68,13 +74,23 @@ internal enum TrayCommand
 
     /// <summary>Opens again the window of a caller's camera that the person at this PC closed.</summary>
     ShowVideo,
+
+    /// <summary>Shows the phone window (<see cref="Phone.PhoneWindow"/>).</summary>
+    OpenPhone,
+
+    /// <summary>Shows the phone window and calls the help line from it (<see cref="Phone.PhoneLine.CallForHelp"/>).</summary>
+    CallForHelp,
+
+    /// <summary>Turns Do not disturb on or off: on, calls to the phone are turned away as busy (calls to watch are not).</summary>
+    DoNotDisturb,
 }
 
 /// <summary>An item of the tray icon's menu.</summary>
 /// <param name="Enabled">Whether it can be chosen; one that cannot is shown greyed.</param>
 /// <param name="SeparatorBefore">Whether a line separates it from the items above.</param>
 /// <param name="Caller">The watcher it acts on (<see cref="Watcher.Id"/>), for muting, unmuting and showing the video; 0 for the others.</param>
-internal readonly record struct TrayMenuItem(TrayCommand Command, string Text, bool Enabled = true, bool SeparatorBefore = false, long Caller = 0);
+/// <param name="Checked">Whether it is shown with a check mark: a switch that is on.</param>
+internal readonly record struct TrayMenuItem(TrayCommand Command, string Text, bool Enabled = true, bool SeparatorBefore = false, long Caller = 0, bool Checked = false);
 
 /// <summary>
 /// What the tray icon shows for a <see cref="PresenceState"/>: its picture, its tooltip and its
@@ -135,6 +151,13 @@ internal sealed record TrayView(TrayLook Look, bool Watched, string Tooltip, IRe
             ? new(TrayCommand.Resume, "Resume recording", SeparatorBefore: true)
             : new(TrayCommand.Pause, "Pause recording", Enabled: state.Recording == RecordingState.Recording, SeparatorBefore: true));
         menu.Add(recording ? new(TrayCommand.StopRecording, "Stop recording") : new(TrayCommand.StartRecording, "Start recording"));
+        if (state.Phone is { } phone)
+        {
+            menu.Add(new(TrayCommand.OpenPhone, "Phone…", SeparatorBefore: true));
+            menu.Add(new(TrayCommand.CallForHelp, "Call for help"));
+            menu.Add(new(TrayCommand.DoNotDisturb, "Do not disturb", Checked: phone.DoNotDisturb));
+        }
+
         if (hasViewer)
         {
             menu.Add(new(TrayCommand.OpenViewer, "Open viewer", SeparatorBefore: true));
@@ -174,17 +197,31 @@ internal sealed record TrayView(TrayLook Look, bool Watched, string Tooltip, IRe
     /// <param name="seenUpTo">The highest id told of so far; 0 for none.</param>
     /// <param name="talkSeenUpTo">The highest number of talking back told of so far; 0 for none.</param>
     /// <param name="callersRecorded">That callers are recorded (<see cref="PresenceState.CallersRecorded"/>): said last, whole, when one of those told of is heard.</param>
-    public static TrayNotice? NoticeFor(IReadOnlyList<Watcher>? watchers, long seenUpTo, long talkSeenUpTo = 0, string? callersRecorded = null)
+    /// <param name="watchingBefore">
+    /// Who was watching when last looked: someone among them who watches in another window of a
+    /// browser (a pop-out of the viewer page, another tab) has not started watching (<see cref="Watcher.SamePerson"/>),
+    /// nor have two windows of one person that come at once started twice.
+    /// </param>
+    public static TrayNotice? NoticeFor(IReadOnlyList<Watcher>? watchers, long seenUpTo, long talkSeenUpTo = 0, string? callersRecorded = null, IReadOnlyList<Watcher>? watchingBefore = null)
     {
-        Watcher[] news = [.. (watchers ?? []).Where(watcher => watcher.Id > seenUpTo || watcher.TalkingBack?.Number > talkSeenUpTo)];
+        IReadOnlyList<Watcher> before = watchingBefore ?? [];
+        var started = new List<Watcher>();
+        foreach (Watcher watcher in watchers ?? [])
+        {
+            if (watcher.Id > seenUpTo && !before.Any(watcher.SamePerson) && !started.Any(watcher.SamePerson))
+            {
+                started.Add(watcher);
+            }
+        }
+
+        Watcher[] news = [.. (watchers ?? []).Where(watcher => started.Contains(watcher) || watcher.TalkingBack?.Number > talkSeenUpTo)];
         if (news.Length == 0)
         {
             return null;
         }
 
-        Watcher[] started = [.. news.Where(watcher => watcher.Id > seenUpTo)];
-        string title = started.Length > 0
-            ? Title(started, " started watching", " started watching")
+        string title = started.Count > 0
+            ? Title([.. started], " started watching", " started watching")
             : Title(news, " is talking back", " are talking back");
         string who = string.Join('\n', news.Select(watcher => watcher.Describe()));
         string text = callersRecorded is { } warning && AnyoneHeard(news) && warning.Length < TrayNotice.MaxTextLength - 2
@@ -225,6 +262,11 @@ internal sealed record TrayView(TrayLook Look, bool Watched, string Tooltip, IRe
         if (ConsolePresence.CamerasOn(state.CamerasOn) is { } cameras)
         {
             parts.Add(cameras);
+        }
+
+        if (state.Phone is { DoNotDisturb: true })
+        {
+            parts.Add("do not disturb");
         }
 
         return $"capture: {string.Join(" · ", parts)}";

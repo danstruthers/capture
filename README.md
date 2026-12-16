@@ -685,10 +685,12 @@ capture --segment 600 --copy-to s3://recordings/%COMPUTERNAME%   # ... or to a b
   when not recording, with a blue dot in its corner while anyone watches. Its tooltip says the
   same in words, with the pause reason and who is watching ("2 watching: Ada Admin, Front desk
   (400001)", or "nobody watching"). When someone starts watching, a notification says who, and how
-  (in a browser or on a phone), once for each viewer that connects. Its menu, on a right or left
+  (in a browser or on a phone), once for each of them: someone who watches in several windows of a
+  browser (the viewer page's pop-outs, or tabs) is one, and is told of once. Its menu, on a right or left
   click, lists who is watching, one to a line ("Ada Admin in a browser", "Front desk (400001) on a
   phone"), with who is [talking back](#talking-back) and an item to mute each of them (or show their
-  video again), pauses (for the reason `manual`) and resumes, starts and stops the recording, opens the
+  video again), pauses (for the reason `manual`) and resumes, starts and stops the recording, opens
+  [the phone](#the-phone)'s window and switches its **Do not disturb** (with `--sip`), opens the
   viewer page (with the token, when the server is on), and quits as Ctrl+C does; the recordings'
   event logs say that the tray icon asked. A viewer is named by their person in the people file,
   by the name a SIP server gives their call (see
@@ -1171,7 +1173,10 @@ what they get.
 its password, and lets through only phones in a group with the capture client, say) can decide who
 may watch, with no token in the calls at all: start the capture client with `--sip-trust`
 (`"sipTrust": true`). A call the server passes on without a token is then let in to watch, as with
-the view-only token (no control, no recordings); one with a token gets what its token allows, and a
+the view-only token (no control, no recordings), if it is a viewer page's (it offers a data
+channel) or the server marks it to watch with an `X-Capture-Watch: 1` header (a phone's `*9` call,
+say); any other call from the server is a phone call, which rings at the PC (see
+[The phone](#the-phone)). One with a token gets what its token allows, and a
 wrong token is still refused. Anything sent to the capture client other than from the server (from
 its address and port, over the connection it registered on) is refused (403), as it would get past
 the server's checks. Register with a password then (`--sip 675309@10.1.10.39` and
@@ -1198,6 +1203,62 @@ connection each came from, for the rest of the call (for Kamailio, `add_contact_
 requests and replies, and `handle_ruri_alias()` for requests within a call); and keep a TCP
 connection open for at least the two minutes a registration lasts (Kamailio's
 `tcp_connection_lifetime`).
+
+### The phone
+
+With a SIP account (`--sip`), the capture client is a video phone too, on the same number: a call
+to it rings at the PC, and the person there calls out from it. Its window opens from the tray
+icon's **Phone…** item, and comes up by itself, without taking the focus, when a call rings. It
+has:
+
+- **Call for help**, at the top, which calls the help line of the capture PC's group: it dials 0,
+  which the SIP server sends there (it holds the call with music until a helper answers). It is an
+  ordinary call, with the same buttons; if a call is up, it is put on hold, as for a second call.
+  **Call for help** in the tray icon's menu opens the window and calls in one step;
+- the number to call, typed or keyed in on its dial pad, and **Call** (or Enter). In a call, the
+  dial pad (and the keyboard's digits, * and #) sends tones instead (RFC 4733 telephone events),
+  for a help line's menus;
+- **Hang up**; **Answer** and **Decline** while a call rings (and a ring plays);
+- the other side's video, with a small picture of what is sent to them in its corner;
+- **Mute**, which sends silence, and **Camera off**;
+- **Send a screen…**, which sends one of the screens instead of the camera, and **Send the camera**,
+  which goes back;
+- **Hold** and **Resume**;
+- a second call: it rings with a short tone every 10 seconds, and shows under the first.
+  **Answer** puts the first on hold; **Decline** turns it away (486 Busy Here). A third is
+  turned away;
+- whether it is registered, so that calls reach it; and how the last call ended ("Missed call
+  from …", "Call to 5551234: 404 Not Found").
+
+Closing the window hides it; calls go on. **Do not disturb** in the tray icon's menu turns
+calls to the phone away (486 Busy Here, and "Missed" in the window); calls to watch still go
+through. It is off at each start.
+
+Which calls ring needs the server to say ([Letting the server decide](#watching-through-a-sip-server),
+`--sip-trust`): from the server, a call that offers sound and is not to watch (no `X-Capture-Watch`
+header, no token, no data channel) rings; one to watch is answered at once, as before. Without
+`--sip-trust` nothing rings: every call needs its token, as before.
+
+Calls go to `sip:<number>@<server>`, over the registration's connection, from the account's own
+number, with its password when the server asks (407). What a number reaches is the server's to
+decide (a phone, a speed dial, the help line, 911, `*9` and a number to watch another capture
+client); a number it refuses is said in the window, with the server's reason, after any
+announcement it plays (early media is heard). What can be typed: digits, `*` and `#`; spaces,
+dashes, dots and brackets are left out.
+
+The media are plain RTP, as a desk phone's: sound in G.722, G.711 (mu-law or A-law) or Opus, and
+H.264 video (packetization mode 1) from the stream's live encoder at 1.5 Mbit/s, as a phone that
+watches gets. A call sends the first camera that is on (`--camera`, or switched on from the
+viewer page); without one it sends no video, unless a screen is chosen. It is sent whether or not
+the capture streams to viewers; a call is not a viewer, and is not counted as one. The microphone
+is Windows' default communications recording device (a headset's), opened while a call is
+answered; there is no echo cancelling, so a headset is best.
+
+As with [talking back](#talking-back), the other side is heard where nothing records them, and
+their video is shown in a window left out of every screen capture; if every playback device is
+recorded, they are, and the window says so in red. What the person at the PC says goes into the
+recording as their microphone does. The window and the log say who called, who was called, and
+how each call ended.
 
 ## Overview of several PCs
 

@@ -54,6 +54,7 @@ internal sealed unsafe class TrayIcon : IDisposable
     private bool _inMenu;
     private long _noticedUpTo; // the highest Watcher.Id a notification has been shown for (TrayView.NoticeFor)
     private long _talkNoticedUpTo; // the highest TalkBackState.Number a notification has been shown for
+    private IReadOnlyList<Watcher> _watchingBefore = []; // who was watching when last looked (TrayView.NoticeFor)
 
     private TrayIcon(CaptureSession session, Action quit)
     {
@@ -330,14 +331,19 @@ internal sealed unsafe class TrayIcon : IDisposable
 
         // Someone started watching: a notification, once for each (not again after a pause, say); or
         // someone started talking back, each time they start.
-        if (TrayView.NoticeFor(state.Watchers, _noticedUpTo, _talkNoticedUpTo, state.CallersRecorded) is { } notice)
+        // Another window of someone watching already (a pop-out of the viewer page) is not told of,
+        // now or when the first window closes: whoever is watching is seen, told of or not.
+        TrayNotice? notice = TrayView.NoticeFor(state.Watchers, _noticedUpTo, _talkNoticedUpTo, state.CallersRecorded, _watchingBefore);
+        if (state.Watchers is { Count: > 0 } watchers)
         {
-            _noticedUpTo = Math.Max(_noticedUpTo, state.Watchers!.Max(watcher => watcher.Id));
-            _talkNoticedUpTo = TrayView.TalkSeenUpTo(state.Watchers, _talkNoticedUpTo);
-            if (_added)
-            {
-                Notify(notice);
-            }
+            _noticedUpTo = Math.Max(_noticedUpTo, watchers.Max(watcher => watcher.Id));
+            _talkNoticedUpTo = TrayView.TalkSeenUpTo(watchers, _talkNoticedUpTo);
+        }
+
+        _watchingBefore = state.Watchers ?? [];
+        if (notice is { } shown && _added)
+        {
+            Notify(shown);
         }
     }
 
@@ -397,7 +403,7 @@ internal sealed unsafe class TrayIcon : IDisposable
 
                 fixed (char* text = item.Text.Replace("&", "&&", StringComparison.Ordinal))
                 {
-                    AppendMenuW(menu, (uint)(MF.MF_STRING | (item.Enabled ? 0 : MF.MF_GRAYED)), (nuint)(i + 1), text);
+                    AppendMenuW(menu, (uint)(MF.MF_STRING | (item.Enabled ? 0 : MF.MF_GRAYED) | (item.Checked ? MF.MF_CHECKED : 0)), (nuint)(i + 1), text);
                 }
             }
 
@@ -448,6 +454,20 @@ internal sealed unsafe class TrayIcon : IDisposable
                     Log.Warn($"The viewer page could not be opened: {ex.Message}");
                 }
 
+                break;
+
+            case TrayCommand.OpenPhone:
+                _session.ShowPhone();
+                break;
+
+            case TrayCommand.CallForHelp:
+                Log.Info("Tray icon: call for help.");
+                _session.CallForHelp();
+                break;
+
+            case TrayCommand.DoNotDisturb:
+                Log.Info($"Tray icon: do not disturb {(item.Checked ? "off" : "on")}.");
+                _session.SetDoNotDisturb(!item.Checked);
                 break;
 
             case TrayCommand.Quit:

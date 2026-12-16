@@ -112,6 +112,65 @@ public sealed class TrayViewTests
     }
 
     [Fact]
+    public void With_a_phone_the_menu_opens_its_window_and_switches_do_not_disturb()
+    {
+        string[] Items(PhonePresence? phone) =>
+            [.. TrayView.For(new PresenceState(RecordingState.Recording, null, [], 0, Phone: phone), hasViewer: true).Menu
+                .Select(item => $"{(item.SeparatorBefore ? "-" : string.Empty)}{item.Command}{(item.Checked ? " (checked)" : string.Empty)}: {item.Text}")];
+
+        Assert.Equal(
+            ["None: Recording · nobody watching", "-Pause: Pause recording", "StopRecording: Stop recording", "-OpenPhone: Phone…", "CallForHelp: Call for help", "DoNotDisturb: Do not disturb", "-OpenViewer: Open viewer", "-Quit: Quit capture"],
+            Items(new PhonePresence(DoNotDisturb: false)));
+        Assert.Contains("DoNotDisturb (checked): Do not disturb", Items(new PhonePresence(DoNotDisturb: true)));
+        Assert.DoesNotContain(Items(null), item => item.Contains("Phone", StringComparison.Ordinal) || item.Contains("help", StringComparison.Ordinal) || item.Contains("disturb", StringComparison.Ordinal));
+
+        // Said in the tooltip too, as calls are turned away while it is on.
+        Assert.Equal("capture: recording · nobody watching · do not disturb", TrayView.TooltipFor(new PresenceState(RecordingState.Recording, null, [], 0, Phone: new PhonePresence(DoNotDisturb: true))));
+        Assert.Equal("capture: recording · nobody watching", TrayView.TooltipFor(new PresenceState(RecordingState.Recording, null, [], 0, Phone: new PhonePresence(DoNotDisturb: false))));
+
+        // A change of it is a change of state, which the icon shows.
+        Assert.NotEqual(new PresenceState(RecordingState.Recording, null, [], 0, Phone: new PhonePresence(false)), new PresenceState(RecordingState.Recording, null, [], 0, Phone: new PhonePresence(true)));
+    }
+
+    [Fact]
+    public void Another_window_of_someone_already_watching_is_not_announced()
+    {
+        // A pop-out window of the viewer page (or another tab) is a connection of its own, by the same name.
+        Watcher popOut = new(5, "Ada Admin", ViewerKind.Browser);
+        Assert.Null(TrayView.NoticeFor([Ada, popOut], seenUpTo: 1, watchingBefore: [Ada]));
+
+        // Nor when the first window closes and the other stays, or the first is sent nothing while its stream is in the other.
+        Assert.Null(TrayView.NoticeFor([popOut], seenUpTo: 1, watchingBefore: [Ada, popOut]));
+        Assert.Null(TrayView.NoticeFor([popOut], seenUpTo: 1, watchingBefore: [Ada]));
+
+        // Two windows that come at once are one person; a phone by the same name is another.
+        Assert.Equal(new TrayNotice("Ada Admin started watching", "Ada Admin in a browser"), TrayView.NoticeFor([Ada, popOut], seenUpTo: 0));
+        Watcher phone = new(6, "Ada Admin", ViewerKind.Phone);
+        Assert.Equal(new TrayNotice("Ada Admin started watching", "Ada Admin on a phone"), TrayView.NoticeFor([Ada, phone], seenUpTo: 1, watchingBefore: [Ada]));
+
+        // Someone who left and came back is announced again.
+        Assert.Equal(new TrayNotice("Ada Admin started watching", "Ada Admin in a browser"), TrayView.NoticeFor([popOut], seenUpTo: 1, watchingBefore: []));
+    }
+
+    [Fact]
+    public void Someone_watching_in_several_windows_is_listed_once_unless_more_than_one_talks_back()
+    {
+        Watcher popOut = new(3, "Ada Admin", ViewerKind.Browser);
+        Watcher anotherPhone = new(4, "Front desk (400001)", ViewerKind.Phone);
+        Assert.Equal([Ada, FrontDesk, anotherPhone], Watcher.OnePerPerson([Ada, FrontDesk, popOut, anotherPhone]));
+
+        // The window that talks back is the one listed, with its controls; two that do are both listed.
+        Watcher talking = popOut with { TalkingBack = new TalkBackState(Number: 1, Sound: true, Video: false, Muted: false, VideoHidden: false) };
+        Assert.Equal([FrontDesk, talking], Watcher.OnePerPerson([Ada, FrontDesk, talking]));
+        Watcher talkingToo = new(5, "Ada Admin", ViewerKind.Browser, new TalkBackState(Number: 2, Sound: true, Video: false, Muted: true, VideoHidden: false));
+        Assert.Equal([talking, talkingToo], Watcher.OnePerPerson([Ada, talking, talkingToo]));
+
+        // So the tray counts people.
+        TrayView view = TrayView.For(new PresenceState(RecordingState.Recording, null, Watcher.OnePerPerson([Ada, popOut]), 0), hasViewer: true);
+        Assert.Equal("capture: recording · 1 watching: Ada Admin", view.Tooltip);
+    }
+
+    [Fact]
     public void Who_is_talking_back_is_said_and_the_menu_mutes_them_or_shows_their_window_again()
     {
         Watcher talking = Ada with { TalkingBack = new TalkBackState(Number: 1, Sound: true, Video: true, Muted: false, VideoHidden: false) };

@@ -226,6 +226,21 @@ internal sealed class FakeTalkBackOutput : ITalkBackOutput
     public (long Caller, short[] Samples) NextSound() =>
         _sound.TryTake(out var sound, TestTimeouts.Patience) ? sound : throw new TimeoutException("No sound was played.");
 
+    /// <summary>The next sound played for <paramref name="caller"/>, passing over the others'.</summary>
+    public short[] NextSoundFrom(long caller)
+    {
+        DateTime deadline = DateTime.UtcNow + TestTimeouts.Patience;
+        while (_sound.TryTake(out var sound, TimeSpan.FromMilliseconds(100)) || DateTime.UtcNow < deadline)
+        {
+            if (sound.Samples is not null && sound.Caller == caller)
+            {
+                return sound.Samples;
+            }
+        }
+
+        throw new TimeoutException($"No sound was played for {caller}.");
+    }
+
     public (long Caller, string Name, DecodedPicture Picture) NextPicture() =>
         _pictures.TryTake(out var picture, TestTimeouts.Patience) ? picture : throw new TimeoutException("No picture was shown.");
 

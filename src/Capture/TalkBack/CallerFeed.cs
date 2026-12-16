@@ -247,7 +247,11 @@ internal sealed class CallerFeed : IDisposable
 
         if (started)
         {
-            Log.Info($"Talk back: {Name} is talking back.");
+            if (_callers.AnnouncesTalking)
+            {
+                Log.Info($"Talk back: {Name} is talking back.");
+            }
+
             _callers.NotifyChanged();
         }
 
@@ -309,7 +313,7 @@ internal sealed class CallerFeed : IDisposable
                 }
                 catch (InvalidDataException ex)
                 {
-                    Log.Debug($"Talk back: a frame of {Name}'s video could not be decoded ({ex.Message}); asking for a key frame.");
+                    Log.Debug($"{_callers.Label}: a frame of {Name}'s video could not be decoded ({ex.Message}); asking for a key frame.");
                     AskForKeyFrame();
                     continue;
                 }
@@ -319,7 +323,7 @@ internal sealed class CallerFeed : IDisposable
                     if (!_toldVideoFailed)
                     {
                         _toldVideoFailed = true;
-                        Log.Warn($"Talk back: the video of {Name} cannot be shown ({codec} cannot be decoded here: {ex.Message}).");
+                        Log.Warn($"{_callers.Label}: the video of {Name} cannot be shown ({codec} cannot be decoded here: {ex.Message}).");
                     }
 
                     continue;
@@ -333,7 +337,7 @@ internal sealed class CallerFeed : IDisposable
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            Log.Warn($"Talk back: decoding the video of {Name} stopped: {ex.Message}", ex);
+            Log.Warn($"{_callers.Label}: decoding the video of {Name} stopped: {ex.Message}", ex);
         }
         finally
         {

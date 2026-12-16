@@ -116,7 +116,7 @@ an `X-Capture-Token` header, and what would be the rest of the WebSocket address
 The capture client answers `200` with its side of the connection, its candidates in the SDP. Or it
 refuses the call before answering, with the reason phrase written for the person: `403` without
 one of its tokens, `486` when it has as many clients as it takes, `488` for an offer without a data
-channel (without one, a phone's plain RTP offer: below). With `--sip-trust`, a call without the header is let in to watch (the SIP server has decided it may call), and any INVITE or OPTIONS that does not come from the server, from its address and port over the transport registered on, is refused with `403`. Such a server can name the caller, for the person at the capture PC, in an `X-Capture-Viewer` header: a display string, percent-encoded UTF-8 in the characters `encodeURIComponent` leaves (`A-Z a-z 0-9 - _ . ! ~ * ' ( )` and `%`), as in `X-Capture-Viewer: Front%20desk%20(400001)`. The capture client decodes it and reads nothing else into it. It ignores the header without `--sip-trust`, and when it is empty, malformed (another character, a `%` without two hex digits, bytes that are not UTF-8), longer than 4096 characters, or there is more than one; the caller is then named by the user of its From address, or else "Someone". The name is shown as plain text, on one line, at most 100 characters. Once the client opens a data channel labelled `viewer` on the answered call, everything
+channel (without one, a phone's plain RTP offer: below). With `--sip-trust`, a call from the server without the header is let in to watch (the SIP server has decided it may call) if it offers a data channel or carries `X-Capture-Watch: 1`; any other is a call to the capture client's own phone, which rings (below). Any INVITE or OPTIONS that does not come from the server, from its address and port over the transport registered on, is refused with `403`. Such a server can name the caller, for the person at the capture PC, in an `X-Capture-Viewer` header: a display string, percent-encoded UTF-8 in the characters `encodeURIComponent` leaves (`A-Z a-z 0-9 - _ . ! ~ * ' ( )` and `%`), as in `X-Capture-Viewer: Front%20desk%20(400001)`. The capture client decodes it and reads nothing else into it. It ignores the header without `--sip-trust`, and when it is empty, malformed (another character, a `%` without two hex digits, bytes that are not UTF-8), longer than 4096 characters, or there is more than one; the caller is then named by the user of its From address, or else "Someone". The name is shown as plain text, on one line, at most 100 characters. Once the client opens a data channel labelled `viewer` on the answered call, everything
 above happens over it: text messages are the same JSON, and binary ones the same framing. The
 channel carries the state, the requests, and the signaling of the media sessions, whose video and
 sound go in sessions of their own as for any client. A message larger than the client's
@@ -136,6 +136,36 @@ or else the first screen, from that stream's live encoder. Both are `sendrecv` (
 `recvonly` when there is no stream to send): the call is two-way, and what the phone sends (its
 sound in any of those codecs, its camera in H.264) is played and shown at the capture PC and
 nowhere else. A frame of its camera that cannot be decoded gets a PLI.
+
+### The capture client's phone
+
+The SIP account is a phone too (R37). With `--sip-trust`, an INVITE from the server that offers
+plain RTP sound and carries neither `X-Capture-Watch` nor `X-Capture-Token` is a phone call: the
+capture client answers `180 Ringing` at once and rings at the PC. The person there answers it
+(`200` with an answer of G.722, G.711 mu-law or A-law, or Opus, and H.264 if offered, as for a
+phone that watches) or declines it (`486 Busy Here`). It is also turned away with `486` while Do
+not disturb is on (reason phrase `Do Not Disturb`), or while two calls are going on already. A
+`CANCEL` ends it as a missed call. The caller is named by `X-Capture-Viewer`, as above, or else by
+the From display name, or else its number. The server marks a call to watch with
+`X-Capture-Watch: 1` (it adds it to the token calls of viewer pages and to the `*9` calls it
+bridges from phones, and strips it from anything a phone sends); a viewer page's call, which offers
+a data channel, is to watch with or without it.
+
+Calls it places are INVITEs to `sip:<dialed>@<server>` (`#` as `%23`), From its own address of
+record, sent over the connection it registered on. It answers a `401` or `407` with the account's
+user and password (`--sip-password`). The offer is `RTP/AVP` sound (G.722, PCMU, PCMA, Opus, and
+`telephone-event`) and H.264 video (payload type 96, `packetization-mode=1`,
+`profile-level-id=42e01f`), both `sendrecv`. **Call for help** calls `sip:0@<server>`, which the
+server sends to the help line of the capture client's group. A `183` with SDP is early media, and is played; a
+`180` without it plays a ringback tone at the PC. A final refusal ends the call and is shown as
+its status and reason phrase (`404 Not Found`).
+
+In a call, either side can hold it with a re-INVITE: the capture client sends `a=sendonly` to
+hold and `a=sendrecv` to resume, and takes `sendonly` or `inactive` from the other side as being
+held, sending nothing until it is resumed. The dial pad's keys go as RFC 4733 telephone events
+(0–9, `*` as 10, `#` as 11) on the sound's RTP. Video is sent only on the call talked on (answered,
+held by neither side), from the stream's live encoder: the first camera on, or a screen the person
+chose. The PLI and FIR in the other side's RTCP ask for a key frame.
 
 ## HTTP control requests
 

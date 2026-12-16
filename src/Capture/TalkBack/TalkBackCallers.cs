@@ -62,10 +62,12 @@ internal sealed class TalkBackCallers
 
     /// <param name="output">Where callers' sound and pictures go.</param>
     /// <param name="time">The clock "a while" goes by; the system's unless a test gives its own.</param>
-    public TalkBackCallers(ITalkBackOutput output, TimeProvider? time = null)
+    /// <param name="label">What the log says it is about: "Talk back" for callers who talk back, who are announced as they start and are muted; "Phone" for the phone's calls (<see cref="Phone.PhoneLine"/>), which are not.</param>
+    public TalkBackCallers(ITalkBackOutput output, TimeProvider? time = null, string label = TalkBackLabel)
     {
         _output = output;
         _time = time ?? TimeProvider.System;
+        Label = label;
     }
 
     /// <summary>Raised, on the thread that noticed, when someone starts or stops talking back, or is muted, or has their window closed or shown again.</summary>
@@ -73,6 +75,14 @@ internal sealed class TalkBackCallers
 
     /// <summary>The output callers' sound and pictures go to.</summary>
     internal ITalkBackOutput Output => _output;
+
+    /// <summary>What the log says it is about (see the constructor).</summary>
+    internal string Label { get; }
+
+    /// <summary>Whether the log says when a caller starts talking back, or is muted: for callers who talk back, not for the phone's calls.</summary>
+    internal bool AnnouncesTalking => Label == TalkBackLabel;
+
+    private const string TalkBackLabel = "Talk back";
 
     /// <summary>A caller's feed, for as long as they are connected: a viewer or a phone, by its <see cref="Watcher.Id"/>; named by <paramref name="name"/> when shown.</summary>
     public CallerFeed Join(long id, Func<string> name)
@@ -95,7 +105,11 @@ internal sealed class TalkBackCallers
             return;
         }
 
-        Log.Info($"Talk back: {feed.Name} {(muted ? "is muted" : "is heard again")}.");
+        if (AnnouncesTalking)
+        {
+            Log.Info($"Talk back: {feed.Name} {(muted ? "is muted" : "is heard again")}.");
+        }
+
         if (muted)
         {
             _output.Silence(id);

@@ -5,6 +5,7 @@ using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
 using Capture.Audio;
+using Capture.Phone;
 using Capture.TalkBack;
 using Capture.Video;
 using Microsoft.AspNetCore.Builder;
@@ -128,6 +129,7 @@ internal sealed class StreamServer : IDisposable
     private readonly G722StreamEncoder _g722Encoder = new(); // likewise
     private WebApplication? _server;
     private SipEndpoint? _sip;
+    private volatile PhoneLine? _phone; // the SIP account's phone (SipEndpoint.Line), while there is one
     private StreamingState _state;
     private VideoMode _mode;
     private volatile EncodedStream[] _sources = [];
@@ -231,10 +233,14 @@ internal sealed class StreamServer : IDisposable
     // Each viewer gets its video in its own mode (ViewerConnection.Mode): the capture client's
     // mode, unless the viewer chose another. So a stream may be wanted as H.264 and as JPEG at once.
 
-    /// <summary>Whether any viewer is being sent this stream as H.264, over WebRTC, now.</summary>
+    /// <summary>
+    /// Whether any viewer is being sent this stream as H.264, over WebRTC, now; or a call of the
+    /// phone sends it, whether viewers are sent anything or not (<see cref="PhoneLine.SourcesSent"/>).
+    /// </summary>
     public bool WantsH264(string sourceId) =>
         _connections.Keys.Any(connection => connection.Mode == VideoMode.H264 && connection.Receives(sourceId))
-        || (State == StreamingState.Streaming && _phones.Keys.Any(phone => phone.SourceId == sourceId)); // a phone's stream comes from its live encoder, fed by the stream's capture
+        || (State == StreamingState.Streaming && _phones.Keys.Any(phone => phone.SourceId == sourceId)) // a phone's stream comes from its live encoder, fed by the stream's capture
+        || (_phone?.SourcesSent.Contains(sourceId) ?? false); // likewise a call's
 
     /// <summary>
     /// What each stream's VP8 encoder should make for the viewers that are sent it as VP8 now: by
@@ -449,6 +455,8 @@ internal sealed class StreamServer : IDisposable
     /// </summary>
     public void SendVideo(string sourceId, EncodedVideoFrame frame, VideoEncoding encoding = VideoEncoding.Full)
     {
+        // The phone's calls, whether viewers are sent anything or not: the person at this PC placed or answered them.
+        _phone?.SendVideo(sourceId, frame, encoding);
         if (State != StreamingState.Streaming)
         {
             return;
@@ -470,27 +478,43 @@ internal sealed class StreamServer : IDisposable
     /// the stream as it is, and for the phones calling through the SIP server, whose video always
     /// comes from it (<see cref="SipPhoneCall.VideoBitrateBps"/>): by stream id, the lowest bit rate
     /// any of them takes of it. A stream none of them receives is not listed. Without congestion
-    /// control, only the phones' streams.
+    /// control, only the phones' streams. The streams the phone's calls send are listed whether
+    /// viewers are sent anything or not, at a phone's bit rate.
     /// </summary>
     public IReadOnlyDictionary<string, int> LiveTargets()
     {
-        if (State != StreamingState.Streaming)
+        Dictionary<string, int> targets = [];
+        if (State == StreamingState.Streaming)
         {
-            return new Dictionary<string, int>();
+            if (Settings.CongestionControl)
+            {
+                targets = Lowest((connection, _) => connection.LiveTargets());
+            }
+
+            // A phone's video always comes from the live encoder, congestion control or not.
+            foreach (SipPhoneCall phone in _phones.Keys)
+            {
+                if (phone.SourceId is { } id)
+                {
+                    AddPhoneTarget(id);
+                }
+            }
         }
 
-        Dictionary<string, int> targets = Settings.CongestionControl ? Lowest((connection, _) => connection.LiveTargets()) : [];
-
-        // A phone's video always comes from the live encoder, congestion control or not.
-        foreach (SipPhoneCall phone in _phones.Keys)
+        foreach (string id in _phone?.SourcesSent ?? [])
         {
-            if (phone.SourceId is { } id && Find(id) is not null)
+            AddPhoneTarget(id);
+        }
+
+        return targets;
+
+        void AddPhoneTarget(string id)
+        {
+            if (Find(id) is not null)
             {
                 targets[id] = targets.TryGetValue(id, out int lowest) ? Math.Min(lowest, SipPhoneCall.VideoBitrateBps) : SipPhoneCall.VideoBitrateBps;
             }
         }
-
-        return targets;
     }
 
     /// <summary>
@@ -599,7 +623,8 @@ internal sealed class StreamServer : IDisposable
         }
     }
 
-    private static byte[] MuLaw(short[] samples)
+    /// <summary>8 kHz samples in G.711 mu-law.</summary>
+    internal static byte[] MuLaw(short[] samples)
     {
         byte[] muLaw = new byte[samples.Length];
         for (int i = 0; i < muLaw.Length; i++)
@@ -610,7 +635,8 @@ internal sealed class StreamServer : IDisposable
         return muLaw;
     }
 
-    private static byte[] ALaw(short[] samples)
+    /// <summary>8 kHz samples in G.711 A-law.</summary>
+    internal static byte[] ALaw(short[] samples)
     {
         byte[] aLaw = new byte[samples.Length];
         for (int i = 0; i < aLaw.Length; i++)
@@ -651,6 +677,30 @@ internal sealed class StreamServer : IDisposable
     /// decoded and dropped.
     /// </summary>
     internal TalkBackCallers TalkBack { get; init; } = new(TalkBackCallers.Nowhere);
+
+    /// <summary>
+    /// What the phone on the SIP account (--sip) plays, shows and listens with (<see cref="PhoneLine"/>);
+    /// without it given (tests, a server without a PC), nothing and silence.
+    /// </summary>
+    internal PhoneDevices Phone { get; init; } = PhoneDevices.None;
+
+    /// <summary>The phone on the SIP account, once it is registering (--sip); null without one.</summary>
+    internal PhoneLine? PhoneLine => _phone;
+
+    /// <summary>The SIP account's phone is there: the streams its calls send are captured, and sent to them.</summary>
+    internal void AttachPhone(PhoneLine phone) => _phone = phone;
+
+    /// <summary>The SIP account's phone is gone.</summary>
+    internal void DetachPhone(PhoneLine phone)
+    {
+        if (_phone == phone)
+        {
+            _phone = null;
+        }
+    }
+
+    /// <summary>The phone's calls, or what they send, changed: the capture is brought in line (<see cref="Changed"/>).</summary>
+    internal void OnPhoneChanged() => Changed?.Invoke();
 
     /// <summary>
     /// Disconnects every viewer and stops listening, giving up after <see cref="StopTimeout"/>: a

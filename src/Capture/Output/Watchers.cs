@@ -44,6 +44,24 @@ internal sealed record Watcher(long Id, string Name, ViewerKind Kind, TalkBackSt
         { Muted: true } => $"{Name} (muted)",
         _ => $"{Name} (talking back)",
     };
+
+    /// <summary>
+    /// <paramref name="watchers"/> as the person at this PC is shown them: someone watching in
+    /// several windows of a browser (the viewer page's pop-outs, or tabs), each a connection of its
+    /// own by the same name, is one, in the order they came. The windows that talk back are the ones
+    /// listed, each with its own controls; of none that does, the first. Phones are each their own.
+    /// </summary>
+    public static IReadOnlyList<Watcher> OnePerPerson(IEnumerable<Watcher> watchers)
+    {
+        Watcher[] all = [.. watchers];
+        return [.. all.Where(watcher => watcher.Kind != ViewerKind.Browser || Listed(watcher, [.. all.Where(other => other.SamePerson(watcher))]))];
+
+        static bool Listed(Watcher watcher, Watcher[] windows) =>
+            watcher.TalkingBack is not null || (windows.All(window => window.TalkingBack is null) && windows[0] == watcher);
+    }
+
+    /// <summary>Whether <paramref name="other"/> is this viewer in another window of a browser: by the same name. Phones are each their own.</summary>
+    public bool SamePerson(Watcher other) => Kind == ViewerKind.Browser && other.Kind == ViewerKind.Browser && Name == other.Name;
 }
 
 /// <summary>
