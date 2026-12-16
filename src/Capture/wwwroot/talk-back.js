@@ -92,6 +92,33 @@ export function mediaAttempts() {
   return [{ audio, video }, { audio, video: false }, { audio: false, video }];
 }
 
+/**
+ * Shows the picture the page sends in the preview <video> as it is sent (<stream>), or nothing
+ * (null). A video given a stream shows only its first picture until it plays; muted, the browser
+ * lets it play, and if it will not, the preview just stays still.
+ */
+export function showPreview(video, stream) {
+  video.srcObject = stream;
+  if (stream) {
+    video.play().catch(() => {});
+  }
+}
+
+/**
+ * What the page says of what it asked the browser for and could not have (<sending>: {audio,
+ * video}, what it got; <failure>, why the first attempt, for both, failed): '' when it got both or
+ * nothing failed. A camera another program has, such as the capture client on the same PC, cannot
+ * be had (NotReadableError).
+ */
+export function talkBackShortfall(sending, failure) {
+  if (!failure || (sending.audio && sending.video)) {
+    return '';
+  }
+  const missing = sending.video ? 'microphone' : 'camera';
+  const busy = failure.name === 'NotReadableError' ? ': another program may have it, such as the capture client on this PC' : '';
+  return `Your ${missing} could not be used (${failure.message || failure.name})${busy}.`;
+}
+
 /** The select message's "talkBack" for what the page sends (<sending>: {audio, video}), or null when it sends nothing. */
 export function talkBackField(sending) {
   return sending && (sending.audio || sending.video) ? { audio: Boolean(sending.audio), video: Boolean(sending.video) } : null;

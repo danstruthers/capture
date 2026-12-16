@@ -542,6 +542,11 @@ body.popout .tile-view {
   transform: scaleX(-1);
 }
 
+/* display: block above would show it even while the page sends no picture. */
+.talk-back-preview[hidden] {
+  display: none;
+}
+
 /* The Privacy section: what can be paused on its own, and the redactions. */
 
 /* Lists without bullets or indent. */

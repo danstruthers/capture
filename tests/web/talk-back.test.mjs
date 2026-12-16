@@ -3,8 +3,9 @@
 // tells the capture client (src/Capture/wwwroot/talk-back.js).
 
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { mediaAttempts, notTaken, talkBackField, talkBackRecording, talkBackSections, talkBackUnavailable } from '../../src/Capture/wwwroot/talk-back.js';
+import { mediaAttempts, notTaken, showPreview, talkBackField, talkBackRecording, talkBackSections, talkBackShortfall, talkBackUnavailable } from '../../src/Capture/wwwroot/talk-back.js';
 
 /** What a page that can talk back has. */
 const able = { secure: true, getUserMedia: true, replaceTrack: true, mode: 'h264', connected: true };
@@ -81,4 +82,37 @@ test('nothing the page sends is said to be recorded, unless the capture pc recor
     talkBackRecording('Speakers (Realtek(R) Audio)'),
     'Your sound is recorded, and heard by other viewers: the capture PC plays it on Speakers (Realtek(R) Audio), which it records. Your picture is not.',
   );
+});
+
+test('the preview shows the picture the page sends, playing, and nothing once it stops', () => {
+  let plays = 0;
+  const video = { srcObject: null, play: () => { plays++; return Promise.resolve(); } };
+  const stream = { id: 'camera and microphone' };
+  showPreview(video, stream);
+  assert.equal(video.srcObject, stream);
+  assert.equal(plays, 1, 'a video given a stream shows only its first picture until it plays');
+  showPreview(video, null);
+  assert.equal(video.srcObject, null);
+  assert.equal(plays, 1);
+});
+
+test('a preview the browser will not play is no failure', async () => {
+  const video = { srcObject: null, play: () => Promise.reject(new DOMException('not allowed', 'NotAllowedError')) };
+  showPreview(video, { id: 'camera' });
+  await new Promise((resolve) => setTimeout(resolve, 0)); // no unhandled rejection
+});
+
+test('the preview is hidden while the page sends no picture: the stylesheet lets hidden hide it', async () => {
+  const css = await readFile(new URL('../../src/Capture/wwwroot/viewer.css', import.meta.url), 'utf8');
+  assert.match(css, /\.talk-back-preview\[hidden\]\s*\{[^}]*display:\s*none/);
+});
+
+test('the page says what it asked for and could not have, and why: as when the capture pc has the camera', () => {
+  const inUse = new DOMException('Could not start video source', 'NotReadableError');
+  assert.equal(talkBackShortfall({ audio: true, video: false }, inUse),
+    'Your camera could not be used (Could not start video source): another program may have it, such as the capture client on this PC.');
+  assert.equal(talkBackShortfall({ audio: false, video: true }, new DOMException('', 'NotFoundError')),
+    'Your microphone could not be used (NotFoundError).');
+  assert.equal(talkBackShortfall({ audio: true, video: true }, null), '');
+  assert.equal(talkBackShortfall({ audio: true, video: false }, null), '', 'nothing more to say when nothing failed');
 });

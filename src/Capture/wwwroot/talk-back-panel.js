@@ -7,7 +7,7 @@ import { el, log } from './dom.js';
 import { STOPPED } from './protocol.js';
 import { invalidate } from './render-scheduler.js';
 import { session } from './session.js';
-import { mediaAttempts, notTaken, talkBackField, talkBackRecording, talkBackSections, talkBackUnavailable } from './talk-back.js';
+import { mediaAttempts, notTaken, showPreview, talkBackField, talkBackRecording, talkBackSections, talkBackShortfall, talkBackUnavailable } from './talk-back.js';
 import { resendSelection, videoMode } from './watch.js';
 
 /** How long the capture client gets to offer a session that takes what this page sends, before the page says it has not. */
@@ -58,12 +58,14 @@ async function start() {
 
   let stream = null;
   let failure = null;
+  let firstFailure = null; // why both could not be had, if only one could
   for (const constraints of mediaAttempts()) {
     try {
       stream = await navigator.mediaDevices.getUserMedia(constraints);
       break;
     } catch (error) {
       failure = error;
+      firstFailure ??= error;
       if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
         break; // the person, or the browser, said no: not asked again for less
       }
@@ -81,6 +83,7 @@ async function start() {
   }
 
   const sending = { stream, audio: stream.getAudioTracks().length > 0, video: stream.getVideoTracks().length > 0, taken: false, since: performance.now() };
+  sending.shortfall = talkBackShortfall(sending, firstFailure);
   talking = sending;
   for (const track of stream.getTracks()) {
     // The browser stops a track whose device goes away, or whose permission is taken back.
@@ -90,8 +93,11 @@ async function start() {
       }
     });
   }
-  el.talkBack.preview.srcObject = sending.video ? stream : null;
+  showPreview(el.talkBack.preview, sending.video ? stream : null);
   log(`Talking back: sending your ${describe(sending)} to the person at the capture PC.`, 'good');
+  if (sending.shortfall) {
+    log(`Talking back: ${sending.shortfall}`, 'error');
+  }
   setTimeout(invalidate, TAKE_WAIT_MS); // to say so if the capture client has not taken them by then
   resendSelection();
   invalidate();
@@ -107,7 +113,7 @@ export function stopTalkingBack(why = null) {
   for (const track of stream.getTracks()) {
     track.stop();
   }
-  el.talkBack.preview.srcObject = null;
+  showPreview(el.talkBack.preview, null);
   log(`Stopped talking back${why ? ` (${why})` : ''}.`);
   resendSelection();
   invalidate();
@@ -168,6 +174,10 @@ export function renderTalkBack() {
       const recordedOn = session?.state?.talkBack?.recordedOn;
       note = `Sending your ${describe(talking)}: the person at the capture PC ${talking.video ? 'sees and hears' : 'hears'} you. ${talkBackRecording(recordedOn)}`;
       kind = recordedOn && talking.audio ? 'error' : 'info';
+      if (talking.shortfall) {
+        note = `${note} ${talking.shortfall}`;
+        kind = 'error';
+      }
     }
   } else if (starting) {
     note = 'Asking the browser for your camera and microphone…';
