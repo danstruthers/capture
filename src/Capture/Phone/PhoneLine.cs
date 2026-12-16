@@ -52,12 +52,18 @@ internal sealed class PhoneLine : IDisposable
     private readonly object _lock = new();
     private readonly List<PhoneCall> _calls = []; // under _lock, in the order they came
     private readonly AutoResetEvent _toneChanged = new(false);
+    private readonly object _cameraGate = new(); // one change of the cameras at a time (SyncCamera)
     private PhoneCallInfo? _lastEnded;
     private bool _doNotDisturb;
     private bool _muted;
     private bool _cameraOff;
     private string? _screen;
     private long _ids;
+    private bool _cameraWanted;       // under _lock: whether the call talked on wants the camera's video
+    private bool _cameraOnPending;    // under _lock: a camera is to be switched on (SyncCamera)
+    private bool _cameraOffPending;   // under _lock: the camera switched on is to be switched off (SyncCamera)
+    private long? _cameraUnwantedSince; // under _lock: since when no call wants the camera (Time's timestamp)
+    private string? _cameraProblem;   // under _lock: why none could be switched on for the call
     private IPhoneMicrophone? _microphone; // under _lock: open while a call is answered
     private Thread? _toneThread;
     private volatile PhoneTone _tone;
@@ -105,7 +111,10 @@ internal sealed class PhoneLine : IDisposable
                     _cameraOff,
                     _screen,
                     CameraOf(sources),
-                    [.. sources.Select(source => source.Id).Where(id => !IsCamera(id))]);
+                    [.. sources.Select(source => source.Id).Where(id => !IsCamera(id))],
+                    _devices.Camera is not null,
+                    _devices.Camera?.TurnedOn == true,
+                    _cameraProblem);
             }
         }
     }
@@ -344,8 +353,32 @@ internal sealed class PhoneLine : IDisposable
     /// <summary>Sends a key of the dial pad (0-9, *, #) to the current call, as an RFC 4733 telephone event.</summary>
     public void SendDigit(char key) => Current()?.SendDigit(key);
 
-    /// <summary>Closes the windows of the other side's video that stopped coming a while ago: called every second or so.</summary>
-    public void Tick() => _callers.Tick();
+    /// <summary>
+    /// Closes the windows of the other side's video that stopped coming a while ago, and switches
+    /// off a camera the phone switched on that no call has wanted for
+    /// <see cref="PhoneDevices.KeepCameraOpen"/>: called every second or so.
+    /// </summary>
+    public void Tick()
+    {
+        _callers.Tick();
+        if (_devices.Camera is not { TurnedOn: true })
+        {
+            return;
+        }
+
+        lock (_lock)
+        {
+            if (_cameraWanted || _cameraUnwantedSince is not { } since || _devices.Time.GetElapsedTime(since) < _devices.KeepCameraOpen)
+            {
+                return;
+            }
+
+            _cameraUnwantedSince = null;
+            _cameraOffPending = true;
+        }
+
+        _ = Task.Run(SyncCamera);
+    }
 
     /// <summary>The streams a call sends now, each from its live encoder: they have to be captured.</summary>
     internal IReadOnlyList<string> SourcesSent
@@ -448,6 +481,13 @@ internal sealed class PhoneLine : IDisposable
     /// <summary>The SIP server registered the account, or no longer has it registered: the window says so.</summary>
     internal void OnRegistrationChanged() => Notify();
 
+    /// <summary>The server's streams changed (a camera switched on or off, a screen added): what calls send follows, and the window is told.</summary>
+    internal void OnSourcesChanged()
+    {
+        UpdateSending();
+        Notify();
+    }
+
     /// <summary>A call changed: what is sent and played follows, and the window is told.</summary>
     internal void OnChanged(PhoneCall call)
     {
@@ -549,12 +589,14 @@ internal sealed class PhoneLine : IDisposable
     {
         EncodedStream[] sources = [.. _server.Sources];
         var changes = new List<(PhoneCall Call, string? Source)>();
+        bool askForCamera;
         lock (_lock)
         {
-            string? video = _screen is { } screen && sources.Any(source => source.Id == screen)
-                ? screen
-                : _cameraOff ? null : CameraOf(sources);
+            bool screenSent = _screen is { } screen && sources.Any(source => source.Id == screen);
+            string? camera = CameraOf(sources);
+            string? video = screenSent ? _screen : _cameraOff ? null : camera;
             PhoneCall? talking = _calls.FirstOrDefault(call => call.Info is { State: PhoneCallState.Connected, OnHold: false, HeldByOther: false });
+            askForCamera = UpdateCameraWanted(!_disposed && talking is not null && !screenSent && !_cameraOff, camera is not null);
             foreach (PhoneCall call in _calls)
             {
                 string? sending = call == talking ? video : null;
@@ -563,6 +605,11 @@ internal sealed class PhoneLine : IDisposable
                     changes.Add((call, sending));
                 }
             }
+        }
+
+        if (askForCamera)
+        {
+            _ = Task.Run(SyncCamera);
         }
 
         if (changes.Count == 0)
@@ -580,6 +627,102 @@ internal sealed class PhoneLine : IDisposable
         }
 
         _server.OnPhoneChanged();
+    }
+
+    /// <summary>
+    /// Under <c>_lock</c>: notes whether the call talked on wants the camera's video, which is
+    /// there or not. A call that comes to want it when none is on asks for one once
+    /// (<see cref="SyncCamera"/>), until it stops wanting it; then the problem, if none could be
+    /// switched on, is forgotten, and the moment before a camera the phone switched on is switched
+    /// off begins (<see cref="Tick"/>).
+    /// </summary>
+    /// <returns>Whether to ask for a camera now.</returns>
+    private bool UpdateCameraWanted(bool wanted, bool there)
+    {
+        if (_devices.Camera is null)
+        {
+            return false;
+        }
+
+        if (!wanted)
+        {
+            _cameraWanted = false;
+            _cameraProblem = null;
+            _cameraUnwantedSince ??= _devices.Time.GetTimestamp();
+            return false;
+        }
+
+        bool newly = !_cameraWanted;
+        _cameraWanted = true;
+        _cameraUnwantedSince = null;
+        if (there)
+        {
+            _cameraProblem = null;
+            return false;
+        }
+
+        _cameraOnPending |= newly;
+        return newly;
+    }
+
+    /// <summary>
+    /// Switches a camera on for the call that wants one, or off once none has for the moment, as
+    /// asked and if that still holds, one change at a time. On the thread pool: opening a camera
+    /// can take seconds. A camera that cannot be switched on leaves the call without video, and
+    /// the window says why.
+    /// </summary>
+    private void SyncCamera()
+    {
+        IPhoneCamera camera = _devices.Camera!;
+        lock (_cameraGate)
+        {
+            bool on;
+            bool off;
+            lock (_lock)
+            {
+                on = _cameraOnPending && _cameraWanted && !_disposed;
+                off = _cameraOffPending && !_cameraWanted;
+                _cameraOnPending = false;
+                _cameraOffPending = false;
+            }
+
+            if (off && camera.TurnedOn)
+            {
+                camera.TurnOff();
+
+                // A call that came to want it again meanwhile found it still on, and asked for none.
+                lock (_lock)
+                {
+                    on = _cameraWanted && !_disposed && CameraOf(_server.Sources) is null;
+                }
+            }
+
+            if (on)
+            {
+                string? problem;
+                try
+                {
+                    problem = camera.TurnOn();
+                }
+                catch (Exception ex)
+                {
+                    problem = ex.Message;
+                }
+
+                if (problem is not null)
+                {
+                    Log.Warn($"Phone: no camera could be switched on for the call ({problem}); it goes on without video.");
+                }
+
+                lock (_lock)
+                {
+                    _cameraProblem = _cameraWanted ? problem : null;
+                }
+            }
+        }
+
+        UpdateSending();
+        Notify();
     }
 
     /// <summary>Opens the microphone while a call is answered, and closes it once none is.</summary>

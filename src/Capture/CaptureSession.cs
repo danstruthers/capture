@@ -109,6 +109,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         _presence = new ConsolePresence(_host.KeepAwake, _host.ShowTitle);
         _frameRate = options.Fps;
         _cameras = new CameraStreams(options.CameraFps, CreateCameraPipeline, () => _host.ListCameras(), Publish, () => _started);
+        PhoneCamera = new SessionPhoneCamera(this);
         _layout = options.Layout;
         _updateThread = new Thread(UpdateLoop) { IsBackground = true, Name = "session-updates" };
         _videoSettings = options.ToVideoSettings() with { GpuPath = GpuPathFor(options, _host) };
@@ -177,7 +178,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                 _server = new StreamServer(settings, this, initial, options.VideoMode, _audio is not null)
                 {
                     TalkBack = talkBack,
-                    Phone = new PhoneDevices(_phoneOutput, PhoneMicrophone.Open),
+                    Phone = new PhoneDevices(_phoneOutput, PhoneMicrophone.Open) { Camera = PhoneCamera },
                 };
                 _server.Changed += OnStateChanged;
             }
@@ -265,6 +266,9 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
 
     /// <summary>Shows the phone window, if there is a phone (--sip): from the tray icon's menu.</summary>
     public void ShowPhone() => _phoneWindow?.Show();
+
+    /// <summary>The cameras as the phone switches one on for a call that wants video when none is on, and off again (<see cref="PhoneDevices.Camera"/>).</summary>
+    internal IPhoneCamera PhoneCamera { get; }
 
     /// <summary>
     /// Shows the phone window and calls the help line from it, if there is a phone, holding a call
@@ -1006,6 +1010,46 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             finally
             {
                 DisposeStreamsIfLeft();
+            }
+        }
+    }
+
+    /// <summary>
+    /// The session's cameras as the phone switches them (<see cref="CameraStreams.TurnOnForPhone"/>,
+    /// <see cref="CameraStreams.TurnOffForPhone"/>), under the layout lock as a viewer's change is.
+    /// </summary>
+    private sealed class SessionPhoneCamera(CaptureSession session) : IPhoneCamera
+    {
+        public bool TurnedOn => session._cameras.PhoneHasCamera;
+
+        public string? TurnOn()
+        {
+            lock (session._layoutLock)
+            {
+                try
+                {
+                    session.RefuseIfShuttingDown();
+                    return session._cameras.TurnOnForPhone();
+                }
+                catch (RefusedException ex)
+                {
+                    return ex.Message;
+                }
+                finally
+                {
+                    session.DisposeStreamsIfLeft();
+                }
+            }
+        }
+
+        public void TurnOff()
+        {
+            lock (session._layoutLock)
+            {
+                if (!session._disposed)
+                {
+                    session._cameras.TurnOffForPhone();
+                }
             }
         }
     }

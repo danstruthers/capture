@@ -803,7 +803,9 @@ internal sealed unsafe class PhoneWindow : IDisposable
             top = band.bottom + Scale(4);
         }
 
-        foreach (string line in view.Calls.Take(MaxLines))
+        // The calls, then what the camera is doing for them: switched on by the phone (so recorded), or why there is no video.
+        IEnumerable<string> lines = view.CameraNotice is { } notice ? [.. view.Calls.Take(MaxLines - 1), notice] : view.Calls.Take(MaxLines);
+        foreach (string line in lines)
         {
             var place = new RECT { left = video.left, top = top, right = video.right, bottom = top + Scale(LineHeight) };
             DrawLine(dc, line, place, DT.DT_VCENTER);

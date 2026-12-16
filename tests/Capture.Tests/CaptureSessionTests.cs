@@ -3,6 +3,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Capture.Audio;
 using Capture.Output;
+using Capture.Phone;
 using Capture.Video;
 using static Capture.Tests.TestTimeouts;
 
@@ -146,6 +147,75 @@ public sealed class CaptureSessionTests : IDisposable
         string[] files = [.. Directory.GetFiles(_directory, "*.mp4").Select(Path.GetFileName).Order()!];
         Assert.Equal(["take-camera.mp4", "take.mp4"], files);
         Assert.All(files, file => Assert.True(Mp4File.Read(Path.Combine(_directory, file)).VideoFrames > 0, file));
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void For_the_phone_the_camera_last_used_is_switched_on_and_only_one_it_switched_on_is_switched_off()
+    {
+        var machine = new FakeSessionHost(1, "Test Camera", "Document camera");
+        using CaptureSession session = Session(machine);
+        session.Start();
+        IPhoneCamera phone = session.PhoneCamera;
+        string? Selected() => session.GetState().Camera.Selected;
+
+        // None used yet and none named at the start: the first connected. On like any camera, so recorded.
+        Assert.Null(phone.TurnOn());
+        Assert.Equal("camera-id-0", Selected());
+        Assert.Equal(["screen1", "camera"], SourceIds(session));
+        Assert.True(phone.TurnedOn);
+        phone.TurnOff();
+        Assert.Null(Selected());
+        Assert.False(phone.TurnedOn);
+
+        // The one the person used last.
+        session.Configure(Configure("""{"camera":"camera-id-1"}"""));
+        session.Configure(Configure("""{"camera":false}"""));
+        Assert.Null(phone.TurnOn());
+        Assert.Equal("camera-id-1", Selected());
+
+        // Changed by the person since: no longer the phone's to switch off.
+        session.Configure(Configure("""{"camera":"camera-id-0"}"""));
+        Assert.False(phone.TurnedOn);
+        phone.TurnOff();
+        Assert.Equal("camera-id-0", Selected());
+
+        // One on already is left as it is.
+        Assert.Null(phone.TurnOn());
+        Assert.False(phone.TurnedOn);
+        phone.TurnOff();
+        Assert.Equal("camera-id-0", Selected());
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void For_the_phone_the_camera_named_at_the_start_comes_first_and_one_that_cannot_be_used_says_why()
+    {
+        var machine = new FakeSessionHost(1, "Test Camera", "Document camera");
+        machine.Unusable["camera-id-1"] = "another program has it";
+        using CaptureSession session = Session(machine, "--camera", "Document camera");
+        session.Start();
+        IPhoneCamera phone = session.PhoneCamera;
+        Assert.Null(session.GetState().Camera.Selected);
+
+        Assert.Equal("Document camera cannot be used: another program has it", phone.TurnOn());
+        Assert.Null(session.GetState().Camera.Selected);
+        Assert.False(phone.TurnedOn);
+
+        machine.Unusable.Clear();
+        Assert.Null(phone.TurnOn());
+        Assert.Equal("camera-id-1", session.GetState().Camera.Selected);
+        Assert.True(phone.TurnedOn);
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void For_the_phone_with_no_camera_connected_none_is_switched_on_and_it_says_so()
+    {
+        var machine = new FakeSessionHost(1);
+        using CaptureSession session = Session(machine);
+        session.Start();
+
+        Assert.Equal("no camera is connected", session.PhoneCamera.TurnOn());
+        Assert.False(session.PhoneCamera.TurnedOn);
+        Assert.Equal(["screen1"], SourceIds(session));
     }
 
     [FactNeeding(Needs.MediaFoundation)]

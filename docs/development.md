@@ -129,7 +129,10 @@ microphone (`FakeMicrophone`). `PhoneLineTests`: what rings and what watches, Do
 Decline and missed calls, dialing through the server with its challenge, early media and refusals,
 cancelling, hold both ways, tones, mute, a second call waiting and a third busy, Call for help
 (0, holding the call that is up), and the video
-sent (the camera's live encoder, a screen instead, Camera off). `PhoneViewTests` has what the
+sent (the camera's live encoder, a screen instead, Camera off), and a camera switched on for a
+call when none is on (`FakePhoneCamera`, on a `ManualClock`: off again only after the moment, left
+alone when on already, and why when it cannot be). `CaptureSessionTests` has which camera the
+session switches on for the phone, and that it switches off only its own. `PhoneViewTests` has what the
 window says and offers for each state; `PhoneWindowTests` works the window, hidden, through its
 own buttons. `TrayViewTests` has the tray's phone items, and who is one watcher in several windows.
 

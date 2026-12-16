@@ -407,6 +407,7 @@ internal sealed class StreamServer : IDisposable
             }
         }
 
+        _phone?.OnSourcesChanged();
         Changed?.Invoke();
     }
 

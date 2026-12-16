@@ -487,6 +487,150 @@ public sealed class PhoneLineTests : IDisposable
         WaitUntil(() => line.State.Calls.Count == 0, "the call to end");
     }
 
+    [Fact]
+    public async Task A_call_with_no_camera_on_switches_one_on_and_off_again_a_moment_after_it_stops_sending_it()
+    {
+        var clock = new ManualClock();
+        var camera = new FakePhoneCamera();
+        StreamServer server = Server(camera, clock);
+        server.SetSources([TestFrames.Stream("screen1", 1)]);
+        using SipEndpoint endpoint = Start(server);
+        PhoneLine line = endpoint.Line;
+        Assert.Null(line.State.Camera);
+        Assert.True(line.State.CanTurnCameraOn);
+
+        using var caller = new StandInPhone(_registrar, from: "400001");
+        Task<bool> answered = caller.CallAsync(token: null);
+        WaitUntil(() => line.State.Calls.Count == 1, "the call to ring");
+        Assert.Equal(0, camera.TurnedOnTimes); // not for a call that only rings
+        line.Answer();
+        Assert.True(await answered, caller.Failure);
+
+        // Answered: a camera is switched on, and sent.
+        WaitUntil(() => line.State.Calls[0].Sending == "camera", "the camera to be switched on and sent");
+        Assert.Equal(1, camera.TurnedOnTimes);
+        Assert.True(line.State.CameraForCalls);
+        Assert.True(server.WantsH264("camera"));
+
+        // Held, then resumed within the moment: it stays on.
+        line.Hold();
+        Assert.Null(line.State.Calls[0].Sending);
+        clock.Advance(TimeSpan.FromSeconds(2));
+        line.Tick();
+        line.Resume();
+        WaitUntil(() => line.State.Calls[0].Sending == "camera", "the camera to be sent again");
+        clock.Advance(TimeSpan.FromSeconds(10));
+        line.Tick();
+        Assert.Equal((1, 0), (camera.TurnedOnTimes, camera.TurnedOffTimes));
+
+        // Camera off: switched off once the moment is over.
+        line.CameraOff = true;
+        Assert.Null(line.State.Calls[0].Sending);
+        clock.Advance(TimeSpan.FromSeconds(2));
+        line.Tick();
+        Assert.Equal(0, camera.TurnedOffTimes);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        line.Tick();
+        WaitUntil(() => camera.TurnedOffTimes == 1 && line.State.Camera is null, "the camera to be switched off");
+        Assert.False(line.State.CameraForCalls);
+
+        // Camera on: switched on again. A screen instead: off again. Back to the camera: on.
+        line.CameraOff = false;
+        WaitUntil(() => camera.TurnedOnTimes == 2 && line.State.Calls[0].Sending == "camera", "the camera to be switched on again");
+        line.Screen = "screen1";
+        Assert.Equal("screen1", line.State.Calls[0].Sending);
+        clock.Advance(TimeSpan.FromSeconds(3));
+        line.Tick();
+        WaitUntil(() => camera.TurnedOffTimes == 2, "the camera to be switched off for the screen");
+        line.Screen = null;
+        WaitUntil(() => camera.TurnedOnTimes == 3 && line.State.Calls[0].Sending == "camera", "the camera to be switched on for the call");
+
+        // Hung up: off once the moment is over.
+        caller.HangUp();
+        WaitUntil(() => line.State.Calls.Count == 0, "the call to end");
+        WaitUntil(
+            () =>
+            {
+                clock.Advance(TimeSpan.FromSeconds(1));
+                line.Tick();
+                return camera.TurnedOffTimes == 3;
+            },
+            "the camera to be switched off after the call");
+        Assert.Equal(3, camera.TurnedOnTimes);
+    }
+
+    [Fact]
+    public async Task A_call_resumed_while_its_camera_is_being_switched_off_gets_one_switched_on_again()
+    {
+        var clock = new ManualClock();
+        var camera = new FakePhoneCamera();
+        StreamServer server = Server(camera, clock);
+        server.SetSources([TestFrames.Stream("screen1", 1)]);
+        using SipEndpoint endpoint = Start(server);
+        PhoneLine line = endpoint.Line;
+        using var caller = new StandInPhone(_registrar, from: "400001");
+        Task<bool> answered = caller.CallAsync(token: null);
+        WaitUntil(() => line.State.Calls.Count == 1, "the call to ring");
+        line.Answer();
+        Assert.True(await answered, caller.Failure);
+        WaitUntil(() => line.State.Calls[0].Sending == "camera", "the camera to be switched on and sent");
+
+        // On hold past the moment; resumed just as the camera is being switched off.
+        line.Hold();
+        camera.TurningOff = line.Resume;
+        clock.Advance(TimeSpan.FromSeconds(3));
+        line.Tick();
+
+        WaitUntil(() => camera.TurnedOffTimes == 1, "the camera to be switched off");
+        WaitUntil(() => camera.TurnedOnTimes == 2 && line.State.Calls[0].Sending == "camera", "a camera to be switched on again for the call resumed");
+        caller.HangUp();
+        WaitUntil(() => line.State.Calls.Count == 0, "the call to end");
+    }
+
+    [Fact]
+    public async Task A_camera_on_already_is_sent_and_left_on_and_one_that_cannot_be_switched_on_is_said()
+    {
+        var clock = new ManualClock();
+        var camera = new FakePhoneCamera { Problem = "Webcam cannot be used: another program has it" };
+        StreamServer server = Server(camera, clock);
+        server.SetSources([TestFrames.Stream("screen1", 1)]);
+        using SipEndpoint endpoint = Start(server);
+        PhoneLine line = endpoint.Line;
+
+        using var caller = new StandInPhone(_registrar, from: "400001");
+        Task<bool> answered = caller.CallAsync(token: null);
+        WaitUntil(() => line.State.Calls.Count == 1, "the call to ring");
+        line.Answer();
+        Assert.True(await answered, caller.Failure);
+
+        // No camera can be switched on: the call goes on without video, and the window is told why, once.
+        WaitUntil(() => line.State.CameraProblem == "Webcam cannot be used: another program has it", "the window to be told why there is no video");
+        Assert.Null(line.State.Calls[0].Sending);
+        Assert.Equal(PhoneCallState.Connected, Assert.Single(line.State.Calls).State);
+        server.SetSources([TestFrames.Stream("screen1", 1)]); // the streams change, and the call still wants a camera: not asked again
+        Assert.Equal(1, camera.Attempts);
+
+        // Asked again once the call stops wanting one (a screen instead) and wants one again.
+        line.Screen = "screen1";
+        Assert.Null(line.State.CameraProblem);
+        line.Screen = null;
+        WaitUntil(() => camera.Attempts == 2 && line.State.CameraProblem is not null, "a camera to be asked for again");
+
+        // A camera switched on by someone else (the viewer page): sent, and the problem forgotten.
+        server.SetSources([TestFrames.Stream("screen1", 1), TestFrames.Stream("camera", 3)]);
+        WaitUntil(() => line.State.Calls[0].Sending == "camera", "the camera switched on to be sent");
+        Assert.Null(line.State.CameraProblem);
+        Assert.False(line.State.CameraForCalls);
+
+        // Not the phone's to switch off.
+        caller.HangUp();
+        WaitUntil(() => line.State.Calls.Count == 0, "the call to end");
+        clock.Advance(TimeSpan.FromSeconds(10));
+        line.Tick();
+        Assert.Equal(0, camera.TurnOffCalls);
+        Assert.Equal("camera", line.State.Camera);
+    }
+
     /// <summary>A call from <paramref name="from"/> (sound only), answered here.</summary>
     private StandInPhone Answered(PhoneLine line, string from)
     {
@@ -513,6 +657,18 @@ public sealed class PhoneLineTests : IDisposable
     private StreamServer Server() =>
         _servers.Create(token: Token, mode: Capture.Output.VideoMode.H264, hasAudio: true, phone: new PhoneDevices(_output, () => _microphone.Open()));
 
+    /// <summary>A server whose phone switches a camera on for its calls with <paramref name="camera"/>, waiting the usual moment on <paramref name="clock"/> before switching it off.</summary>
+    private StreamServer Server(FakePhoneCamera camera, ManualClock clock)
+    {
+        StreamServer server = _servers.Create(
+            token: Token,
+            mode: Capture.Output.VideoMode.H264,
+            hasAudio: true,
+            phone: new PhoneDevices(_output, () => _microphone.Open()) { Camera = camera, Time = clock });
+        camera.Server = server;
+        return server;
+    }
+
     /// <summary>The capture client registered with the stand-in server, which it trusts to decide who may call (--sip-trust), with a password for its challenges.</summary>
     private SipEndpoint Start(StreamServer server, string password = "secret-1")
     {
@@ -520,6 +676,78 @@ public sealed class PhoneLineTests : IDisposable
         endpoint.Start();
         WaitUntil(() => _registrar.Registered is not null && endpoint.IsRegistered, "the capture client to register");
         return endpoint;
+    }
+}
+
+/// <summary>
+/// The cameras as the phone switches one on for its calls: "camera" among the server's streams
+/// while on, as the session publishes a camera switched on; or a problem, when a test says.
+/// </summary>
+internal sealed class FakePhoneCamera : IPhoneCamera
+{
+    private int _attempts;
+    private int _on;
+    private int _off;
+    private int _offCalls;
+    private volatile bool _turnedOn;
+    private Action? _turningOffOnce;
+
+    /// <summary>The server whose streams the camera joins.</summary>
+    public StreamServer? Server { get; set; }
+
+    /// <summary>When set, no camera can be switched on, and this is why.</summary>
+    public string? Problem { get; set; }
+
+    /// <summary>How often the phone asked for a camera.</summary>
+    public int Attempts => Volatile.Read(ref _attempts);
+
+    /// <summary>How often it switched one on.</summary>
+    public int TurnedOnTimes => Volatile.Read(ref _on);
+
+    /// <summary>How often it switched the one it had switched on off.</summary>
+    public int TurnedOffTimes => Volatile.Read(ref _off);
+
+    /// <summary>How often the phone asked it to switch off, whether or not it had switched one on.</summary>
+    public int TurnOffCalls => Volatile.Read(ref _offCalls);
+
+    /// <summary>Called once as it switches the camera off, before it is: a test can change things meanwhile.</summary>
+    public Action? TurningOff { get => _turningOffOnce; set => _turningOffOnce = value; }
+
+    public bool TurnedOn => _turnedOn;
+
+    public string? TurnOn()
+    {
+        Interlocked.Increment(ref _attempts);
+        if (Problem is { } problem)
+        {
+            return problem;
+        }
+
+        StreamServer server = Server!;
+        if (server.Sources.Any(source => source.Id.StartsWith("camera", StringComparison.Ordinal)))
+        {
+            return null;
+        }
+
+        _turnedOn = true;
+        Interlocked.Increment(ref _on);
+        server.SetSources([.. server.Sources, TestFrames.Stream("camera", 3)]);
+        return null;
+    }
+
+    public void TurnOff()
+    {
+        Interlocked.Increment(ref _offCalls);
+        if (!_turnedOn)
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref _turningOffOnce, null)?.Invoke();
+        _turnedOn = false;
+        Interlocked.Increment(ref _off);
+        StreamServer server = Server!;
+        server.SetSources([.. server.Sources.Where(source => source.Id != "camera")]);
     }
 }
 

@@ -373,8 +373,8 @@ internal sealed class WebRtcPeer
     /// <c>ccm fir</c> (Full Intra Request), where the offer has not got them. Without them a browser
     /// that lost a packet cannot say so, and shows a broken or frozen picture until the next key
     /// frame the stream makes by itself. Generic <c>nack</c> (asking for packets again) is not
-    /// offered: nothing here sends a packet twice, and a browser waiting for one would only show the
-    /// loss later.
+    /// offered, and is taken out where SIPSorcery offers it (as 10.0.21 does): nothing here sends a
+    /// packet twice, and a browser waiting for one would only show the loss later.
     /// </summary>
     internal static string WithKeyFrameRequests(string sdp)
     {
@@ -382,18 +382,27 @@ internal sealed class WebRtcPeer
         string[] lines = sdp.Split(newline);
         var result = new List<string>(lines.Length + 8);
         bool video = false;
+        HashSet<string> keyed = []; // the payload types of the current video section's H.264 and VP8 formats
         for (int i = 0; i < lines.Length; i++)
         {
             string line = lines[i];
-            result.Add(line);
             if (line.StartsWith("m=", StringComparison.Ordinal))
             {
                 video = line.StartsWith("m=video ", StringComparison.Ordinal);
+                keyed.Clear();
             }
-            else if (video && line.StartsWith("a=rtpmap:", StringComparison.Ordinal)
+            else if (video && line.StartsWith("a=rtcp-fb:", StringComparison.Ordinal) && line.EndsWith(" nack", StringComparison.Ordinal)
+                && keyed.Contains(line["a=rtcp-fb:".Length..line.IndexOf(' ')]))
+            {
+                continue; // asking for packets again
+            }
+
+            result.Add(line);
+            if (video && line.StartsWith("a=rtpmap:", StringComparison.Ordinal)
                 && (line.Contains(" H264/", StringComparison.OrdinalIgnoreCase) || line.Contains(" VP8/", StringComparison.OrdinalIgnoreCase)))
             {
                 string payloadType = line["a=rtpmap:".Length..line.IndexOf(' ')];
+                keyed.Add(payloadType);
                 foreach (string feedback in (string[])["nack pli", "ccm fir"])
                 {
                     string attribute = $"a=rtcp-fb:{payloadType} {feedback}";

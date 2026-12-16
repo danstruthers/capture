@@ -1,5 +1,6 @@
 using Capture.Audio;
 using Capture.TalkBack;
+using Capture.Video;
 
 namespace Capture.Phone;
 
@@ -14,6 +15,28 @@ internal interface IPhoneMicrophone : IDisposable
 }
 
 /// <summary>
+/// The cameras, as the phone switches one on for a call that wants video when none is on
+/// (<see cref="PhoneDevices.Camera"/>): at this PC, the session's. Called on the thread pool, one
+/// call at a time; each can take a while, as opening a camera does.
+/// </summary>
+internal interface IPhoneCamera
+{
+    /// <summary>Whether a camera is on because <see cref="TurnOn"/> switched it on, and nobody has changed it since.</summary>
+    bool TurnedOn { get; }
+
+    /// <summary>
+    /// Switches a camera on for the phone's calls, unless one is on already (which is left as it
+    /// is): the one used last, else the one named at the start, else the first connected. It is
+    /// on like any camera: sent, and recorded.
+    /// </summary>
+    /// <returns>Null once a camera is on; otherwise why none could be ("no camera is connected", "Webcam cannot be used: …").</returns>
+    string? TurnOn();
+
+    /// <summary>Switches off the camera <see cref="TurnOn"/> switched on, unless somebody has changed it since.</summary>
+    void TurnOff();
+}
+
+/// <summary>
 /// What the capture client's phone (<see cref="PhoneLine"/>) plays, shows and listens with: the
 /// other side's sound and pictures, and the ring, go to <see cref="Output"/> (at this PC, the
 /// speakers callers who talk back are heard on, and the phone window); and what is said goes from
@@ -23,6 +46,18 @@ internal interface IPhoneMicrophone : IDisposable
 /// <param name="OpenMicrophone">Opens the microphone, when a call is answered; it is closed when no call is.</param>
 internal sealed record PhoneDevices(ITalkBackOutput Output, Func<IPhoneMicrophone> OpenMicrophone)
 {
+    /// <summary>Switches a camera on for a call that wants video when none is on, and off again; null where the phone cannot (then a call sends a camera only if one is on).</summary>
+    public IPhoneCamera? Camera { get; init; }
+
+    /// <summary>The clock for <see cref="KeepCameraOpen"/>: the system's, unless a test moves its own.</summary>
+    public TimeProvider Time { get; init; } = TimeProvider.System;
+
+    /// <summary>
+    /// How long a camera the phone switched on stays on once no call wants it, in case one does
+    /// again (a call resumed): as long as a camera nobody watches stays open.
+    /// </summary>
+    public TimeSpan KeepCameraOpen { get; init; } = CameraTimings.Default.KeepOpen;
+
     /// <summary>A phone that plays and shows nothing, and hears silence: for a server with no PC to ring.</summary>
     public static PhoneDevices None { get; } = new(TalkBackCallers.Nowhere, () => new SilentMicrophone());
 

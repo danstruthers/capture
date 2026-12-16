@@ -1249,8 +1249,15 @@ dashes, dots and brackets are left out.
 The media are plain RTP, as a desk phone's: sound in G.722, G.711 (mu-law or A-law) or Opus, and
 H.264 video (packetization mode 1) from the stream's live encoder at 1.5 Mbit/s, as a phone that
 watches gets. A call sends the first camera that is on (`--camera`, or switched on from the
-viewer page); without one it sends no video, unless a screen is chosen. It is sent whether or not
-the capture streams to viewers; a call is not a viewer, and is not counted as one. The microphone
+viewer page). With none on, the phone switches one on for the call: the camera used last, else
+the one `--camera` named, else the first connected. It is then on like any camera, so **it is
+recorded while it is on**, and the window says so. Once no call wants it (hung up, on hold,
+**Camera off**, or a screen sent instead), the phone switches it off again after a moment
+(3 seconds, so that a call put on hold and resumed does not close and reopen it). A camera that
+was on already, or that a viewer changes meanwhile, is left as it is. If no camera can be switched
+on (none is connected, or another program has it), the call goes on without video, and the
+window says why. Press **Camera off** before or during a call to send no video at all. Video is
+sent whether or not the capture streams to viewers; a call is not a viewer, and is not counted as one. The microphone
 is Windows' default communications recording device (a headset's), opened while a call is
 answered; there is no echo cancelling, so a headset is best.
 
