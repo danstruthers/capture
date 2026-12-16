@@ -683,10 +683,18 @@ capture --segment 600 --copy-to s3://recordings/%COMPUTERNAME%   # ... or to a b
 - While capture runs, an icon in the notification area shows the person at the PC whether they
   are being recorded: a red dot while recording, amber with two bars while paused, and a grey ring
   when not recording, with a blue dot in its corner while anyone watches. Its tooltip says the
-  same in words, with the pause reason and how many are watching. Its menu, on a right or left
-  click, pauses (for the reason `manual`) and resumes, starts and stops the recording, opens the
+  same in words, with the pause reason and who is watching ("2 watching: Ada Admin, Front desk
+  (400001)", or "nobody watching"). When someone starts watching, a notification says who, and how
+  (in a browser or on a phone), once for each viewer that connects. Its menu, on a right or left
+  click, lists who is watching, one to a line ("Ada Admin in a browser", "Front desk (400001) on a
+  phone"), with who is [talking back](#talking-back) and an item to mute each of them (or show their
+  video again), pauses (for the reason `manual`) and resumes, starts and stops the recording, opens the
   viewer page (with the token, when the server is on), and quits as Ctrl+C does; the recordings'
-  event logs say that the tray icon asked. Windows may first put a new icon among the hidden ones
+  event logs say that the tray icon asked. A viewer is named by their person in the people file,
+  by the name a SIP server gives their call (see
+  [Watching through a SIP server](#watching-through-a-sip-server)) or their phone's number, or else by
+  their address; "watching" means being sent the video or the sound, so nobody is while streaming
+  is stopped or paused. Windows may first put a new icon among the hidden ones
   (under the ^ on the taskbar); drag it onto the taskbar to keep it in sight. `--no-tray`
   (`"tray": false`) turns it off. Whether recording has to be shown to the person being recorded
   is a matter of local law and workplace policy, not something this program decides: the icon is
@@ -742,7 +750,8 @@ capture --segment 600 --copy-to s3://recordings/%COMPUTERNAME%   # ... or to a b
   full details. Output redirected to a file also gets dated lines.
 - In the capture client's console window, **R** starts or stops recording, **P** pauses or
   resumes it, **N** starts new files and **Q** quits. The window's title says whether it is
-  recording, how many viewers are watching and how many cameras are on.
+  recording, who is watching and how ("capture: recording · 2 watching: Ada Admin in a browser,
+  Front desk (400001) on a phone", or "nobody watching"), and how many cameras are on.
 - While recording, the PC does not go to sleep (the screens may still turn off).
 - An audio device named with `--audio-device` that is unplugged at startup is recorded once it is
   plugged in. A screen that is added, removed or changes resolution is picked up by itself.
@@ -802,6 +811,8 @@ matches the program, and nothing needs installing in the browser. (How the page 
   keeps going: a picture and a voice, but nothing that can be read or understood); and the list of
   redactions, each with **Remove** (not those set with `--redact`), and **Remove all**. A badge
   over the screens says when the sound is muted or garbled, or something is paused.
+- **Talk back**: sends your camera and microphone to the person at the capture PC, who sees and
+  hears you; **Stop talking back** stops. See [Talking back](#talking-back).
 - **Recorded files**: under Recording, the files this run of the capture client has recorded,
   newest first, each finished one a link that downloads it. Only those files are listed, never
   anything else in the folder, and only to a window that may control the capture.
@@ -831,6 +842,56 @@ matches the program, and nothing needs installing in the browser. (How the page 
 - In the browser console, `captureViewer.stats` and `captureViewer.state` hold the latest numbers.
   A JavaScript error the page did not handle is shown in its log as "Page error: …", and kept in
   `captureViewer.errors`.
+
+### Talking back
+
+Whoever watches can also be seen and heard at the capture PC: a viewer page sends its camera and
+microphone, and a phone's call is two-way (see
+[Watching through a SIP server](#watching-through-a-sip-server)). At the PC, each caller who sends
+video gets a window of their own, named for them and opened without taking the focus; their sound
+plays on a playback device that is not recorded. Nothing a caller sends is recorded, or sent to
+anyone else, unless every playback device is recorded (below):
+
+- their windows are left out of every screen capture, this program's own included (Windows 10
+  version 2004 or later; on an older Windows a caller's video is not shown at all), so a screen
+  they are on is recorded and watched without them;
+- their sound is played where it is not recorded. Windows' default playback device, recorded as
+  what it plays (`--audio-source desktop` or `both`, or the playback devices' **Default device**
+  on the page), is recorded with all Windows plays but this program's own sound (Windows 10
+  version 21H1 or later): the callers are heard on it, and everything else the PC plays is
+  recorded as before. A playback device named by its ID is recorded with everything it plays, so
+  while one is in the selection, every playback device in it is (the default one too, so that
+  nothing is recorded twice), and callers are heard on a playback device that is not in the
+  selection: Windows' default if it can be, or else the first one listed. With the default, the
+  microphone alone, nothing is recorded either way.
+
+If every playback device is recorded with all it plays (the only one there is, or all of them
+named), callers are still heard, on the default one, and so they are recorded, and viewers hear
+them. The capture PC says so plainly: each caller's window has a red band across the bottom,
+"Callers' sound is being recorded: Speakers is recorded.", the tray icon's menu says it under
+the state, and so does its notification when someone starts talking back; the log warns; and the
+viewer page tells whoever talks back that their sound is recorded. On a Windows older than 21H1,
+the default playback device can only be recorded with everything it plays, so the same applies
+to it. To keep callers out of the recording then, record a microphone alone, or name only the
+playback devices to record and leave another one (headphones, say) for the callers.
+
+A microphone in the room hears the speakers, though, and what it hears is recorded: while anyone
+talks back, the person at the PC is best on a headset.
+
+The person at the PC closes a caller's window with its close button (until the caller stops and
+starts again, or **Show the video from …** in the tray icon's menu opens it); its window menu (the
+icon at its top left, or Alt+Space) and the tray icon's menu mute or unmute a caller. The tray
+icon, its notifications and the console window's title say who is talking back ("Ada Admin in a
+browser (talking back)", "(talking back, muted)"), and a notification each time someone starts. A
+caller who sends nothing for 3 seconds no longer counts as talking back, and their window closes.
+
+On the viewer page, **Talk back** (in the panel) asks the browser for the camera and microphone
+(or either, if only one can be had), shows what it sends, and sends it on the page's WebRTC
+connection; **Stop talking back** stops, and gives them back to the browser. Browsers give a page
+the camera and microphone only over HTTPS or at `http://localhost`, so on another PC the button
+waits for a page served over HTTPS (it says so); nor can it talk back while the window shows JPEG
+pictures. The capture client decodes a page's VP8 or H.264 video and its Opus sound; a phone's
+H.264 video and its Opus, G.711 (mu-law or A-law) or G.722 sound.
 
 ## Video methods
 
@@ -1094,7 +1155,9 @@ phone shares the token. For example, a FreeSWITCH extension that a phone dials:
 </extension>
 ```
 
-The phone hears the sound (Opus or G.711) and, if it offers H.264 video, sees the first screen
+The call is two-way: the phone is heard, and its camera seen, at the capture PC (see
+[Talking back](#talking-back)). The phone hears the sound (Opus, G.711 mu-law or A-law, or
+G.722, as its offer allows) and, if it offers H.264 video, sees the first screen
 (`sip_h_X-Capture-Query=select=screen2` in the extension names another). Its video comes from that
 stream's second, live encoder at 1.5 Mbit/s, smaller to suit: a 2560 x 1440 screen becomes
 1280 x 720. It is sent as it comes, with no pacing for the phone's network. It has the stream's H.264 profile, so keep
@@ -1115,6 +1178,19 @@ the server's checks. Register with a password then (`--sip 675309@10.1.10.39` an
 `CAPTURE_SIP_PASSWORD`), so that nobody else can register as the capture client. Viewer pages
 behind such a server need no `&token=` either, but the server has to let the page call without a
 password, as above.
+
+**Who is watching.** Such a server can also say who each caller is, for the person at the capture
+PC, in an `X-Capture-Viewer` header on the call: a display name, percent-encoded UTF-8 as
+JavaScript's `encodeURIComponent` makes it (`Ada%20Admin` for a person signed in to a web page,
+`Front%20desk%20(400001)` for a phone). The capture client decodes it and nothing more, and believes
+it only with `--sip-trust`, from the server. A call without it, or with one that cannot be read
+(empty, not percent-encoded UTF-8, longer than 4096 characters, or more than one of them), is
+named by its caller's SIP user (a phone's number; a viewer page's is `viewer`), or else "Someone";
+and a token from the people file names its person instead. Names are shown as plain text, on one
+line, cut to 100 characters. While anyone watches, the console window's title and the tray icon
+say who, and how (in a browser or on a phone): see [Running unattended](#running-unattended).
+Kamailio, say, would add it with `append_hf("X-Capture-Viewer: ...\r\n")`, after taking away any
+the caller sent (`remove_hf("X-Capture-Viewer")`).
 
 What the SIP server has to do: accept SIP over WebSocket; reach a WebSocket client (the page), and
 a client behind NAT that registered over TCP (the capture client behind Docker, say), on the

@@ -30,6 +30,8 @@
 //   devices.js           the cameras and the audio devices
 //   cameras.js           the cameras as the page shows them, and the requests that change them
 //   privacy.js           redactions, and things paused on their own
+//   talk-back.js         talking back: whether the page can, and what it sends where
+//   talk-back-panel.js   the Talk back panel: the camera and microphone, sent on the WebRTC session
 
 import { connect, renderConnection, wireConnection } from './connection.js';
 import { renderControls, wireControls } from './controls.js';
@@ -45,6 +47,7 @@ import { invalidate, setRenderer } from './render-scheduler.js';
 import { chooseRole, role } from './role.js';
 import { session } from './session.js';
 import { buildStatPanels } from './stats-panels.js';
+import { renderTalkBack, wireTalkBack } from './talk-back-panel.js';
 import { renderTiles } from './tiles.js';
 import { ownVideoMode, renderScreenList, setOwnVideoMode, syncSelection, watchPopouts } from './watch.js';
 import { webrtcFailed } from './webrtc.js';
@@ -79,6 +82,7 @@ function render() {
   renderCamera(state);
   renderPrivacy(state);
   renderRedactions();
+  renderTalkBack();
   el.pausedBadge.hidden = state?.streaming.state !== PAUSED;
   syncSelection();
 }
@@ -131,6 +135,7 @@ function start() {
   wireControls();
   wireDevices();
   wirePrivacy();
+  wireTalkBack();
   el.clearLog.addEventListener('click', () => el.log.replaceChildren());
   if (role.hasControls) {
     watchPopouts(); // only the main window has pop-outs

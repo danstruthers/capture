@@ -9,6 +9,7 @@ import { selectMessage, SOURCE_KIND, STOPPED } from './protocol.js';
 import { invalidate } from './render-scheduler.js';
 import { role } from './role.js';
 import { send, session, sourceById, sourceName } from './session.js';
+import { selectionTalkBack } from './talk-back-panel.js';
 
 /** Streams the person has chosen not to watch in this window. */
 export const deselected = new Set();
@@ -67,7 +68,8 @@ export function syncSelection(resend = false) {
   }
   // A muted page asks for no audio, so that the capture client can close its audio devices.
   const ids = shownSources(s.state).map((source) => source.id).sort();
-  const message = selectMessage(ids, role.playsAudio && !muted, ownVideoMode);
+  // The main window may also send back its camera and microphone (talk-back-panel.js).
+  const message = selectMessage(ids, role.playsAudio && !muted, ownVideoMode, null, role.hasControls ? selectionTalkBack() : null);
   const key = JSON.stringify(message);
   if (resend || key !== s.lastSelection) {
     s.lastSelection = key;

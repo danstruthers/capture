@@ -20,25 +20,36 @@ internal sealed class StandInBrowser : IDisposable
     private readonly BlockingCollection<RTPPacket> _video = [];
     private readonly CancellationTokenSource _stop = new();
     private Task? _pump;
+    private readonly bool _talksOpus;
+    private uint _audioTimestamp;
 
     /// <param name="takesOpus">Whether its audio track takes Opus as well as G.711.</param>
     /// <param name="audio">Whether it has an audio track at all.</param>
     /// <param name="videoTracks">How many video tracks it receives: as many as the offer has.</param>
     /// <param name="videoCodec">What its video tracks take: H.264 unless VP8 is given.</param>
-    public StandInBrowser(bool takesOpus = true, bool audio = true, int videoTracks = 0, VideoCodecsEnum videoCodec = VideoCodecsEnum.H264)
+    /// <param name="talks">Whether it sends its microphone back (as Opus, or G.711 if it takes no Opus): its audio track sends as well as receives.</param>
+    /// <param name="sendsVideo">The codec of its camera, sent back on a video track of its own after those it receives; none unless given.</param>
+    public StandInBrowser(bool takesOpus = true, bool audio = true, int videoTracks = 0, VideoCodecsEnum videoCodec = VideoCodecsEnum.H264, bool talks = false, VideoCodecsEnum? sendsVideo = null)
     {
+        _talksOpus = takesOpus;
         if (audio)
         {
             List<AudioFormat> formats = takesOpus
                 ? [new AudioFormat(AudioCodecsEnum.OPUS, WebRtcAudio.OpusPayloadType, 48000, 2, WebRtcAudio.OpusParameters), new AudioFormat(SDPWellKnownMediaFormatsEnum.PCMU)]
                 : [new AudioFormat(SDPWellKnownMediaFormatsEnum.PCMU)];
-            _peer.addTrack(new MediaStreamTrack(formats, MediaStreamStatusEnum.RecvOnly));
+            _peer.addTrack(new MediaStreamTrack(formats, talks ? MediaStreamStatusEnum.SendRecv : MediaStreamStatusEnum.RecvOnly));
         }
 
         for (int i = 0; i < videoTracks; i++)
         {
             VideoFormat format = videoCodec == VideoCodecsEnum.VP8 ? new VideoFormat(VideoCodecsEnum.VP8, 96, 90000) : new VideoFormat(VideoCodecsEnum.H264, 96, 90000, "packetization-mode=1");
             _peer.addTrack(new MediaStreamTrack(format, MediaStreamStatusEnum.RecvOnly));
+        }
+
+        if (sendsVideo is { } camera)
+        {
+            VideoFormat format = camera == VideoCodecsEnum.VP8 ? new VideoFormat(VideoCodecsEnum.VP8, 96, 90000) : new VideoFormat(VideoCodecsEnum.H264, 96, 90000, "packetization-mode=1");
+            _peer.addTrack(new MediaStreamTrack(format, MediaStreamStatusEnum.SendOnly));
         }
 
         _peer.OnRtpPacketReceived += (_, media, packet) => (media == SDPMediaTypesEnum.audio ? _audio : _video).Add(packet);
@@ -113,6 +124,16 @@ internal sealed class StandInBrowser : IDisposable
 
     /// <summary>The next video packet received, or null if none comes within <paramref name="timeout"/>.</summary>
     public RTPPacket? NextVideo(TimeSpan timeout) => _video.TryTake(out RTPPacket? packet, timeout) ? packet : null;
+
+    /// <summary>Sends 20 ms of its microphone, in Opus if it takes that (as browsers do) or else G.711. (SIPSorcery's own SendAudio would pick G.711.)</summary>
+    public void SendAudio(byte[] payload, uint duration = 960)
+    {
+        _peer.SendRtpRaw(SDPMediaTypesEnum.audio, payload, _audioTimestamp, 0, _talksOpus ? WebRtcAudio.OpusPayloadType : 0);
+        _audioTimestamp += duration;
+    }
+
+    /// <summary>Sends a frame of its camera, 1/30 s after the one before, on its own video track (the last).</summary>
+    public void SendVideo(byte[] frame) => _peer.VideoStreamList[^1].SendVideo(3000, frame);
 
     public void Dispose()
     {

@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using Capture.Output;
+using Capture.TalkBack;
 using Capture.Video;
 
 namespace Capture.Tests;
@@ -17,6 +18,7 @@ internal sealed class TestStreamServers : IDisposable
     /// <param name="allowedOrigins">The origins given with --allow-origin; none unless given.</param>
     /// <param name="people">The people file, if there is one.</param>
     /// <param name="congestion">How WebRTC sessions cope with slow networks; as they do unless given.</param>
+    /// <param name="talkBack">Where what viewers and phones send back would be played and shown; kept and forgotten unless given.</param>
     public StreamServer Create(
         string? token = null,
         bool remoteControl = true,
@@ -29,12 +31,14 @@ internal sealed class TestStreamServers : IDisposable
         X509Certificate2? certificate = null,
         IReadOnlyList<string>? allowedOrigins = null,
         PeopleFile? people = null,
-        CongestionSettings? congestion = null)
+        CongestionSettings? congestion = null,
+        ITalkBackOutput? talkBack = null)
     {
         var settings = new StreamSettings(IPAddress.Loopback, port, allowedOrigins ?? [], null, H264Profile.Baseline, remoteControl, token, viewToken, certificate, people, congestion);
         var server = new StreamServer(settings, control ?? new FakeRemoteControl(), StreamingState.Streaming, mode, hasAudio)
         {
             StuckSendLimit = stuckSendLimit ?? TimeSpan.FromSeconds(10),
+            TalkBack = new TalkBackCallers(talkBack ?? new FakeTalkBackOutput()),
         };
         server.SetSources([TestFrames.Stream("screen1", 1), TestFrames.Stream("screen2", 2)]);
         _servers.Add(server);

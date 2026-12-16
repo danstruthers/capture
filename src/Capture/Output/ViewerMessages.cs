@@ -19,6 +19,7 @@ namespace Capture.Output;
 /// or reduced for a slow network, at what size and bit rate. Filled in for each client as it is
 /// sent; null for a client without a WebRTC session, and without congestion control.
 /// </param>
+/// <param name="TalkBack">What viewers who talk back are to know (<see cref="TalkBackInfo"/>).</param>
 internal sealed record StateMessage(
     bool RemoteControl,
     ScreenLayout Layout,
@@ -31,7 +32,8 @@ internal sealed record StateMessage(
     CamerasState Cameras,
     PrivacyInfo Privacy,
     YouInfo? You = null,
-    IReadOnlyList<WebRtcStreamInfo>? WebRtc = null)
+    IReadOnlyList<WebRtcStreamInfo>? WebRtc = null,
+    TalkBackInfo? TalkBack = null)
 {
     /// <summary>The message's type, written first.</summary>
     [JsonPropertyOrder(-1)]
@@ -280,3 +282,11 @@ internal sealed record CloseMessage(int Session, string Reason, bool Failed)
     [JsonPropertyOrder(-1)]
     public string Type => "close";
 }
+
+/// <summary>What viewers who talk back are to know of how they are heard at the capture PC.</summary>
+/// <param name="RecordedOn">
+/// The playback device callers are heard on, when it is recorded with all it plays, so that what
+/// they say is in the recording and other viewers hear it: every playback device is recorded, and
+/// callers are heard all the same. Null while callers are not recorded, as they are not meant to be.
+/// </param>
+internal sealed record TalkBackInfo(string? RecordedOn);

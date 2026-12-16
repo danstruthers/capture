@@ -50,6 +50,13 @@ internal sealed class SipEndpoint : IDisposable
     internal const string QueryHeader = "X-Capture-Query";
 
     /// <summary>
+    /// The header a SIP server trusted to name its callers (--sip-trust) names the viewer in, for
+    /// the person at this PC: "Ada%20Admin", percent-encoded UTF-8 (<see cref="ViewerNames"/>).
+    /// From anything else it is not believed.
+    /// </summary>
+    internal const string ViewerHeader = "X-Capture-Viewer";
+
+    /// <summary>
     /// How long a registration lasts before it is renewed: short, so that a capture client that
     /// stopped without unregistering (a crash, a power cut) is soon no longer called.
     /// </summary>
@@ -251,19 +258,44 @@ internal sealed class SipEndpoint : IDisposable
         }
 
         string? query = Header(invite, QueryHeader);
+        string viewer = ViewerName(invite, caller);
         if (viewerPage)
         {
-            var call = new SipViewerCall(this, _server, _transport, invite, token, query, caller, token is null ? who : null);
+            var call = new SipViewerCall(this, _server, _transport, invite, token, query, caller, token is null ? who : null, viewer);
             _calls[call] = 0;
             await call.AnswerAsync();
         }
         else
         {
             SipViewerCall.ParseQuery(query).TryGetValue("select", out string? select);
-            var call = new SipPhoneCall(this, _server, _transport, invite, who, select, caller);
+            var call = new SipPhoneCall(this, _server, _transport, invite, who, select, caller, viewer);
             _calls[call] = 0;
             await call.AnswerAsync();
         }
+    }
+
+    /// <summary>
+    /// Who the person at this PC is told is watching through a call: the name the SIP server gave
+    /// (<see cref="ViewerHeader"/>), with --sip-trust, under which every call that gets this far came
+    /// from the server (<see cref="OnRequest"/>); otherwise, or if it gave none that can be read, the
+    /// caller's SIP user, or failing that "Someone" (<see cref="ViewerNames.ForCall"/>).
+    /// </summary>
+    private string ViewerName(SIPRequest invite, string caller)
+    {
+        string name = ViewerNames.ForCall(invite, headerTrusted: _account.TrustsServer);
+        if (Header(invite, ViewerHeader) is not null)
+        {
+            if (!_account.TrustsServer)
+            {
+                AppLog.Debug($"The SIP call from {caller} names its viewer in {ViewerHeader}, which only a trusted SIP server may (--sip-trust): it is shown as {name}.");
+            }
+            else if (ViewerNames.FromServer(invite) is null)
+            {
+                AppLog.Warn($"The SIP server's {ViewerHeader} header on the call from {caller} could not be read (one header, its name percent-encoded as UTF-8, is expected): it is shown as {name}.");
+            }
+        }
+
+        return name;
     }
 
     /// <summary>Whether an INVITE's SDP offers a WebRTC data channel, as a viewer page's does.</summary>
@@ -302,19 +334,20 @@ internal sealed class SipEndpoint : IDisposable
         }
     }
 
-    /// <summary>The value of a header SIPSorcery does not know (X-...), or null.</summary>
-    internal static string? Header(SIPRequest request, string name)
+    /// <summary>The value of a header SIPSorcery does not know (X-...), or null; the first, if there are more.</summary>
+    internal static string? Header(SIPRequest request, string name) => Headers(request, name).FirstOrDefault();
+
+    /// <summary>The value of each header of this name that SIPSorcery does not know (X-...), in order.</summary>
+    internal static IEnumerable<string> Headers(SIPRequest request, string name)
     {
         foreach (string header in request.Header.UnknownHeaders)
         {
             int colon = header.IndexOf(':');
             if (colon > 0 && header.AsSpan(0, colon).Trim().Equals(name, StringComparison.OrdinalIgnoreCase))
             {
-                return header[(colon + 1)..].Trim();
+                yield return header[(colon + 1)..].Trim();
             }
         }
-
-        return null;
     }
 
     private Task Reply(SIPRequest request, SIPResponseStatusCodesEnum status, string? reason = null) =>

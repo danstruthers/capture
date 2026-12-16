@@ -602,11 +602,100 @@ suit. `SendVideo` gives it that encoder's frames, from a key frame on, packetize
 Opus or G.711 the WebRTC viewers get. A PLI or FIR from the phone asks the live encoder for a key
 frame, through the same limit as viewers' (`StreamServer.RequestKeyFrame`).
 
+Each call is named for the person at the capture PC before it is answered
+(`SipEndpoint.ViewerName`, `ViewerNames.ForCall` in `Watchers.cs`): with `--sip-trust`, by the
+server's `X-Capture-Viewer` header, percent-decoded strictly (only what `encodeURIComponent`
+leaves, a `%` with two hex digits, strict UTF-8) and only when there is exactly one; otherwise by
+the From address's user, or "Someone". `ViewerNames.Clean` makes every name one line of plain text
+(control characters become spaces, format characters such as U+202E go) of at most 100 UTF-16
+units, cut between text elements. A viewer page's name reaches its `ViewerConnection` as the data
+channel socket's `CallerName`; a phone's is `SipPhoneCall.CallerName`. A person's name from the
+people file, when the call gave their token, comes first (`WatcherName`).
+
+`StreamServer.Watchers` lists who is being sent media (as `ViewerCount` counts them: viewers whose
+`ReceivesAnything`, and phones while streaming), each a `Watcher` with a name, a kind (browser or
+phone) and the number the client was given when it came (`_joined`, kept as the value in
+`_connections` and `_phones`), in that order. The session's update thread puts the list in
+`PresenceState`, whose equality compares the lists' contents, so the tray icon is told only of a
+change. `ConsolePresence.Title` and `TrayView` (the tooltip, fitted to 127 characters by cutting the
+names; a greyed menu line for each viewer; `NoticeFor`, a notification for each viewer whose number
+is higher than the last one announced) turn it into words. Because a viewer keeps its number while
+it stops being sent media (a pause, a new WebRTC session), it is announced only once.
+
 The page's side, `sip-socket.js`, is a `SipSocket` that looks like a WebSocket (`readyState`,
 `onopen`, `onmessage`, `onclose`, `send`, `close`). It speaks just enough SIP over WebSocket to
 call: the INVITE with its offer, once its candidates are gathered; the ACK along the route the
 answer recorded; BYE and CANCEL; and answers to the server's BYE and OPTIONS. `connection.js` makes
 one instead of a WebSocket for an address with `?call=`.
+
+## Talking back
+
+Callers who talk back (a viewer page that sends its camera and microphone, and every phone) are
+`TalkBackCallers` (`TalkBack/`), owned by the session and given to `StreamServer` as its
+`TalkBack`. Each client gets a `CallerFeed` as it is let in (`StreamServer.Open`, `AddPhone`), by
+the same number as its `Watcher`, and gives it up as it leaves. A feed decodes what comes:
+
+- sound, on the network thread it comes on, with `CallerAudioDecoder`: Opus (Concentus), G.711
+  mu-law and A-law, and G.722 (SIPSorcery's codecs), all made 48 kHz mono (8 and 16 kHz by
+  straight lines between samples);
+- video, on a thread of its own per caller fed by a short queue (a full queue is emptied and a key
+  frame asked for): VP8 with libvpx's decoder (`Vp8Decoder`), H.264 with Media Foundation's
+  (`H264Decoder`, low latency), each picture made BGRA (`YuvToBgra`, BT.601). A frame that cannot
+  be decoded asks the sender for a key frame (`KeyFrameWanted`: a PLI from the `WebRtcPeer` or
+  `SipPhoneCall`, at most every 500 ms).
+
+What a feed decodes goes to an `ITalkBackOutput`, and nowhere else: never to the recorder, the
+mixer or another client. The session's is `CallerOutput`: `CallerSpeakers` adds the callers' sound
+together (`CallerMix`: 40 ms is waited for before a caller is heard, and over 200 ms waiting is
+cut) and plays it through WASAPI on the playback device `Playback` names, opened while there is
+sound and closed 5 s after (and at once when the device changes, for the next sound to open the
+new one); `CallerWindows` shows each caller's newest picture in a Win32 window of its own on a
+thread of its own (`StretchDIBits`, letterboxed), each window `WDA_EXCLUDEFROMCAPTURE` so that no
+screen capture has it. Calls to the output only queue work, never wait for it, and a feed makes
+them under its own lock, so that showing and closing a window reach it in the order they
+happened.
+
+Callers' sound is kept out of the recording by where it is played, not by what is mixed:
+
+- The audio supervisor resolves the default playback device's entry as `WithoutOwnSound` while no
+  playback device is named by its ID in the selection. `SystemEndpoints` then records it through
+  Windows' process loopback (`ProcessLoopback`: `ActivateAudioInterfaceAsync` on
+  `VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK`, excluding this process's tree, Windows 10 21H1 or
+  later), in 48 kHz stereo 16-bit PCM that Windows converts to, read when its event is set
+  (`LoopbackSource`). Such a stream is not of one device, and probably holds every device's sound,
+  so while a playback device is named, every playback entry is an ordinary loopback stream
+  instead, so that nothing is recorded twice. A device's slot is keyed by how it is recorded, so a
+  change of rule reopens it. Where process loopback cannot be opened (an older Windows), the
+  device is recorded as an ordinary loopback stream after all, and its source says so
+  (`LeavesOutOwnSound` false).
+- `PlaybackRecordedWithOwnSound` names the playback devices of the selection recorded with all
+  they play, whether or not anything is being recorded now. Each update, the session chooses
+  where callers are heard from it and the devices listed for the state (`CallerPlayback.Choose`):
+  Windows' default first, then the others listed, the first that is not recorded; if all are, the
+  default anyway, `Recorded`. Then `CallerOutput` logs a warning, and the warning (`Warning`) is in
+  every caller's window as a red band across the bottom (`CallerWindows.Notice`), in the tray
+  icon's menu and notification while someone is heard (`PresenceState.CallersRecorded`), and in
+  the state as `talkBack.recordedOn`, which the viewer page shows whoever talks back.
+
+A feed counts as talking back while sound or video has come in the last 3 s (`TalkBackState`);
+each start gets a new number, larger than any before, which `TrayView.NoticeFor` announces once.
+The person at the PC mutes a caller (`Mute`: their sound is dropped as it comes) or closes their
+window (`HideVideo`: it stays closed until `ShowVideo`, or until they stop and start again) from
+the tray icon's menu or the window's own; `Tick`, on the session's update thread, closes the
+windows of callers whose video stopped.
+
+A viewer page asks with `select`'s `talkBack`. `ViewerConnection.HandleSelect` restarts its WebRTC
+session when that changes (and stops its feed when it ends), and `WebRtcPeer` makes the audio
+section `SendRecv` (or `RecvOnly`) and adds a `RecvOnly` video section, VP8 then H.264, after the
+streams', which is in no `sources`. Its `OnRtpPacketReceivedByIndex` gives the sound to the feed by
+payload type (Opus, PCMU), and `OnVideoFrameReceivedByIndex` the camera's frames as SIPSorcery
+puts them together. A phone's call (`SipPhoneCall`) is answered `SendRecv` with the phone formats
+(`WebRtcAudio.PhoneFormats`: Opus, PCMU, PCMA, G.722; the capture client sends in whichever the
+call agreed, G.722 through `G722StreamEncoder`), and its video section `RecvOnly` when there is no
+stream to send. On the page, `talk-back.js` has the rules (which sections take what, what to ask
+the browser for) and `talk-back-panel.js` the panel; `acceptOffer` calls `attachTalkBack` between
+`setRemoteDescription` and `createAnswer`, which sets the sections' directions and
+`replaceTrack`s the microphone and camera onto them.
 
 ## Who may connect
 

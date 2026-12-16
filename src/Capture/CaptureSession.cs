@@ -2,6 +2,7 @@ using System.Security.Cryptography.X509Certificates;
 using Capture.Audio;
 using Capture.Output;
 using Capture.Output.Storage;
+using Capture.TalkBack;
 using Capture.Video;
 
 namespace Capture;
@@ -54,6 +55,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     private readonly RecordingRetention? _retention; // --keep-days and --max-folder-gb
     private readonly RecordingOffload? _offload; // --copy-to
     private readonly StreamServer? _server;
+    private readonly CallerOutput? _callerOutput; // where callers who talk back are played and shown; with the server
     private readonly string? _viewerToken; // the shared token that lets viewers watch and control: --token, or one made up; null with a people file and no --token
     private readonly PeopleFile? _people;   // --people: people with tokens of their own; the caller keeps it
     private readonly object _layoutLock = new();
@@ -164,7 +166,11 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                 var settings = new StreamSettings(
                     options.Bind, options.Port, options.AllowedOrigins, options.Stun, options.Profile, options.RemoteControl, _viewerToken, options.ViewToken, certificate, people, options.ToCongestionSettings(), options.SipAccountWithPassword);
                 StreamingState initial = options.Stream ? StreamingState.Streaming : StreamingState.Stopped;
-                _server = new StreamServer(settings, this, initial, options.VideoMode, _audio is not null);
+                _callerOutput = new CallerOutput();
+                var talkBack = new TalkBackCallers(_callerOutput);
+                _callerOutput.Callers = talkBack;
+                talkBack.Changed += OnStateChanged;
+                _server = new StreamServer(settings, this, initial, options.VideoMode, _audio is not null) { TalkBack = talkBack };
                 _server.Changed += OnStateChanged;
             }
 
@@ -237,11 +243,14 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     /// </summary>
     public string? ViewerAddress => _server is null ? null : StartupNotices.ViewerAddress(_options, _viewerToken);
 
+    /// <summary>The callers who talk back to the person at this PC, whom the tray icon's menu mutes; null without the server.</summary>
+    public TalkBackCallers? TalkBack => _server?.TalkBack;
+
     /// <summary>What the person at this PC is shown of the capture: whether it records, who watches, how many cameras are on.</summary>
     public PresenceState GetPresence()
     {
         RecordingStatus status = _recorder.GetStatus();
-        return new PresenceState(status.State, status.PauseReason, _server?.ViewerCount, _cameras.Pipelines.Count(camera => camera.IsCapturing));
+        return new PresenceState(status.State, status.PauseReason, _server?.Watchers, _cameras.Pipelines.Count(camera => camera.IsCapturing), _callerOutput?.Playback.Warning);
     }
 
     /// <summary>
@@ -310,7 +319,8 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
             Audio: _audio is null ? AudioInfo.Off : SessionState.Audio(_audio.Devices, _audioDevices.Get(), _audio.Channels),
             Camera: _cameras.First.Describe(cameras),
             Cameras: _cameras.Describe(cameras),
-            Privacy: _privacyControl.Describe());
+            Privacy: _privacyControl.Describe(),
+            TalkBack: new TalkBackInfo(_callerOutput?.Playback is { Recorded: true } recorded ? recorded.Device?.Name : null));
     }
 
     /// <summary>
@@ -600,6 +610,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         Step("offload", () => _offload?.Dispose()); // after the recorder, whose last files it takes (for a few seconds)
         Step("retention", () => _retention?.Dispose());
         Step("server", () => _server?.Dispose());
+        Step("talk back", () => _callerOutput?.Dispose()); // after the server, whose callers it plays and shows
         Log.Debug($"Shut down: {string.Join(", ", steps)}.");
     }
 
@@ -993,6 +1004,20 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         }
     }
 
+    /// <summary>
+    /// Chooses again where callers who talk back are heard: a playback device that is not recorded
+    /// with this program's own sound, if there is one (<see cref="CallerPlayback.Choose"/>). The
+    /// devices are those listed for the state (looked up every two seconds at most); what is
+    /// recorded is the audio selection's, and nothing with the audio off.
+    /// </summary>
+    private void ChooseCallerPlayback()
+    {
+        if (_callerOutput is not null)
+        {
+            _callerOutput.Playback = CallerPlayback.Choose(_audioDevices.Get(), _audio?.Devices.PlaybackRecordedWithOwnSound() ?? []);
+        }
+    }
+
     /// <summary>The update thread: see the class remarks.</summary>
     private void UpdateLoop()
     {
@@ -1012,10 +1037,12 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                     CheckScreens();
                     CheckRecording();
                     UpdateDemand();
+                    _server?.TalkBack.Tick();
+                    ChooseCallerPlayback();
                     BroadcastState();
                     PresenceState presence = GetPresence();
                     _presence.KeepAwake(presence.Recording != RecordingState.Stopped);
-                    _presence.ShowTitle(ConsolePresence.Title(presence.Recording, presence.PauseReason, presence.Viewers, presence.CamerasOn, _privacyControl.Describe()));
+                    _presence.ShowTitle(ConsolePresence.Title(presence.Recording, presence.PauseReason, presence.Watchers, presence.CamerasOn, _privacyControl.Describe()));
                     PresenceUpdated?.Invoke(presence);
                 }
                 catch (Exception ex)

@@ -1,3 +1,4 @@
+using Capture.TalkBack;
 using Capture.Video;
 using SIPSorcery.Net;
 using SIPSorcery.SIP;
@@ -9,12 +10,17 @@ namespace Capture.Output;
 
 /// <summary>
 /// A phone's call through the SIP server (<see cref="SipEndpoint"/>), as FreeSWITCH bridges one:
-/// plain RTP, no WebRTC. The phone hears the sound (Opus, or G.711 mu-law) and, if it offered H.264
-/// video, sees one stream: the one its <see cref="SipEndpoint.QueryHeader"/> selects, or else the
-/// first screen. That video comes from the stream's live encoder at <see cref="VideoBitrateBps"/>,
-/// which makes the picture smaller to suit (a 2560x1440 screen becomes 1280x720), since a phone
-/// takes far less than the recording. It watches only: nothing it sends is used but its requests
-/// for a key frame. The call ends when either side hangs up or the phone's media stop coming.
+/// plain RTP, no WebRTC. The phone hears the sound (Opus, G.711 mu-law or A-law, or G.722, as the
+/// call agrees) and, if it offered H.264 video, sees one stream: the one its
+/// <see cref="SipEndpoint.QueryHeader"/> selects, or else the first screen. That video comes from
+/// the stream's live encoder at <see cref="VideoBitrateBps"/>, which makes the picture smaller to
+/// suit (a 2560x1440 screen becomes 1280x720), since a phone takes far less than the recording.
+/// <para>
+/// The call is two-way: the phone's sound and its camera's H.264, if it sends them, go to its
+/// <see cref="CallerFeed"/>, to be played and shown at this PC and nowhere else (talking back); a
+/// frame of its camera that cannot be decoded asks it for a key frame. The call ends when either
+/// side hangs up or the phone's media stop coming.
+/// </para>
 /// </summary>
 internal sealed class SipPhoneCall : ISipCall
 {
@@ -43,6 +49,8 @@ internal sealed class SipPhoneCall : ISipCall
     private bool _waitingForKeyFrame = true;
     private volatile bool _connected;
     private int _ended;
+    private volatile CallerFeed? _feed;
+    private uint _cameraSsrc; // the SSRC the phone's camera comes with, once it has come
 
     /// <param name="endpoint">The endpoint the call came to, which is told when it ends.</param>
     /// <param name="server">The server whose video and sound the phone gets.</param>
@@ -51,27 +59,42 @@ internal sealed class SipPhoneCall : ISipCall
     /// <param name="identity">Who the phone's token makes it.</param>
     /// <param name="select">The stream it asked for (select= in <see cref="SipEndpoint.QueryHeader"/>), or null for the first screen.</param>
     /// <param name="caller">Who called, by SIP address, for the log.</param>
-    public SipPhoneCall(SipEndpoint endpoint, StreamServer server, SIPTransport transport, SIPRequest invite, ClientIdentity identity, string? select, string caller)
+    /// <param name="viewer">Who is watching, for the person at this PC: the name the SIP server gave, or the phone's number (<see cref="ViewerNames.ForCall"/>).</param>
+    public SipPhoneCall(SipEndpoint endpoint, StreamServer server, SIPTransport transport, SIPRequest invite, ClientIdentity identity, string? select, string caller, string viewer = ViewerNames.Someone)
     {
         _endpoint = endpoint;
         _server = server;
         _invite = invite;
         Identity = identity;
         Caller = caller;
+        CallerName = viewer;
         _agent = new SIPUserAgent(transport, null);
 
         IReadOnlyList<EncodedStream> sources = server.Sources;
         EncodedStream? source = select is null
             ? sources.FirstOrDefault(stream => !stream.Id.StartsWith("camera", StringComparison.Ordinal)) ?? sources.FirstOrDefault()
             : sources.FirstOrDefault(stream => stream.Id == select.Split(',')[0].Trim());
-        SourceId = OffersH264(invite.Body) ? source?.Id : null;
+        bool video = OffersH264(invite.Body);
+        SourceId = video ? source?.Id : null;
 
-        _session.addTrack(new MediaStreamTrack(WebRtcAudio.Formats(), MediaStreamStatusEnum.SendRecv));
-        if (SourceId is not null)
+        // Both ways: what the phone sends is played and shown here. With no stream to send, its
+        // camera can still come.
+        _session.addTrack(new MediaStreamTrack(WebRtcAudio.PhoneFormats(), MediaStreamStatusEnum.SendRecv));
+        if (video)
         {
-            _session.addTrack(new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.H264, H264PayloadType, VideoClockRate, H264Parameters), MediaStreamStatusEnum.SendRecv));
+            var format = new VideoFormat(VideoCodecsEnum.H264, H264PayloadType, VideoClockRate, H264Parameters);
+            _session.addTrack(new MediaStreamTrack(format, SourceId is null ? MediaStreamStatusEnum.RecvOnly : MediaStreamStatusEnum.SendRecv));
         }
 
+        _session.OnAudioFrameReceived += frame => _feed?.Audio(WebRtcAudio.CodecOf(frame.AudioFormat), frame.EncodedAudio);
+        _session.OnVideoFrameReceived += (_, _, frame, format) => _feed?.Video(format.Codec, frame);
+        _session.OnRtpPacketReceived += (_, media, packet) =>
+        {
+            if (media == SDPMediaTypesEnum.video)
+            {
+                _cameraSsrc = packet.Header.SyncSource;
+            }
+        };
         _session.OnReceiveReport += (_, media, report) => OnRtcpReport(media, report);
         _session.OnTimeout += media => End($"its {media} stopped coming");
         _session.OnRtpClosed += reason => End($"the call ended ({reason})");
@@ -84,8 +107,28 @@ internal sealed class SipPhoneCall : ISipCall
     /// <summary>Who called, by SIP address.</summary>
     public string Caller { get; }
 
+    /// <summary>Who called, as the SIP server named them, or by their number (<see cref="ViewerNames.ForCall"/>).</summary>
+    public string CallerName { get; }
+
+    /// <summary>Who is watching, for the person at this PC: the person in the people file whose token the phone gave, or else <see cref="CallerName"/>.</summary>
+    public string WatcherName => ViewerNames.Clean(Identity.Name) ?? CallerName;
+
     /// <summary>The stream the phone sees; null for sound only (it offered no H.264, or there is no stream).</summary>
     public string? SourceId { get; }
+
+    /// <summary>Where what the phone sends goes (<see cref="TalkBackCallers"/>): set as the server takes the call on (<see cref="StreamServer.AddPhone"/>).</summary>
+    internal CallerFeed? Feed
+    {
+        get => _feed;
+        set
+        {
+            _feed = value;
+            if (value is not null)
+            {
+                value.KeyFrameWanted += AskForKeyFrame;
+            }
+        }
+    }
 
     /// <summary>The codec the phone hears the sound in, once answered.</summary>
     public WebRtcAudioCodec AudioCodec => _audioCodec;
@@ -129,7 +172,7 @@ internal sealed class SipPhoneCall : ISipCall
 
         _server.AddPhone(this);
         string watching = _videoPayloadType >= 0 ? $"{SourceId} and the sound" : "the sound only";
-        AppLog.Info($"Phone call from {Caller}{(Identity.Name is { } name ? $" ({name})" : string.Empty)}: it gets {watching} ({_audioCodec}). Clients: {_server.ClientCount}");
+        AppLog.Info($"Phone call from {WatcherName} ({Caller}): it gets {watching} ({_audioCodec}). Clients: {_server.ClientCount}");
         if (SourceId is not null)
         {
             _server.RequestKeyFrame(SourceId, VideoEncoding.Reduced);
@@ -203,7 +246,7 @@ internal sealed class SipPhoneCall : ISipCall
         _endpoint.Remove(this);
         if (_server.RemovePhone(this))
         {
-            AppLog.Info($"Phone call from {Caller} ended ({reason}). Clients: {_server.ClientCount}");
+            AppLog.Info($"Phone call from {WatcherName} ({Caller}) ended ({reason}). Clients: {_server.ClientCount}");
         }
 
         try
@@ -237,6 +280,25 @@ internal sealed class SipPhoneCall : ISipCall
             && feedback.Header.PayloadFeedbackMessageType is PSFBFeedbackTypesEnum.PLI or PSFBFeedbackTypesEnum.FIR)
         {
             _server.RequestKeyFrame(SourceId, VideoEncoding.Reduced);
+        }
+    }
+
+    /// <summary>The phone's camera could not be decoded: asks it for a key frame (a PLI), once its camera has come.</summary>
+    private void AskForKeyFrame()
+    {
+        uint ssrc = _cameraSsrc;
+        if (ssrc == 0 || !_connected)
+        {
+            return;
+        }
+
+        try
+        {
+            _session.SendRtcpFeedback(SDPMediaTypesEnum.video, new RTCPFeedback(_session.VideoStream?.LocalTrack?.Ssrc ?? 0, ssrc, PSFBFeedbackTypesEnum.PLI));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug($"Asking the phone {Caller} for a key frame of its camera failed: {ex.Message}");
         }
     }
 

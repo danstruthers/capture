@@ -34,6 +34,7 @@ internal sealed class SipViewerCall : ISipCall
     private readonly ClientIdentity? _withoutToken;
     private readonly IReadOnlyDictionary<string, string> _query;
     private readonly string _caller;
+    private readonly string _viewerName;
     private readonly SIPUserAgent _agent;
     private readonly RTCPeerConnection _connection;
     private readonly int _maxMessageSize;
@@ -48,7 +49,8 @@ internal sealed class SipViewerCall : ISipCall
     /// <param name="query">What else it gave (<see cref="SipEndpoint.QueryHeader"/>): a query string, or null.</param>
     /// <param name="caller">Who called, by SIP address, for the log.</param>
     /// <param name="withoutToken">Who the caller is when it gave no token: the SIP server vouched for it (--sip-trust); null when a token is needed.</param>
-    public SipViewerCall(SipEndpoint endpoint, StreamServer server, SIPTransport transport, SIPRequest invite, string? token, string? query, string caller, ClientIdentity? withoutToken = null)
+    /// <param name="viewer">Who is watching, for the person at this PC: the name the SIP server gave, or the caller's SIP user (<see cref="ViewerNames.ForCall"/>).</param>
+    public SipViewerCall(SipEndpoint endpoint, StreamServer server, SIPTransport transport, SIPRequest invite, string? token, string? query, string caller, ClientIdentity? withoutToken = null, string viewer = ViewerNames.Someone)
     {
         _endpoint = endpoint;
         _server = server;
@@ -57,6 +59,7 @@ internal sealed class SipViewerCall : ISipCall
         _withoutToken = withoutToken;
         _query = ParseQuery(query);
         _caller = caller;
+        _viewerName = viewer;
         _maxMessageSize = MaxMessageSize(invite.Body);
         _agent = new SIPUserAgent(transport, null);
         _connection = new RTCPeerConnection(server.IceConfiguration());
@@ -156,7 +159,7 @@ internal sealed class SipViewerCall : ISipCall
             return;
         }
 
-        var socket = new DataChannelViewerSocket(this, channel, _token, _query, RemoteAddress(), _maxMessageSize);
+        var socket = new DataChannelViewerSocket(this, channel, _token, _query, RemoteAddress(), _maxMessageSize) { CallerName = _viewerName };
         channel.onclose += () => End("its data channel closed");
         ViewerConnection? viewer = _server.Open(socket, _withoutToken);
         if (viewer is null)
@@ -287,6 +290,8 @@ internal sealed class SipViewerCall : ISipCall
         public string RemoteEndPoint { get; }
 
         public bool FromThisPc { get; }
+
+        public string? CallerName { get; init; }
 
         /// <summary>The token from its header (never from the query, which a WebSocket's address would hold it in); anything else from the query.</summary>
         public string? QueryValue(string name) =>

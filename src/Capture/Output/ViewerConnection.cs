@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using Capture.TalkBack;
 using Capture.Video;
 using SIPSorcery.Net;
 using AppLog = Capture.Log;
@@ -48,6 +49,7 @@ internal sealed class ViewerConnection
     private volatile bool _wantsAudio = true;
     private volatile int _ownMode = -1; // a VideoMode this viewer chose for itself; -1: the server's
     private volatile int _pictureIntervalMs; // the least time between two pictures of a stream (select's maxFps); 0: no limit
+    private volatile int _talkBack; // what the viewer sends back (select's talkBack): 1 its microphone, 2 its camera
     private volatile bool _closed;
     private volatile ClientIdentity _identity;
     private volatile bool _overflowed; // MaxQueuedTextMessages reached
@@ -94,8 +96,18 @@ internal sealed class ViewerConnection
     /// <summary>The viewer's address and port: "10.0.0.5:50123".</summary>
     public string Address => _socket.RemoteEndPoint;
 
-    /// <summary>The viewer, for the log: its address, after the name of the person it is, if any ("Alice Smith (10.0.0.5:50123)").</summary>
-    public string Name => Identity.Name is { } person ? $"{person} ({Address})" : Address;
+    /// <summary>
+    /// The viewer, for the log: its address, after the name of the person it is, if any, or else the
+    /// name its SIP call gave ("Alice Smith (10.0.0.5:50123)").
+    /// </summary>
+    public string Name => (Identity.Name ?? _socket.CallerName) is { } who ? $"{who} ({Address})" : Address;
+
+    /// <summary>
+    /// Who is watching, for the person at this PC (<see cref="StreamServer.Watchers"/>): the person
+    /// in the people file it is, or else the name its SIP call gave, or else its address without the
+    /// port ("10.0.0.5").
+    /// </summary>
+    public string WatcherName => ViewerNames.Clean(Identity.Name) ?? _socket.CallerName ?? ViewerNames.Clean(HostOf(Address)) ?? ViewerNames.Someone;
 
     /// <summary>
     /// Who the viewer is, by its token. Replaced when the people file changes the person's name or
@@ -117,6 +129,12 @@ internal sealed class ViewerConnection
 
     /// <summary>The viewer's WebRTC session now, if it has one: for tests.</summary>
     internal WebRtcPeer? Peer => _peer;
+
+    /// <summary>Where what the viewer sends back goes (<see cref="TalkBackCallers"/>): set as the server lets it in.</summary>
+    internal CallerFeed? Feed { get; set; }
+
+    /// <summary>What the viewer sends back over WebRTC (select's "talkBack"), from its next session on.</summary>
+    public TalkBackRequest TalkBack => new((_talkBack & 1) != 0, (_talkBack & 2) != 0);
 
     /// <summary>How this viewer gets its video: the mode it chose for itself, or else the capture client's.</summary>
     public VideoMode Mode => _ownMode < 0 ? _server.Mode : (VideoMode)_ownMode;
@@ -401,6 +419,7 @@ internal sealed class ViewerConnection
         _sendPending.Set(); // ends the sender thread
         _server.Remove(this);
         peer?.Close(reason);
+        Feed?.Dispose();
         _socket.Disconnect(withoutWaiting: stuck);
         Log.Info($"Client {Name} left ({reason}). Clients: {_server.ClientCount}");
     }
@@ -436,7 +455,7 @@ internal sealed class ViewerConnection
     /// <summary>The session is set up before its offer goes out, so that the answer always finds it. Called holding _peerLock.</summary>
     private void StartPeerLocked()
     {
-        WebRtcPeer peer = _server.CreatePeer(++_sessions, Name, SendText, _socket.FromThisPc, Codec);
+        WebRtcPeer peer = _server.CreatePeer(++_sessions, Name, SendText, _socket.FromThisPc, Codec, TalkBack, Feed);
         peer.Connected += OnPeerConnected;
         peer.Ended += OnPeerEnded;
         peer.CongestionChanged += _server.NotifyChanged; // the live encoders have to follow
@@ -572,13 +591,39 @@ internal sealed class ViewerConnection
         string rate = request.MaxFps is { } fps ? FormattableString.Invariant($", at most {fps:0.##} JPEG pictures a second") : string.Empty;
         Log.Debug($"Client {Name} selected {streams}{(request.Audio ? " with audio" : " without audio")}{rate}.");
 
+        // A viewer that starts or stops talking back, or sends back something else, gets a new
+        // WebRTC session that takes it. One that stops is no longer played or shown at once.
+        int talkBack = (request.TalkBack.Audio ? 1 : 0) | (request.TalkBack.Video ? 2 : 0);
+        bool talkBackChanged = Interlocked.Exchange(ref _talkBack, talkBack) != talkBack;
+        if (talkBackChanged)
+        {
+            Log.Info(request.TalkBack.Any ? $"Client {Name} talks back: it sends {request.TalkBack}." : $"Client {Name} stopped talking back.");
+            if (!request.TalkBack.Any)
+            {
+                Feed?.Stop();
+            }
+        }
+
         // A viewer that changes how it gets its video gets a WebRTC session, or loses it, or gets
         // one in the other codec, now.
         int mode = request.Video is { } video ? (int)video : -1;
-        if (Interlocked.Exchange(ref _ownMode, mode) != mode)
+        bool modeChanged = Interlocked.Exchange(ref _ownMode, mode) != mode;
+        if (modeChanged)
         {
             Log.Info($"Client {Name} {(request.Video is { } chosen ? $"gets {Describe(chosen)}, whatever the others get" : "follows the capture client's video method")}.");
-            TryReconcile();
+        }
+
+        if (modeChanged || talkBackChanged)
+        {
+            if (talkBackChanged)
+            {
+                RestartPeer(request.TalkBack.Any ? "the viewer talks back" : "the viewer stopped talking back");
+            }
+            else
+            {
+                TryReconcile();
+            }
+
             _server.NotifyChanged();
             return;
         }
@@ -743,6 +788,18 @@ internal sealed class ViewerConnection
             Close("it stopped reading", stuck: true);
         }
     }
+
+    /// <summary>"10.0.0.5:50123" -> "10.0.0.5"; "[fd00::5]:50123" -> "fd00::5"; anything else as it is.</summary>
+    internal static string HostOf(string address)
+    {
+        if (address.StartsWith('[') && address.IndexOf(']') is > 1 and int close)
+        {
+            return address[1..close];
+        }
+
+        int colon = address.IndexOf(':');
+        return colon > 0 && colon == address.LastIndexOf(':') ? address[..colon] : address;
+    }
 }
 
 /// <summary>
@@ -756,6 +813,12 @@ internal interface IViewerSocket
 
     /// <summary>Whether the viewer is on this PC, so that no network lies between them (<see cref="CongestionSettings.ThisPcToo"/>).</summary>
     bool FromThisPc => false;
+
+    /// <summary>
+    /// Who called, for a viewer page's SIP call: the name the SIP server gave, or the caller's SIP
+    /// user (<see cref="ViewerNames.ForCall"/>). Null for a WebSocket, whose viewer is known by its address.
+    /// </summary>
+    string? CallerName => null;
 
     /// <summary>A value from the query string of the address the viewer connected to (?select=, ?token=).</summary>
     string? QueryValue(string name);

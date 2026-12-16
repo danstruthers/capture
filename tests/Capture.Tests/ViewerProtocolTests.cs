@@ -234,11 +234,14 @@ public sealed class ViewerProtocolTests
                 Speakers: null,
                 Audio: RedactionAudio.Mute),
             You: new YouInfo("Alice Smith", PersonRole.Control),
-            WebRtc: [new WebRtcStreamInfo("screen1", 850, true, 1280, 720, 30, 800), new WebRtcStreamInfo("screen2", 2000, false, 1920, 1080, 30, 2000, WebRtcVideoCodec.Vp8)]);
+            WebRtc: [new WebRtcStreamInfo("screen1", 850, true, 1280, 720, 30, 800), new WebRtcStreamInfo("screen2", 2000, false, 1920, 1080, 30, 2000, WebRtcVideoCodec.Vp8)],
+            TalkBack: new TalkBackInfo(RecordedOn: "Speakers (Realtek(R) Audio)"));
 
         JsonElement json = Json(ViewerProtocol.Serialize(state));
 
-        Assert.Equal(["type", "version", "remoteControl", "layout", "recording", "streaming", "video", "sources", "audio", "camera", "cameras", "privacy", "you", "webRtc"], json.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["type", "version", "remoteControl", "layout", "recording", "streaming", "video", "sources", "audio", "camera", "cameras", "privacy", "you", "webRtc", "talkBack"], json.EnumerateObject().Select(p => p.Name));
+        Assert.Equal("Speakers (Realtek(R) Audio)", json.GetProperty("talkBack").GetProperty("recordedOn").GetString());
+        Assert.Equal(JsonValueKind.Null, Json(ViewerProtocol.Serialize(state with { TalkBack = new TalkBackInfo(RecordedOn: null) })).GetProperty("talkBack").GetProperty("recordedOn").ValueKind);
         JsonElement webRtc = json.GetProperty("webRtc")[0];
         Assert.Equal(["bitrateKbps", "codec", "estimateKbps", "frameRate", "height", "reduced", "source", "width"], webRtc.EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal(("screen1", true, 850, "h264"), (webRtc.GetProperty("source").GetString(), webRtc.GetProperty("reduced").GetBoolean(), webRtc.GetProperty("estimateKbps").GetInt32(), webRtc.GetProperty("codec").GetString()));

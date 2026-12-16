@@ -214,10 +214,18 @@ export function pcmSamples(payload) {
  * What a viewer window wants to be sent: these streams (ids), the sound or not, and how it gets
  * its video ("h264", "vp8", "jpeg", or null for the capture client's video method). maxFps, if given,
  * is the most JPEG pictures of each stream it wants a second (0.1 to 60): the overview of several
- * PCs asks for one, and gets the newest picture each time.
+ * PCs asks for one, and gets the newest picture each time. talkBack, if given ({audio, video}), is
+ * what the window sends back over WebRTC: its microphone, its camera, or both (talk-back.js).
  */
-export function selectMessage(sources, audio, video = null, maxFps = null) {
-  return maxFps === null ? { type: 'select', sources, audio, video } : { type: 'select', sources, audio, video, maxFps };
+export function selectMessage(sources, audio, video = null, maxFps = null, talkBack = null) {
+  const message = { type: 'select', sources, audio, video };
+  if (maxFps !== null) {
+    message.maxFps = maxFps;
+  }
+  if (talkBack !== null) {
+    message.talkBack = talkBack;
+  }
+  return message;
 }
 
 /** Asks for a new WebRTC session in place of the one numbered <session>, which failed. */

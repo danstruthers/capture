@@ -60,6 +60,7 @@ export const el = {
     streaming: { state: byId('streaming-state'), detail: byId('streaming-detail'), start: byId('streaming-start'), pause: byId('streaming-pause'), stop: byId('streaming-stop') },
   },
   recordings: { box: byId('recordings'), count: byId('recordings-count'), list: byId('recordings-list') },
+  talkBack: { section: byId('talk-back'), note: byId('talk-back-note'), preview: byId('talk-back-preview'), start: byId('talk-back-start'), stop: byId('talk-back-stop') },
   privacy: { note: byId('privacy-note'), reason: byId('privacy-reason'), sources: byId('privacy-sources'), list: byId('redactions-list'), count: byId('redactions-count'), clear: byId('redactions-clear') },
 };
 

@@ -5,6 +5,7 @@ using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
 using Capture.Audio;
+using Capture.TalkBack;
 using Capture.Video;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -116,18 +117,21 @@ internal sealed class StreamServer : IDisposable
     /// <summary>How long stopping the web server waits for requests in progress (a download, say) before it drops them.</summary>
     private static readonly TimeSpan ServerStopTimeout = TimeSpan.FromSeconds(1.5);
 
-    private readonly ConcurrentDictionary<ViewerConnection, byte> _connections = new();
-    private readonly ConcurrentDictionary<SipPhoneCall, byte> _phones = new(); // phones' calls through the SIP server, answered
+    // Each client with the number it came as (_joined): the order the person at this PC is shown them in (Watchers).
+    private readonly ConcurrentDictionary<ViewerConnection, long> _connections = new();
+    private readonly ConcurrentDictionary<SipPhoneCall, long> _phones = new(); // phones' calls through the SIP server, answered
     private readonly object _peopleLock = new(); // Open and OnPeopleChanged, in step
     private readonly ViewerKeyFrames _viewerKeyFrames; // on the clock the peers go by (CongestionSettings.Time)
     private readonly object _stateLock = new();
     private readonly StreamDownsampler _downsampler = new(); // on the mixer's thread only (SendAudio)
     private readonly OpusStreamEncoder _opusEncoder = new(); // likewise
+    private readonly G722StreamEncoder _g722Encoder = new(); // likewise
     private WebApplication? _server;
     private SipEndpoint? _sip;
     private StreamingState _state;
     private VideoMode _mode;
     private volatile EncodedStream[] _sources = [];
+    private long _joined; // clients numbered so far
 
     /// <summary>Sets the server up; it listens only once <see cref="Start"/> is called.</summary>
     /// <param name="control">What viewers' requests are passed to, and where the state they are sent comes from.</param>
@@ -199,6 +203,26 @@ internal sealed class StreamServer : IDisposable
 
     /// <summary>Viewers receiving the given stream.</summary>
     public int ViewersOf(string sourceId) => _connections.Keys.Count(connection => connection.Receives(sourceId)) + (State == StreamingState.Streaming ? _phones.Keys.Count(phone => phone.SourceId == sourceId) : 0);
+
+    /// <summary>
+    /// Who is being sent media right now, as <see cref="ViewerCount"/> counts them, in the order they
+    /// came: for the person at this PC. Each viewer by the name of the person in the people file it
+    /// is, or else the name its SIP call gave, or else its address; each phone likewise, or else by
+    /// the name its call gave or its number. Each says whether they are talking back (<see cref="TalkBack"/>).
+    /// </summary>
+    public IReadOnlyList<Watcher> Watchers
+    {
+        get
+        {
+            IEnumerable<Watcher> viewers = _connections
+                .Where(pair => pair.Key.ReceivesAnything)
+                .Select(pair => new Watcher(pair.Value, pair.Key.WatcherName, ViewerKind.Browser, TalkBack.StateOf(pair.Value)));
+            IEnumerable<Watcher> phones = State == StreamingState.Streaming
+                ? _phones.Select(pair => new Watcher(pair.Value, pair.Key.WatcherName, ViewerKind.Phone, TalkBack.StateOf(pair.Value)))
+                : [];
+            return [.. viewers.Concat(phones).OrderBy(watcher => watcher.Id)];
+        }
+    }
 
     /// <summary>Who is connected, by name (null for the shared tokens) and role, in no particular order: for GET /health.</summary>
     public IReadOnlyList<ConnectedClient> ConnectedClients =>
@@ -545,7 +569,10 @@ internal sealed class StreamServer : IDisposable
             }
         }
 
-        // Phones calling through the SIP server likewise, in the codec each agreed on.
+        // Phones calling through the SIP server likewise, in the codec each agreed on: A-law and
+        // G.722 as well, which phones often prefer.
+        byte[]? aLaw = null;
+        byte[]? g722 = null;
         foreach (SipPhoneCall phone in _phones.Keys)
         {
             switch (phone.AudioCodec)
@@ -558,6 +585,15 @@ internal sealed class StreamServer : IDisposable
                     samples ??= _downsampler.Process(frame);
                     muLaw ??= MuLaw(samples);
                     phone.SendAudio(WebRtcAudioCodec.G711, muLaw, frame.Timestamp);
+                    break;
+                case WebRtcAudioCodec.G711ALaw:
+                    samples ??= _downsampler.Process(frame);
+                    aLaw ??= ALaw(samples);
+                    phone.SendAudio(WebRtcAudioCodec.G711ALaw, aLaw, frame.Timestamp);
+                    break;
+                case WebRtcAudioCodec.G722:
+                    g722 ??= _g722Encoder.Encode(frame);
+                    phone.SendAudio(WebRtcAudioCodec.G722, g722, frame.Timestamp);
                     break;
             }
         }
@@ -572,6 +608,17 @@ internal sealed class StreamServer : IDisposable
         }
 
         return muLaw;
+    }
+
+    private static byte[] ALaw(short[] samples)
+    {
+        byte[] aLaw = new byte[samples.Length];
+        for (int i = 0; i < aLaw.Length; i++)
+        {
+            aLaw[i] = ALawEncoder.LinearToALawSample(samples[i]);
+        }
+
+        return aLaw;
     }
 
     /// <summary>Sends the current state to every viewer.</summary>
@@ -597,6 +644,13 @@ internal sealed class StreamServer : IDisposable
 
     /// <summary>How long a viewer may take to take one message before it is let go (<see cref="ViewerConnection.CloseIfStuck"/>).</summary>
     internal TimeSpan StuckSendLimit { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// The viewers and phones who talk back: what they send is played and shown at this PC, and
+    /// nowhere else. Without an output given (tests, a server without a PC to play on), it is
+    /// decoded and dropped.
+    /// </summary>
+    internal TalkBackCallers TalkBack { get; init; } = new(TalkBackCallers.Nowhere);
 
     /// <summary>
     /// Disconnects every viewer and stops listening, giving up after <see cref="StopTimeout"/>: a
@@ -704,8 +758,10 @@ internal sealed class StreamServer : IDisposable
             refusal = Admit(token, who);
             if (refusal is null)
             {
+                long id = Interlocked.Increment(ref _joined);
                 connection = new ViewerConnection(this, socket, who);
-                _connections[connection] = 0;
+                connection.Feed = TalkBack.Join(id, () => connection.WatcherName);
+                _connections[connection] = id;
             }
         }
 
@@ -802,8 +858,9 @@ internal sealed class StreamServer : IDisposable
     /// <summary>
     /// A WebRTC session for a viewer, with a track for each of the current streams in
     /// <paramref name="codec"/>; without congestion control for a viewer on this PC (<see cref="CongestionSettings.For"/>).
+    /// A viewer that talks back sends its microphone, its camera or both on it, to <paramref name="feed"/>.
     /// </summary>
-    internal WebRtcPeer CreatePeer(int session, string viewer, Action<string> signal, bool viewerOnThisPc = false, WebRtcVideoCodec codec = WebRtcVideoCodec.H264)
+    internal WebRtcPeer CreatePeer(int session, string viewer, Action<string> signal, bool viewerOnThisPc = false, WebRtcVideoCodec codec = WebRtcVideoCodec.H264, TalkBackRequest talkBack = default, CallerFeed? feed = null)
     {
         // profile-level-id: the profile, with level 3.1. That level is lower than large streams
         // need, but browsers decode what they are sent whatever level was declared (the end-to-end
@@ -825,7 +882,9 @@ internal sealed class StreamServer : IDisposable
             signal,
             RequestKeyFrame,
             (Settings.Congestion ?? CongestionSettings.Default).For(viewerOnThisPc),
-            codec);
+            codec,
+            talkBack,
+            feed);
     }
 
     /// <summary>
@@ -857,7 +916,9 @@ internal sealed class StreamServer : IDisposable
     /// <summary>A phone's call through the SIP server was answered: it is a client now.</summary>
     internal void AddPhone(SipPhoneCall phone)
     {
-        _phones[phone] = 0;
+        long id = Interlocked.Increment(ref _joined);
+        phone.Feed = TalkBack.Join(id, () => phone.WatcherName);
+        _phones[phone] = id;
         Changed?.Invoke();
     }
 
@@ -869,6 +930,7 @@ internal sealed class StreamServer : IDisposable
             return false;
         }
 
+        phone.Feed?.Dispose();
         Changed?.Invoke();
         return true;
     }

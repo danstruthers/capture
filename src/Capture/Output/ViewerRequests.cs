@@ -74,9 +74,14 @@ internal sealed record IceCandidateMessage(int? Session, string? Candidate, stri
 /// several PCs wants one, say): it gets the newest picture each time, and none in between. Null (no
 /// "maxFps", or null) for every picture the capture client makes. H.264 over WebRTC is not limited.
 /// </param>
-internal sealed record SelectRequest(IReadOnlySet<string>? Sources, bool Audio, VideoMode? Video = null, double? MaxFps = null) : ViewerRequest
+/// <param name="TalkBack">
+/// What the viewer sends back over WebRTC ("talkBack": {"audio": true, "video": true}): its
+/// microphone, its camera, or both, played and shown at the capture PC. Nothing without
+/// "talkBack", or with null. A change gets the viewer a new WebRTC session that takes it.
+/// </param>
+internal sealed record SelectRequest(IReadOnlySet<string>? Sources, bool Audio, VideoMode? Video = null, double? MaxFps = null, TalkBackRequest TalkBack = default) : ViewerRequest
 {
-    /// <summary>Throws <see cref="RefusedException"/> if "sources" is not a list of stream ids, "audio" not true or false, "video" not "h264", "vp8", "jpeg" or null, or "maxFps" not a number from 0.1 to 60.</summary>
+    /// <summary>Throws <see cref="RefusedException"/> if "sources" is not a list of stream ids, "audio" not true or false, "video" not "h264", "vp8", "jpeg" or null, "maxFps" not a number from 0.1 to 60, or "talkBack" not an object of two true or false.</summary>
     public static SelectRequest Parse(JsonElement message)
     {
         // Without "sources" a viewer gets every stream, so a null (meant as "none", perhaps) is
@@ -96,7 +101,16 @@ internal sealed record SelectRequest(IReadOnlySet<string>? Sources, bool Audio, 
             _ => throw VideoModeRefused(),
         };
         double? maxFps = JsonFields.Number(JsonFields.Get(message, "maxFps"), "select: maxFps has to be a number from 0.1 to 60, or null for every picture.", 0.1, 60);
-        return new SelectRequest(sources?.ToHashSet(), audio, video, maxFps);
+        const string talkBackRefusal = """select: talkBack has to be {"audio": true or false, "video": true or false}, or null for none.""";
+        TalkBackRequest talkBack = JsonFields.Get(message, "talkBack") switch
+        {
+            null => default,
+            { ValueKind: JsonValueKind.Object } sends => new TalkBackRequest(
+                JsonFields.Bool(JsonFields.Get(sends, "audio"), talkBackRefusal) ?? false,
+                JsonFields.Bool(JsonFields.Get(sends, "video"), talkBackRefusal) ?? false),
+            _ => throw new RefusedException(talkBackRefusal),
+        };
+        return new SelectRequest(sources?.ToHashSet(), audio, video, maxFps, talkBack);
     }
 
     /// <summary>"h264", "vp8", "jpeg" (in any letter case), or null or empty for the capture client's own mode.</summary>
@@ -104,6 +118,24 @@ internal sealed record SelectRequest(IReadOnlySet<string>? Sources, bool Audio, 
         string.IsNullOrEmpty(text) ? null : EnumNames.Parse<VideoMode>(text) ?? throw VideoModeRefused();
 
     private static RefusedException VideoModeRefused() => new($"video has to be {EnumNames.List<VideoMode>()}, or null for the capture client's own.");
+}
+
+/// <summary>What a viewer sends back over WebRTC, to be played and shown at the capture PC (select's "talkBack").</summary>
+/// <param name="Audio">Its microphone.</param>
+/// <param name="Video">Its camera.</param>
+internal readonly record struct TalkBackRequest(bool Audio, bool Video)
+{
+    /// <summary>Whether it sends anything back.</summary>
+    public bool Any => Audio || Video;
+
+    /// <summary>"its microphone and camera", for the log.</summary>
+    public override string ToString() => (Audio, Video) switch
+    {
+        (true, true) => "its microphone and camera",
+        (true, false) => "its microphone",
+        (false, true) => "its camera",
+        _ => "nothing",
+    };
 }
 
 /// <summary>
