@@ -67,6 +67,15 @@ internal interface IFrameSource : IDisposable
     /// open (and its light on) while they are.
     /// </summary>
     void SetActive(bool active);
+
+    /// <summary>
+    /// Nobody records or watches the stream for now: as <c>SetActive(false)</c>, except that a camera
+    /// stays open for a moment (<see cref="CameraTimings.KeepOpen"/>), in case it is wanted again
+    /// straight away (a viewer moving it to a window of its own, a viewer's session starting over),
+    /// so that it is not closed and opened again. Nothing it sees meanwhile is used. A source that
+    /// is closed stays closed.
+    /// </summary>
+    void SetIdle() => SetActive(false);
 }
 
 /// <summary>

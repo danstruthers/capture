@@ -227,7 +227,7 @@ internal sealed unsafe class VideoPipeline : IDisposable
     private volatile bool _wantJpeg;
     private volatile bool _wantVp8;
     private volatile bool _wantInset; // the camera's, with --camera-inset: the screens' streams paint it
-    private bool _sourceActive; // the capture thread's: what the source was last told by SetActive
+    private SourceState _sourceState; // the capture thread's: what the source was last told (SetActive, SetIdle)
     private volatile bool _stopping;
     private volatile bool _disposed;
     private bool _started;
@@ -733,13 +733,30 @@ internal sealed unsafe class VideoPipeline : IDisposable
         return encoderTakesSurfaces;
     }
 
-    /// <summary>Opens or closes the source (a camera's light goes on or off), when that changes. The capture thread only.</summary>
-    private void SetSourceActive(bool active)
+    /// <summary>
+    /// Opens the source, lets it go for now (a camera stays open a moment, in case it is wanted
+    /// again) or closes it (a camera's light goes off), when that changes. A closed source is not
+    /// opened by letting it go. The capture thread only.
+    /// </summary>
+    private void SetSourceState(SourceState state)
     {
-        if (active != _sourceActive)
+        if (state == _sourceState || (state == SourceState.Idle && _sourceState == SourceState.Off))
         {
-            _sourceActive = active;
-            _capturer.SetActive(active);
+            return;
+        }
+
+        _sourceState = state;
+        switch (state)
+        {
+            case SourceState.On:
+                _capturer.SetActive(true);
+                break;
+            case SourceState.Idle:
+                _capturer.SetIdle();
+                break;
+            default:
+                _capturer.SetActive(false);
+                break;
         }
     }
 
@@ -773,9 +790,12 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
                 if (!wantH264 && !wantJpeg && !wantInset)
                 {
-                    // Nobody is recording or watching: leave the source alone until someone is. The
-                    // wait is bounded because SetDemand can reset the event just after Dispose set it.
-                    SetSourceActive(false);
+                    // Nobody is recording or watching: leave the source alone until someone is. A
+                    // camera stays open a moment, in case someone is again straight away (a viewer
+                    // moving it to a window of its own), unless it is paused meanwhile: then its
+                    // light goes off now. The wait is bounded because SetDemand can reset the event
+                    // just after Dispose set it, and so that such a pause is noticed soon.
+                    SetSourceState(_privacy.PausedNow(_clock.Now) ? SourceState.Off : SourceState.Idle);
                     _demand.Wait(IdleCheckInterval);
                     _captureProblem = null; // nothing is known about pictures nobody takes
                     next = _clock.Now;
@@ -826,12 +846,12 @@ internal sealed unsafe class VideoPipeline : IDisposable
                 if (_privacy.Decide(now, out changed) is not null)
                 {
                     // The source is not even asked for a picture, and is closed now that the card has its last one.
-                    SetSourceActive(false);
+                    SetSourceState(SourceState.Off);
                     hasPicture = true;
                 }
                 else
                 {
-                    SetSourceActive(true);
+                    SetSourceState(SourceState.On);
                     encoderTakesSurfaces = PrepareGpuCapture(wantH264);
                     bool captured = _capturer.Capture(out string? problem);
                     hasPicture = _capturer.HasPicture;
@@ -1414,5 +1434,13 @@ internal sealed unsafe class VideoPipeline : IDisposable
 
         /// <summary>Releases <see cref="Sample"/>; call it once.</summary>
         public void Release() => Com.Release(Sample);
+    }
+
+    /// <summary>What the source was last told: closed, wanted, or not wanted for now (<see cref="IFrameSource.SetIdle"/>).</summary>
+    private enum SourceState
+    {
+        Off,
+        On,
+        Idle,
     }
 }

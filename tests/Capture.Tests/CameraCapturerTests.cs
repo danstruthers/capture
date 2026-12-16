@@ -39,6 +39,78 @@ public sealed unsafe class CameraCapturerTests
     }
 
     [Fact]
+    public void An_idle_camera_wanted_again_soon_is_not_opened_again_and_what_it_saw_meanwhile_is_not_used()
+    {
+        var camera = new FakeCamera();
+        using CameraCapturer capturer = New(camera, keepOpen: TimeSpan.FromSeconds(30));
+        capturer.SetActive(true);
+        Assert.True(Eventually(capturer, () => capturer.HasPicture), "no picture");
+
+        // Nobody wants its pictures for a moment (a viewer moving it to a window of its own): it
+        // stays open, but what it sees meanwhile is not taken.
+        capturer.SetIdle();
+        Assert.False(capturer.HasPicture);
+        camera.Level = 0x11;
+        Thread.Sleep(200);
+        Assert.False(camera.Openings[0].Disposed, "the camera was closed at once");
+        Assert.True(capturer.Capture(out _));
+        Assert.False(capturer.Changed, "a picture it took while idle was given");
+        Assert.False(capturer.HasPicture);
+
+        // Wanted again: the same opening, with what it sees from now on.
+        camera.Level = 0x22;
+        capturer.SetActive(true);
+        Assert.True(Eventually(capturer, () => capturer.HasPicture), "no picture after being wanted again");
+        Assert.Equal(0x22, ((byte*)capturer.Pixels)[0]);
+        Assert.Single(camera.Openings);
+        Assert.False(camera.Openings[0].Disposed);
+    }
+
+    [Fact]
+    public void An_idle_camera_nobody_wants_again_is_closed_once_its_time_is_up()
+    {
+        var camera = new FakeCamera();
+        using CameraCapturer capturer = New(camera, keepOpen: TimeSpan.FromMilliseconds(300));
+        capturer.SetActive(true);
+        Assert.True(Eventually(capturer, () => capturer.HasPicture), "no picture");
+
+        capturer.SetIdle();
+        Thread.Sleep(100);
+        Assert.False(camera.Openings[0].Disposed, "the camera was closed before its time was up");
+        Assert.True(SpinWait.SpinUntil(() => camera.Openings[0].Disposed, TestTimeouts.Patience), "the camera was not closed");
+
+        capturer.SetActive(true);
+        Assert.True(Eventually(capturer, () => capturer.HasPicture), "no picture after opening it again");
+        Assert.Equal(2, camera.Openings.Count);
+    }
+
+    [Fact]
+    public void A_camera_switched_off_while_idle_is_closed_at_once()
+    {
+        // A stream paused while nobody watches it: the camera's light goes off now, not later.
+        var camera = new FakeCamera();
+        using CameraCapturer capturer = New(camera, keepOpen: TimeSpan.FromSeconds(30));
+        capturer.SetActive(true);
+        Assert.True(Eventually(capturer, () => capturer.HasPicture), "no picture");
+
+        capturer.SetIdle();
+        Thread.Sleep(100);
+        Assert.False(camera.Openings[0].Disposed, "the camera was closed at once");
+        capturer.SetActive(false);
+        Assert.True(SpinWait.SpinUntil(() => camera.Openings[0].Disposed, TestTimeouts.Patience), "the camera was not closed");
+    }
+
+    [Fact]
+    public void A_closed_camera_is_not_opened_by_going_idle()
+    {
+        var camera = new FakeCamera();
+        using CameraCapturer capturer = New(camera, keepOpen: TimeSpan.FromSeconds(30));
+        capturer.SetIdle();
+        Thread.Sleep(200);
+        Assert.Empty(camera.Openings);
+    }
+
+    [Fact]
     public void A_camera_that_cannot_be_opened_says_why_and_is_tried_again()
     {
         var camera = new FakeCamera { FailedOpenings = 2 };
@@ -70,7 +142,8 @@ public sealed unsafe class CameraCapturerTests
         Assert.Equal(2, camera.Openings.Count);
     }
 
-    private static CameraCapturer New(FakeCamera camera) => new(Device, 30, modes: [Mode], open: camera.Open, timings: Quick);
+    private static CameraCapturer New(FakeCamera camera, TimeSpan keepOpen = default) =>
+        new(Device, 30, modes: [Mode], open: camera.Open, timings: Quick with { KeepOpen = keepOpen });
 
     /// <summary>Calls Capture as the pipeline would, every few milliseconds, until <paramref name="condition"/> holds.</summary>
     private static bool Eventually(CameraCapturer capturer, Func<bool> condition) =>
@@ -90,7 +163,7 @@ public sealed unsafe class CameraCapturerTests
         private int _attempts;
 
         /// <summary>The value of every byte of its pictures.</summary>
-        public byte Level { get; set; } = 0x55; // read by the reader thread, set by the test while the camera is closed
+        public byte Level { get; set; } = 0x55; // read by the reader thread, set by the test
 
         /// <summary>How many times opening it fails before it works.</summary>
         public int FailedOpenings { get; set; }

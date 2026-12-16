@@ -236,11 +236,11 @@ public sealed unsafe class VideoPipelineTests
 
         pipeline.SetDemand(h264: true, jpeg: false);
         Assert.True(frames.TryTake(out _, Patience), "no video");
-        Assert.Equal([true], source.ActiveChanges);
+        Assert.Equal(["on"], source.ActiveChanges);
 
         pipeline.SetDemand(h264: false, jpeg: false);
-        Assert.True(SpinWait.SpinUntil(() => source.ActiveChanges.Count == 2, Patience), "the source was not closed");
-        Assert.Equal([true, false], source.ActiveChanges);
+        Assert.True(SpinWait.SpinUntil(() => source.ActiveChanges.Count == 2, Patience), "the source was not let go");
+        Assert.Equal(["on", "idle"], source.ActiveChanges); // a camera may stay open a moment, in case it is wanted again
 
         // The capture thread may finish the frame it was taking; after that it waits.
         Thread.Sleep(200);
@@ -451,11 +451,11 @@ public sealed unsafe class VideoPipelineTests
         Assert.True(frames.TryTake(out _, Patience), "the H.264 stream stopped");
         Thread.Sleep(300);
         Assert.Equal(reads, source.Captures);
-        Assert.Equal([true, false], source.ActiveChanges); // and it is closed: a camera's light goes off
+        Assert.Equal(["on", "off"], source.ActiveChanges); // and it is closed: a camera's light goes off
 
         pauses.End();
         Assert.True(SpinWait.SpinUntil(() => source.Captures > reads, Patience), "the source was not read again after the pause");
-        Assert.Equal([true, false, true], source.ActiveChanges);
+        Assert.Equal(["on", "off", "on"], source.ActiveChanges);
     }
 
     [FactNeeding(Needs.MediaFoundation)]
@@ -479,11 +479,11 @@ public sealed unsafe class VideoPipelineTests
 
         privacy.PauseCamera(null);
         Assert.True(SpinWait.SpinUntil(() => source.Captures > 0, Patience), "the camera was not read after its pause");
-        Assert.Equal([true], source.ActiveChanges);
+        Assert.Equal(["on"], source.ActiveChanges);
 
         privacy.PauseCamera(PauseReason.Break);
         Assert.True(SpinWait.SpinUntil(() => source.ActiveChanges.Count == 2, Patience), "the camera was not closed for its pause");
-        Assert.Equal([true, false], source.ActiveChanges);
+        Assert.Equal(["on", "off"], source.ActiveChanges);
     }
 
     [FactNeeding(Needs.MediaFoundation)]
@@ -505,7 +505,29 @@ public sealed unsafe class VideoPipelineTests
 
         pipeline.SetDemand(h264: false, jpeg: false, inset: false);
         Assert.True(SpinWait.SpinUntil(() => !inset.Showing, Patience), "the insets still show the camera");
-        Assert.True(SpinWait.SpinUntil(() => source.ActiveChanges.LastOrDefault() == false, Patience), "the camera was not closed");
+        Assert.True(SpinWait.SpinUntil(() => source.ActiveChanges.LastOrDefault() == "idle", Patience), "the camera was not let go");
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void A_camera_let_go_and_then_paused_is_closed_at_once()
+    {
+        // Nobody watches it (it may stay open a moment), then it is paused: its light goes off now.
+        var source = new FakeFrameSource("camera", kind: SourceKind.Camera);
+        var clock = new MediaClock();
+        var privacy = new Privacy(clock);
+        using var pictures = new BlockingCollection<JpegFrame>();
+        using var pipeline = new VideoPipeline(source, TestFrames.Fps, Settings(EncoderPreference.Software), clock, privacy: privacy);
+        pipeline.JpegEncoded += pictures.Add;
+        pipeline.Start();
+
+        pipeline.SetDemand(h264: false, jpeg: true);
+        Assert.True(pictures.TryTake(out _, Patience), "no picture");
+        pipeline.SetDemand(h264: false, jpeg: false);
+        Assert.True(SpinWait.SpinUntil(() => source.ActiveChanges.Count == 2, Patience), "the camera was not let go");
+
+        privacy.PauseCamera(PauseReason.Privacy);
+        Assert.True(SpinWait.SpinUntil(() => source.ActiveChanges.Count == 3, Patience), "the camera was not closed for its pause");
+        Assert.Equal(["on", "idle", "off"], source.ActiveChanges);
     }
 
     private static VideoPipeline StartPipeline(

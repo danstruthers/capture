@@ -11,7 +11,7 @@ namespace Capture.Tests;
 internal unsafe class FakeFrameSource : IFrameSource
 {
     private readonly object _lock = new();
-    private readonly List<bool> _activeChanges = [];
+    private readonly List<string> _activeChanges = [];
     private byte* _pixels;
     private int _captures;
     private volatile bool _available = true;
@@ -64,8 +64,8 @@ internal unsafe class FakeFrameSource : IFrameSource
 
     public int Captures => Volatile.Read(ref _captures);
 
-    /// <summary>Every <see cref="SetActive"/> call, in order.</summary>
-    public IReadOnlyList<bool> ActiveChanges
+    /// <summary>Every <see cref="SetActive"/> and <see cref="SetIdle"/> call, in order: "on", "off" or "idle".</summary>
+    public IReadOnlyList<string> ActiveChanges
     {
         get
         {
@@ -119,7 +119,16 @@ internal unsafe class FakeFrameSource : IFrameSource
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         lock (_lock)
         {
-            _activeChanges.Add(active);
+            _activeChanges.Add(active ? "on" : "off");
+        }
+    }
+
+    public void SetIdle()
+    {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        lock (_lock)
+        {
+            _activeChanges.Add("idle");
         }
     }
 
