@@ -16,7 +16,10 @@ export const tiles = new Map();
 
 class Tile {
   constructor(source) {
-    this.element = el.tileTemplate.content.firstElementChild.cloneNode(true);
+    // Imported, not cloned: a clone of the template's content belongs to the template's own inert
+    // document until it is put in the page, and a browser may refuse to play() a video there without
+    // a click (Brave does), which left a stream brought back from its pop-out black.
+    this.element = document.importNode(el.tileTemplate.content.firstElementChild, true);
     this.element.dataset.source = source.id;
     this.id = source.id;
     this.name = this.element.querySelector('.tile-name');

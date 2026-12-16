@@ -719,6 +719,9 @@ function Test-Popout {
         Use-Page 'main'
         Assert-Eventually "closing the pop-out brings $first back" "!$stats.popouts.includes('$first') && $stats.tiles.includes('$first')" 10
         Assert-Eventually "$first plays in the main window again" "$stats.sources['$first']?.framesPerSecond > 5" 15
+        # Frames decoded are not frames shown: a video element whose play() the browser refused stays
+        # black while its stream's frames go on being decoded.
+        Assert-Eventually "the main window shows $first's picture, not just decodes it" "(v => v && !v.paused && v.currentTime > 0)(document.querySelector(`".tile[data-source='$first'] video`"))" 10
     }
     else {
         Assert-That 'the pop-out window opens' $false 'no page with popout= appeared'

@@ -153,8 +153,11 @@ each playback device (WASAPI loopback) ───► resampler MFT ─┴─► m
   smallest picture (and uncompressed NV12 or YUY2 rather than MJPG when both are offered), so a
   camera is not decoded at 4K only for its video to be scaled down to 720p. The camera is only
   open while its stream is recorded or watched, so its light is off and other programs can use it
-  the rest of the time; each time it is opened, its stream starts with the camera's first picture,
-  not black or a picture from the last time. If it is unplugged or another program holds it, the
+  the rest of the time. When nothing records or watches it any more, it stays open three seconds
+  more, so that a viewer moving it to a window of its own and back, or starting its session over,
+  does not close and open it again; nothing it sees in those seconds is used, and a pause closes
+  it at once. Each time it is opened, its stream starts with the camera's first picture, not
+  black or a picture from the last time. If it is unplugged or another program holds it, the
   stream repeats the last picture, the viewer says why, and the camera is opened again every two
   seconds until it delivers. A change of the camera's frame rate keeps its mode when that still
   fits, and replaces only the encoder, as for the screens; otherwise the camera's stream is set up

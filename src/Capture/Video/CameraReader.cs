@@ -9,13 +9,18 @@ namespace Capture.Video;
 /// <summary>Copies a picture from the camera into <paramref name="destination"/>: top-down BGRX, of the size the reader was started at, rows packed.</summary>
 internal unsafe delegate void CameraPicture(byte* destination);
 
-/// <summary>How soon <see cref="CameraCapturer"/> opens a camera again.</summary>
+/// <summary>How soon <see cref="CameraCapturer"/> opens a camera again, and closes one nobody wants.</summary>
 /// <param name="Retry">After the camera could not be opened, or stopped with an error.</param>
 /// <param name="Stall">How long an open camera may go without a picture (counting from when it was opened) before it is opened again.</param>
-internal sealed record CameraTimings(TimeSpan Retry, TimeSpan Stall)
+/// <param name="KeepOpen">How long a camera nobody wants pictures of for now (<see cref="CameraCapturer.SetIdle"/>) stays open, in case it is wanted again; zero closes it at once.</param>
+internal sealed record CameraTimings(TimeSpan Retry, TimeSpan Stall, TimeSpan KeepOpen = default)
 {
-    /// <summary>Opened again two seconds after a failure; reopened after five seconds without a picture.</summary>
-    public static CameraTimings Default { get; } = new(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
+    /// <summary>
+    /// Opened again two seconds after a failure; reopened after five seconds without a picture; kept
+    /// open three seconds after it is last wanted: a viewer's window moving it to a pop-out and back
+    /// leaves it unwanted for well under a second.
+    /// </summary>
+    public static CameraTimings Default { get; } = new(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(3));
 }
 
 /// <summary>One opening of a camera, as <see cref="CameraCapturer"/> reads it: disposing it lets go of the camera.</summary>

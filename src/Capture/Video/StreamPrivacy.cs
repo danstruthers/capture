@@ -114,9 +114,7 @@ internal sealed unsafe class StreamPrivacy : IDisposable
     {
         ScreenPrivacy? screens = _mask is not null ? _privacy!.Screens : null;
         bool boxesChanged = screens is not null && _mask!.Update(screens, _screen!.View);
-        PauseReason? paused = _pauses?.At(now)
-            ?? (screens is not null ? _mask!.PausedFor(screens) : null)
-            ?? (_source.Kind == SourceKind.Camera ? _privacy?.Camera : null);
+        PauseReason? paused = PausedAt(now, screens);
 
         // The card takes the last picture read when it is first shown, with the boxes over it.
         changed = paused is { } reason
@@ -124,6 +122,18 @@ internal sealed unsafe class StreamPrivacy : IDisposable
             : _card.Hide() | boxesChanged | (_insetPainter?.Refresh() ?? false);
         return paused;
     }
+
+    /// <summary>
+    /// Whether the stream is paused at <paramref name="now"/> (session time), as <see cref="Decide"/>
+    /// would say, without changing what it shows: for a stream nobody watches, whose camera is
+    /// closed at once when it is paused. A screen's boxes are taken as they were last worked out.
+    /// </summary>
+    public bool PausedNow(long now) => PausedAt(now, _mask is not null ? _privacy!.Screens : null) is not null;
+
+    private PauseReason? PausedAt(long now, ScreenPrivacy? screens) =>
+        _pauses?.At(now)
+        ?? (screens is not null ? _mask!.PausedFor(screens) : null)
+        ?? (_source.Kind == SourceKind.Camera ? _privacy?.Camera : null);
 
     /// <summary>
     /// What the stream paints over the picture just read (or shows in its place): the card, or the
