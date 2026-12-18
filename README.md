@@ -1117,8 +1117,8 @@ whose role is `view` is the one to give it.
 A capture client can also be reached through a SIP server such as Kamailio, so that viewers need
 not reach its own address at all. Start it with `--sip capture@10.1.10.39` (`"sip"` in
 `capture.json`): it registers with the SIP server at `10.1.10.39` as the user `capture`, over TCP
-(add `;transport=udp` for UDP, `:5070` for another port), and renews the registration every two
-minutes. For a server that asks for a password, give `--sip-password`, or better the
+(add `;transport=udp` for UDP, `;transport=tls` for TLS, `:5070` for another port), and renews the
+registration every two minutes. For a server that asks for a password, give `--sip-password`, or better the
 `CAPTURE_SIP_PASSWORD` environment variable or `"sipPassword"` in `capture.json`. The log says
 when it is registered, and if it loses the registration.
 
@@ -1143,6 +1143,38 @@ recordings, since those are downloaded from the capture client's own web server,
 need not reach; and it cannot answer a SIP server that asks *it* for a password (it only calls, and
 never registers), so the server has to accept calls from the page without one.
 
+**A SIP server on the internet.** Add `;transport=tls`, as in
+`--sip 675309@voice.example.com;transport=tls` (port 5061 unless given), and everything between the
+capture client and the server is encrypted: SIP goes over TLS, and the sound and video of calls to and from
+phones are SRTP, whose keys are in the SIP. A call that offers them unencrypted is refused (488).
+
+- The server has to prove who it is before it is sent anything, the password included: its
+  certificate must be for the name after the @, in date, and from an authority Windows trusts, as
+  Let's Encrypt is. If not, the capture client does not register, and the log says why. For a
+  server with an authority of its own, give that authority's certificate with `--sip-ca <file>`
+  (`"sipCa"`; a `.crt`, `.cer` or `.pem` file): it is then the only one believed about the SIP server.
+- Nothing has to be opened in the router of the capture PC's network for calls. SIP uses the one
+  connection the capture client makes, and the server has to relay the media (Kamailio with rtpengine, say).
+  So that the router lets in what the server sends, the capture client sends a small packet on each of a
+  call's media as it starts, and every 15 seconds on one that is otherwise idle.
+- A viewer page's video and sound still go directly between the browser and the capture client. On
+  different networks that takes a way through both routers, or a relay (TURN) that the page is given.
+  Start the capture client with `--stun` for either: it finds the capture PC's own address on the
+  internet, which a relay has to be told before it lets anything in from there. Most relays answer
+  STUN themselves, on the same port: `--stun stun:voice.example.com`.
+
+**A relay for the viewer page.** Give it after a `#` at the end of the page's address, which browsers
+do not send to the web server, with the characters in each value encoded as in a query string:
+
+```text
+…/index.html?sip=…&call=…&token=…#relay=turn:voice.example.com:3478&relay-user=<name>&relay-password=<password>
+```
+
+`relay` may be there more than once, for the same relay over UDP and TCP (`?transport=tcp`, with its
+`?` and `=` encoded). The page uses it only when it cannot reach the capture client directly, and
+its pop-outs use it too. Use passwords that expire: whoever has the address has the password. The
+capture client uses no relay itself.
+
 **Phones.** A phone (a desk phone or a softphone) can watch too, through a PBX such as FreeSWITCH
 that bridges its call to the capture client's SIP user, adding the token in an `X-Capture-Token`
 header. The token is best a view-only one (`--view-token`): the PBX decides who may dial, and every
@@ -1165,7 +1197,8 @@ stream's second, live encoder at 1.5 Mbit/s, smaller to suit: a 2560 x 1440 scre
 1280 x 720. It is sent as it comes, with no pacing for the phone's network. It has the stream's H.264 profile, so keep
 `--profile baseline` (the default) for phones, which ask for that; and with `--max-live-encoders 0`
 a phone gets no picture, only the sound. Media go over plain RTP
-between the capture client and the PBX, unencrypted, so keep that on a network you trust. A phone
+between the capture client and the PBX, unencrypted, so keep that on a network you trust; with
+`;transport=tls` they are SRTP. A phone
 counts as a viewer and a client (of the 16) while its call lasts, and the log says who called and
 what they get.
 
@@ -1198,11 +1231,13 @@ Kamailio, say, would add it with `append_hf("X-Capture-Viewer: ...\r\n")`, after
 the caller sent (`remove_hf("X-Capture-Viewer")`).
 
 What the SIP server has to do: accept SIP over WebSocket; reach a WebSocket client (the page), and
-a client behind NAT that registered over TCP (the capture client behind Docker, say), on the
+a client behind NAT that registered over TCP or TLS (the capture client behind Docker, say), on the
 connection each came from, for the rest of the call (for Kamailio, `add_contact_alias()` on their
 requests and replies, and `handle_ruri_alias()` for requests within a call); and keep a TCP
 connection open for at least the two minutes a registration lasts (Kamailio's
-`tcp_connection_lifetime`).
+`tcp_connection_lifetime`). The address it gives for itself in a call (Kamailio's `Record-Route`, which
+`advertise` sets) has to be the one the capture client registered at, port included: holding and
+hanging up go there.
 
 ### The phone
 
@@ -1246,8 +1281,8 @@ client); a number it refuses is said in the window, with the server's reason, af
 announcement it plays (early media is heard). What can be typed: digits, `*` and `#`; spaces,
 dashes, dots and brackets are left out.
 
-The media are plain RTP, as a desk phone's: sound in G.722, G.711 (mu-law or A-law) or Opus, and
-H.264 video (packetization mode 1) from the stream's live encoder at 1.5 Mbit/s, as a phone that
+The media are plain RTP, as a desk phone's, or SRTP with `;transport=tls`: sound in G.722, G.711
+(mu-law or A-law) or Opus, and H.264 video (packetization mode 1) from the stream's live encoder at 1.5 Mbit/s, as a phone that
 watches gets. A call sends the first camera that is on (`--camera`, or switched on from the
 viewer page). With none on, the phone switches one on for the call: the camera used last, else
 the one `--camera` named, else the first connected. It is then on like any camera, so **it is

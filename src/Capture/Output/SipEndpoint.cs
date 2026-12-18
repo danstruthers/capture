@@ -27,7 +27,7 @@ internal interface ISipCall
 /// watch without reaching the capture client's web server.
 /// </para>
 /// <para>
-/// A phone calls, through a PBX such as FreeSWITCH, with an offer of plain RTP sound
+/// A phone calls, through a PBX such as FreeSWITCH, with an offer of RTP sound
 /// (<see cref="SipPhoneCall"/>): it hears the sound and, if it takes H.264, sees one stream.
 /// </para>
 /// <para>
@@ -45,7 +45,10 @@ internal interface ISipCall
 /// <para>
 /// Registration is over one TCP connection (unless the account says UDP), which the SIP server
 /// sends calls back on, so neither NAT nor Docker in between stops them. It is renewed every
-/// <see cref="RegistrationSeconds"/>, and retried while the server cannot be reached.
+/// <see cref="RegistrationSeconds"/>, and retried while the server cannot be reached. An account
+/// may say TLS instead, for a server on the internet: the connection is then made only to a server
+/// whose certificate is trusted (<see cref="SipServerTrust"/>), and phones' calls have to be SRTP
+/// (<see cref="SipMedia"/>).
 /// </para>
 /// </summary>
 internal sealed class SipEndpoint : IDisposable
@@ -80,21 +83,26 @@ internal sealed class SipEndpoint : IDisposable
     private readonly SipAccount _account;
     private readonly StreamServer _server;
     private readonly SIPTransport _transport = new();
+    private readonly SipServerTrust? _trust; // over TLS
     private readonly SIPRegistrationUserAgent _registration;
     private readonly ConcurrentDictionary<ISipCall, byte> _calls = new();
     private volatile bool _disposed;
     private int _registered; // 1 while registered, so that each change is logged once
 
-    /// <param name="account">Who to register as, and where.</param>
+    /// <param name="account">Who to register as, and where. Throws <see cref="ArgumentException"/> if its <see cref="SipAccount.AuthorityFile"/> cannot be used.</param>
     /// <param name="server">The server whose viewers callers become.</param>
     public SipEndpoint(SipAccount account, StreamServer server)
     {
         _account = account;
         _server = server;
         IPAddress any = account.IsIPv6 ? IPAddress.IPv6Any : IPAddress.Any;
-        _transport.AddSIPChannel(account.Transport == SipTransportKind.Udp
-            ? new SIPUDPChannel(new IPEndPoint(any, 0))
-            : new SIPTCPChannel(new IPEndPoint(any, 0)));
+        _trust = account.Transport == SipTransportKind.Tls ? new SipServerTrust(account) : null;
+        _transport.AddSIPChannel(account.Transport switch
+        {
+            SipTransportKind.Udp => new SIPUDPChannel(new IPEndPoint(any, 0)),
+            SipTransportKind.Tls => new SIPTLSChannel(new IPEndPoint(any, 0), remoteCertificateValidation: _trust!.Accept), // takes no connections, only makes its own
+            _ => new SIPTCPChannel(new IPEndPoint(any, 0)),
+        });
         _transport.SIPTransportRequestReceived += OnRequest;
 
         _registration = new SIPRegistrationUserAgent(
@@ -121,6 +129,9 @@ internal sealed class SipEndpoint : IDisposable
 
     /// <summary>The capture client's phone, on the account's number.</summary>
     public PhoneLine Line { get; }
+
+    /// <summary>Why the SIP server's certificate was refused (over TLS), so that it was sent nothing; null if it was not.</summary>
+    public string? CertificateProblem => _trust?.Problem;
 
     /// <summary>Calls in progress: for tests.</summary>
     internal int CallCount => _calls.Count;
@@ -159,6 +170,7 @@ internal sealed class SipEndpoint : IDisposable
         }
 
         _transport.Shutdown();
+        _trust?.Dispose();
     }
 
     /// <summary>For a call: it is over.</summary>
@@ -224,7 +236,7 @@ internal sealed class SipEndpoint : IDisposable
 
     /// <summary>
     /// Whether a request came from the SIP server: from its address and port, over the transport
-    /// registered on. Over TCP that is the connection the capture client registered on, which the
+    /// registered on. Over TCP and TLS that is the connection the capture client registered on, which the
     /// server sends calls back on.
     /// </summary>
     private bool FromServer(SIPEndPoint remote) => IsServer(remote, _account, ResolveServer);
@@ -232,7 +244,12 @@ internal sealed class SipEndpoint : IDisposable
     /// <summary>Whether <paramref name="remote"/> is <paramref name="account"/>'s server, whose name <paramref name="resolve"/> gives the addresses of.</summary>
     internal static bool IsServer(SIPEndPoint remote, SipAccount account, Func<string, IPAddress[]> resolve)
     {
-        SIPProtocolsEnum protocol = account.Transport == SipTransportKind.Udp ? SIPProtocolsEnum.udp : SIPProtocolsEnum.tcp;
+        SIPProtocolsEnum protocol = account.Transport switch
+        {
+            SipTransportKind.Udp => SIPProtocolsEnum.udp,
+            SipTransportKind.Tls => SIPProtocolsEnum.tls,
+            _ => SIPProtocolsEnum.tcp,
+        };
         if (remote.Protocol != protocol || remote.Port != account.Port || remote.Address is null)
         {
             return false;
@@ -265,10 +282,13 @@ internal sealed class SipEndpoint : IDisposable
         }
 
         bool viewerPage = OffersDataChannel(invite.Body);
-        if (!viewerPage && !OffersPlainAudio(invite.Body))
+        if (!viewerPage && !SipMedia.OffersSound(invite.Body, _account.Encrypted))
         {
-            AppLog.Warn($"Refused a SIP call from {caller}: it offered neither a WebRTC data channel (a viewer page) nor plain RTP sound (a phone).");
-            await Reply(invite, SIPResponseStatusCodesEnum.NotAcceptableHere, "Only viewer pages and phones can call");
+            bool plain = _account.Encrypted && SipMedia.OffersSound(invite.Body, encrypted: false);
+            AppLog.Warn(plain
+                ? $"Refused a SIP call from {caller}: its sound was not encrypted, which calls over TLS have to be (SRTP)."
+                : $"Refused a SIP call from {caller}: it offered neither a WebRTC data channel (a viewer page) nor {(_account.Encrypted ? "SRTP" : "plain RTP")} sound (a phone).");
+            await Reply(invite, SIPResponseStatusCodesEnum.NotAcceptableHere, plain ? "Calls here have to be encrypted (SRTP)" : "Only viewer pages and phones can call");
             return;
         }
 
@@ -301,7 +321,7 @@ internal sealed class SipEndpoint : IDisposable
         else
         {
             SipViewerCall.ParseQuery(query).TryGetValue("select", out string? select);
-            var call = new SipPhoneCall(this, _server, _transport, invite, who, select, caller, viewer);
+            var call = new SipPhoneCall(this, _server, _transport, invite, who, select, caller, viewer, _account.Encrypted);
             _calls[call] = 0;
             await call.AnswerAsync();
         }
@@ -342,24 +362,6 @@ internal sealed class SipEndpoint : IDisposable
         try
         {
             return SDP.ParseSDPDescription(sdp).Media.Any(media => media.Media == SDPMediaTypesEnum.application && media.Transport.Contains("SCTP", StringComparison.OrdinalIgnoreCase));
-        }
-        catch (Exception)
-        {
-            return false;
-        }
-    }
-
-    /// <summary>Whether an INVITE's SDP offers sound over plain RTP (RTP/AVP), as a phone's does, through FreeSWITCH.</summary>
-    internal static bool OffersPlainAudio(string? sdp)
-    {
-        if (string.IsNullOrEmpty(sdp))
-        {
-            return false;
-        }
-
-        try
-        {
-            return SDP.ParseSDPDescription(sdp).Media.Any(media => media.Media == SDPMediaTypesEnum.audio && media.Port != 0 && media.Transport.Trim().Equals("RTP/AVP", StringComparison.OrdinalIgnoreCase));
         }
         catch (Exception)
         {

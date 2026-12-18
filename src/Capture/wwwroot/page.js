@@ -8,6 +8,7 @@
 //   ?token=...            the token of the capture client (that served the page, or that ?call= calls)
 //   ?sip=ws://host:port/  the WebSocket of a SIP server through which to call the capture client,
 //   &call=<user>          as this SIP user (its --sip); connects on load (see sip-socket.js)
+//   #relay=turn:...       the relay its connections may go through (see relay.js)
 
 import { VIDEO_MODE } from './protocol.js';
 

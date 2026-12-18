@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Security.Cryptography.X509Certificates;
 using Capture.Output;
 using SIPSorcery.Net;
 using SIPSorcery.SIP;
@@ -29,21 +30,56 @@ internal static class SipTesting
             Thread.Sleep(20);
         }
     }
+
+    /// <summary>A stand-in's media: plain RTP, or SRTP with its keys in the SDP (RTP/SAVP and a=crypto) and nothing else.</summary>
+    public static RTPSession Media(bool encrypted, IPAddress? bind = null) => new(new RtpSessionConfig
+    {
+        RtpSecureMediaOption = encrypted ? RtpSecureMediaOptionEnum.SdpCryptoNegotiation : RtpSecureMediaOptionEnum.None,
+        BindAddress = bind,
+    });
+}
+
+/// <summary>The datagrams that come to a medium's port, whatever they hold: a media session passes on only what it can make sense of.</summary>
+internal sealed class Datagrams
+{
+    private readonly ConcurrentDictionary<SDPMediaTypesEnum, ConcurrentQueue<byte[]>> _came = new();
+
+    public Datagrams(RTPSession session)
+    {
+        foreach (MediaStream? stream in new MediaStream?[] { session.AudioStream, session.VideoStream })
+        {
+            if (stream?.GetRTPChannel() is { } channel)
+            {
+                ConcurrentQueue<byte[]> came = _came.GetOrAdd(stream.MediaType, _ => new());
+                channel.OnRTPDataReceived += (_, _, data) => came.Enqueue(data);
+            }
+        }
+    }
+
+    /// <summary>Those that came for <paramref name="media"/> so far, in order.</summary>
+    public IReadOnlyList<byte[]> For(SDPMediaTypesEnum media) => _came.TryGetValue(media, out ConcurrentQueue<byte[]>? came) ? [.. came] : [];
 }
 
 /// <summary>
-/// A SIP server in Kamailio's place, on 127.0.0.1 over TCP: it takes any REGISTER, and keeps
-/// the connection it came on, along which calls are sent to the capture client. A call the
-/// capture client places comes to <see cref="Invites"/>, if a test is taking them.
+/// A SIP server in Kamailio's place, on 127.0.0.1 over TCP, or over TLS if it is given a
+/// certificate: it takes any REGISTER, and keeps the connection it came on, along which calls are
+/// sent to the capture client. A call the capture client places comes to <see cref="Invites"/>, if
+/// a test is taking them.
 /// </summary>
 internal sealed class StandInRegistrar : IDisposable
 {
-    public StandInRegistrar()
+    private int _requests;
+
+    /// <param name="certificate">The server's certificate, with its private key, to serve SIP over TLS with; null for TCP.</param>
+    public StandInRegistrar(X509Certificate2? certificate = null)
     {
         Port = TestStreamServers.FreePort();
-        Transport.AddSIPChannel(new SIPTCPChannel(new IPEndPoint(IPAddress.Loopback, Port)));
+        IsSecure = certificate is not null;
+        var address = new IPEndPoint(IPAddress.Loopback, Port);
+        Transport.AddSIPChannel(certificate is null ? new SIPTCPChannel(address) : new SIPTLSChannel(certificate, address));
         Transport.SIPTransportRequestReceived += async (_, remote, request) =>
         {
+            Interlocked.Increment(ref _requests);
             if (request.Method == SIPMethodsEnum.REGISTER)
             {
                 SIPResponse ok = SIPResponse.GetResponse(request, SIPResponseStatusCodesEnum.Ok, null);
@@ -64,6 +100,12 @@ internal sealed class StandInRegistrar : IDisposable
 
     public int Port { get; }
 
+    /// <summary>Whether it serves SIP over TLS: the phones behind it then have SRTP, unless told otherwise.</summary>
+    public bool IsSecure { get; }
+
+    /// <summary>How many requests have come.</summary>
+    public int Requests => _requests;
+
     /// <summary>Where the capture client registered from: the connection calls go along.</summary>
     public SIPEndPoint? Registered { get; private set; }
 
@@ -77,21 +119,24 @@ internal sealed class StandInRegistrar : IDisposable
 }
 
 /// <summary>
-/// A phone in FreeSWITCH's place: plain RTP with G.711 sound (or another codec) and, unless told
-/// not to, H.264 video, each both ways. It calls the capture client through the registrar.
+/// A phone in FreeSWITCH's place: plain RTP (SRTP behind a registrar with TLS, unless told
+/// otherwise) with G.711 sound (or another codec) and, unless told not to, H.264 video, each both
+/// ways. It calls the capture client through the registrar.
 /// </summary>
 internal sealed class StandInPhone : IDisposable
 {
-    private readonly RTPSession _session = new(false, false, false, IPAddress.Loopback);
+    private readonly RTPSession _session;
     private readonly SIPUserAgent _agent;
     private readonly BlockingCollection<(SDPMediaTypesEnum Media, RTPPacket Packet)> _packets = [];
     private readonly string _from;
 
     /// <param name="from">The phone's number: the user of its SIP address, in the call's From header.</param>
     /// <param name="audio">The one audio codec it offers: G.711 mu-law unless given.</param>
-    public StandInPhone(StandInRegistrar registrar, bool video = true, string from = "400999", SDPWellKnownMediaFormatsEnum audio = SDPWellKnownMediaFormatsEnum.PCMU)
+    /// <param name="encrypted">Whether its media are SRTP: as the registrar has TLS unless given.</param>
+    public StandInPhone(StandInRegistrar registrar, bool video = true, string from = "400999", SDPWellKnownMediaFormatsEnum audio = SDPWellKnownMediaFormatsEnum.PCMU, bool? encrypted = null)
     {
         _from = from;
+        _session = SipTesting.Media(encrypted ?? registrar.IsSecure, IPAddress.Loopback);
         _agent = new SIPUserAgent(registrar.Transport, registrar.Registered);
         _agent.ClientCallFailed += (_, error, response) =>
         {
@@ -110,7 +155,11 @@ internal sealed class StandInPhone : IDisposable
         }
 
         _session.OnRtpPacketReceived += (_, media, packet) => _packets.Add((media, packet));
+        Datagrams = new Datagrams(_session);
     }
+
+    /// <summary>Everything that came to its media ports.</summary>
+    public Datagrams Datagrams { get; }
 
     public string? Failure { get; private set; }
 
@@ -147,9 +196,9 @@ internal sealed class StandInPhone : IDisposable
     public RTPPacket NextPacket(SDPMediaTypesEnum media)
     {
         DateTime deadline = DateTime.UtcNow + TestTimeouts.Patience;
-        while (_packets.TryTake(out (SDPMediaTypesEnum Media, RTPPacket Packet) received, TimeSpan.FromMilliseconds(200)) || DateTime.UtcNow < deadline)
+        while (DateTime.UtcNow < deadline) // also while the other medium's packets come
         {
-            if (received.Packet is not null && received.Media == media)
+            if (_packets.TryTake(out (SDPMediaTypesEnum Media, RTPPacket Packet) received, TimeSpan.FromMilliseconds(200)) && received.Media == media)
             {
                 return received.Packet;
             }
@@ -220,8 +269,8 @@ internal sealed class StandInPhone : IDisposable
 /// <summary>
 /// The far end of a call the capture client places, behind the registrar as a PBX would be: the
 /// server challenges the call first (407, as Kamailio does) unless told not to, then hands it to a
-/// SIPSorcery callee with plain RTP G.711 sound and H.264 video, which the test makes ring, play
-/// early media, answer or refuse.
+/// SIPSorcery callee with G.711 sound and H.264 video (plain RTP, or SRTP behind a registrar with
+/// TLS), which the test makes ring, play early media, answer or refuse.
 /// </summary>
 internal sealed class StandInCallee : IDisposable
 {
@@ -230,7 +279,7 @@ internal sealed class StandInCallee : IDisposable
 
     private readonly StandInRegistrar _registrar;
     private readonly bool _challenge;
-    private readonly RTPSession _session = new(false, false, false); // on every address: the capture client offers its own on the network, as it would to a PBX elsewhere
+    private readonly RTPSession _session; // on every address: the capture client offers its own on the network, as it would to a PBX elsewhere
     private readonly SIPUserAgent _agent;
     private readonly BlockingCollection<(SDPMediaTypesEnum Media, RTPPacket Packet)> _packets = [];
     private readonly TaskCompletionSource<SIPServerUserAgent> _call = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -239,6 +288,7 @@ internal sealed class StandInCallee : IDisposable
     public StandInCallee(StandInRegistrar registrar, bool challenge = true, bool video = true)
     {
         _registrar = registrar;
+        _session = SipTesting.Media(registrar.IsSecure);
         _challenge = challenge;
         _agent = new SIPUserAgent(registrar.Transport, null);
         _agent.OnCallHungup += _ => HungUp = true;
@@ -253,8 +303,12 @@ internal sealed class StandInCallee : IDisposable
         }
 
         _session.OnRtpPacketReceived += (_, media, packet) => _packets.Add((media, packet));
+        Datagrams = new Datagrams(_session);
         registrar.Invites = Take;
     }
+
+    /// <summary>Everything that came to its media ports.</summary>
+    public Datagrams Datagrams { get; }
 
     /// <summary>The INVITE that got through the challenge, once it has.</summary>
     public SIPRequest? Invite { get; private set; }
@@ -290,7 +344,7 @@ internal sealed class StandInCallee : IDisposable
     {
         SIPServerUserAgent call = Arrived();
         Assert.Equal(SetDescriptionResultEnum.OK, _session.SetRemoteDescription(SdpType.offer, Offer!));
-        SDP answer = _session.CreateAnswer(null);
+        SDP answer = _session.CreateAnswer(IPAddress.Loopback);
         call.Progress(SIPResponseStatusCodesEnum.SessionProgress, null, null, SDP.SDP_MIME_CONTENTTYPE, answer.ToString());
         _session.Start().GetAwaiter().GetResult();
     }
@@ -310,9 +364,9 @@ internal sealed class StandInCallee : IDisposable
     public RTPPacket NextPacket(SDPMediaTypesEnum media)
     {
         DateTime deadline = DateTime.UtcNow + TestTimeouts.Patience;
-        while (_packets.TryTake(out (SDPMediaTypesEnum Media, RTPPacket Packet) received, TimeSpan.FromMilliseconds(200)) || DateTime.UtcNow < deadline)
+        while (DateTime.UtcNow < deadline) // also while the other medium's packets come
         {
-            if (received.Packet is not null && received.Media == media)
+            if (_packets.TryTake(out (SDPMediaTypesEnum Media, RTPPacket Packet) received, TimeSpan.FromMilliseconds(200)) && received.Media == media)
             {
                 return received.Packet;
             }
@@ -380,6 +434,9 @@ internal sealed class StandInCallee : IDisposable
             return;
         }
 
+        // As FreeSWITCH does by default, without acknowledged provisional responses (100rel): SIPSorcery
+        // does not send a second one, the 183, once the first, its 180, was acknowledged.
+        invite.Header.SupportedExtensions.Clear();
         Invite = invite;
         _call.TrySetResult(_agent.AcceptCall(invite));
     }

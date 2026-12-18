@@ -106,6 +106,15 @@ unknown fields and message types in JSON.
 
 ## Over a SIP call
 
+SIP goes over TCP, UDP or TLS (`--sip …;transport=tls`). What follows is the same over each, except
+that over TLS a phone's media are SRTP instead of plain RTP: every medium offered has to be
+`RTP/SAVP` with its key in the SDP (`a=crypto`, RFC 4568, `AES_CM_128_HMAC_SHA1_80` or `_32`), and
+is answered, or offered by the capture client, the same way; another offer gets `488`. The
+capture client then also sends, as a call's media start (every second for the first five) and on each medium
+it has sent nothing on for 15 seconds, an RTP packet with a payload type neither side has agreed on, or,
+where it may send no RTP, the four bytes `CR LF CR LF`: they keep the way open through routers (RFC 6263)
+and are to be ignored.
+
 A client can also reach a capture client registered with a SIP server (`--sip`) by calling its SIP
 user, through that server, instead of opening the WebSocket. The INVITE's SDP offers one WebRTC
 data channel (`m=application … UDP/DTLS/SCTP webrtc-datachannel`) and no other media, with all its
@@ -113,7 +122,9 @@ ICE candidates in the offer: the call has no way to send candidates found later.
 an `X-Capture-Token` header, and what would be the rest of the WebSocket address's query string
 (`select`, `audio`, `video`) in `X-Capture-Query`, as in `X-Capture-Query: select=screen2&audio=0`.
 
-The capture client answers `200` with its side of the connection, its candidates in the SDP. Or it
+The capture client answers `200` with its side of the connection, its candidates in the SDP. With
+`--stun`, it first waits for the address the STUN server sees it at, 3 seconds at most: a client that
+comes through a relay (TURN) reaches it at no other. Or it
 refuses the call before answering, with the reason phrase written for the person: `403` without
 one of its tokens, `486` when it has as many clients as it takes, `488` for an offer without a data
 channel (without one, a phone's plain RTP offer: below). With `--sip-trust`, a call from the server without the header is let in to watch (the SIP server has decided it may call) if it offers a data channel or carries `X-Capture-Watch: 1`; any other is a call to the capture client's own phone, which rings (below). Any INVITE or OPTIONS that does not come from the server, from its address and port over the transport registered on, is refused with `403`. Such a server can name the caller, for the person at the capture PC, in an `X-Capture-Viewer` header: a display string, percent-encoded UTF-8 in the characters `encodeURIComponent` leaves (`A-Z a-z 0-9 - _ . ! ~ * ' ( )` and `%`), as in `X-Capture-Viewer: Front%20desk%20(400001)`. The capture client decodes it and reads nothing else into it. It ignores the header without `--sip-trust`, and when it is empty, malformed (another character, a `%` without two hex digits, bytes that are not UTF-8), longer than 4096 characters, or there is more than one; the caller is then named by the user of its From address, or else "Someone". The name is shown as plain text, on one line, at most 100 characters. Once the client opens a data channel labelled `viewer` on the answered call, everything

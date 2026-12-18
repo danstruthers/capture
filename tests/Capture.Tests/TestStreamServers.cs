@@ -21,6 +21,7 @@ internal sealed class TestStreamServers : IDisposable
     /// <param name="congestion">How WebRTC sessions cope with slow networks; as they do unless given.</param>
     /// <param name="talkBack">Where what viewers and phones send back would be played and shown; kept and forgotten unless given.</param>
     /// <param name="phone">What the capture client's phone plays, shows and listens with; nothing unless given.</param>
+    /// <param name="stun">The STUN server (--stun), if there is one.</param>
     public StreamServer Create(
         string? token = null,
         bool remoteControl = true,
@@ -35,9 +36,10 @@ internal sealed class TestStreamServers : IDisposable
         PeopleFile? people = null,
         CongestionSettings? congestion = null,
         ITalkBackOutput? talkBack = null,
-        PhoneDevices? phone = null)
+        PhoneDevices? phone = null,
+        string? stun = null)
     {
-        var settings = new StreamSettings(IPAddress.Loopback, port, allowedOrigins ?? [], null, H264Profile.Baseline, remoteControl, token, viewToken, certificate, people, congestion);
+        var settings = new StreamSettings(IPAddress.Loopback, port, allowedOrigins ?? [], stun, H264Profile.Baseline, remoteControl, token, viewToken, certificate, people, congestion);
         var server = new StreamServer(settings, control ?? new FakeRemoteControl(), StreamingState.Streaming, mode, hasAudio)
         {
             StuckSendLimit = stuckSendLimit ?? TimeSpan.FromSeconds(10),

@@ -34,15 +34,19 @@ public sealed class SipEndpointTests : IDisposable
     }
 
     [Theory]
-    [InlineData("capture@10.1.10.39", "capture", "10.1.10.39", 5060, false)]
-    [InlineData("sip:600123@sip.example.com:5070", "600123", "sip.example.com", 5070, false)]
-    [InlineData("pc-7@10.0.0.2;transport=udp", "pc-7", "10.0.0.2", 5060, true)]
-    [InlineData("capture@[fd00::1]:5062;transport=TCP", "capture", "fd00::1", 5062, false)]
-    public void An_account_is_a_user_at_a_server_over_tcp_unless_told_udp(string text, string user, string host, int port, bool udp)
+    [InlineData("capture@10.1.10.39", "capture", "10.1.10.39", 5060, "Tcp")]
+    [InlineData("sip:600123@sip.example.com:5070", "600123", "sip.example.com", 5070, "Tcp")]
+    [InlineData("pc-7@10.0.0.2;transport=udp", "pc-7", "10.0.0.2", 5060, "Udp")]
+    [InlineData("capture@[fd00::1]:5062;transport=TCP", "capture", "fd00::1", 5062, "Tcp")]
+    [InlineData("600123@sip.example.com;transport=tls", "600123", "sip.example.com", 5061, "Tls")]
+    [InlineData("sip:600123@sip.example.com:9061;transport=TLS", "600123", "sip.example.com", 9061, "Tls")]
+    [InlineData("600123@[fd00::1];transport=tls", "600123", "fd00::1", 5061, "Tls")]
+    public void An_account_is_a_user_at_a_server_over_tcp_unless_told_udp_or_tls(string text, string user, string host, int port, string transport)
     {
         SipAccount account = SipAccount.Parse(text);
-        Assert.Equal(new SipAccount(user, host, port, udp ? SipTransportKind.Udp : SipTransportKind.Tcp), account);
+        Assert.Equal(new SipAccount(user, host, port, Enum.Parse<SipTransportKind>(transport)), account);
         Assert.Equal(host.Contains(':'), account.IsIPv6);
+        Assert.Equal(transport == "Tls", account.Encrypted);
     }
 
     [Theory]
@@ -52,7 +56,7 @@ public sealed class SipEndpointTests : IDisposable
     [InlineData("capture@", "not a host name")]
     [InlineData("capture@10.1.10.39:0", "the port")]
     [InlineData("capture@10.1.10.39:x", "the port")]
-    [InlineData("capture@10.1.10.39;transport=tls", "transport=udp")]
+    [InlineData("capture@10.1.10.39;transport=sctp", "transport=tls")]
     [InlineData("capture@[fd00::1", "IPv6 address")]
     public void An_account_with_a_mistake_says_what_it_is(string text, string mistake)
     {
@@ -66,6 +70,10 @@ public sealed class SipEndpointTests : IDisposable
         SipAccount account = SipAccount.Parse("capture@[fd00::1]:5062;transport=udp");
         Assert.Equal("sip:capture@[fd00::1]:5062", account.AddressOfRecord);
         Assert.Equal("[fd00::1]:5062;transport=udp", account.Server);
+
+        account = SipAccount.Parse("600123@sip.example.com;transport=tls");
+        Assert.Equal("sip:600123@sip.example.com:5061", account.AddressOfRecord);
+        Assert.Equal("sip.example.com:5061;transport=tls", account.Server);
     }
 
     [Fact]
@@ -104,6 +112,39 @@ public sealed class SipEndpointTests : IDisposable
 
         caller.HangUp();
         WaitUntil(() => server.ClientCount == 0 && endpoint.CallCount == 0, "the viewer to leave once the page hung up");
+    }
+
+    [Fact]
+    public void A_viewer_page_is_told_the_address_the_stun_server_sees_however_long_it_took_to_ask()
+    {
+        // SIP has no way to send an address found later, and a relay (TURN) the page goes through lets
+        // in only the addresses it was told: this PC's own on the internet has to be in the answer.
+        using var stun = new StandInStunServer(answersAfter: TimeSpan.FromMilliseconds(500));
+        StreamServer server = _servers.Create(token: Token, mode: Capture.Output.VideoMode.H264, stun: stun.Url);
+        using var endpoint = Start(server);
+
+        using var caller = new StandInCaller(_registrar);
+        Assert.True(caller.Call(token: Token), caller.Failure);
+        Assert.Contains($"{StandInStunServer.Mapped.Address} {StandInStunServer.Mapped.Port} typ srflx", caller.Answer, StringComparison.Ordinal);
+        Assert.Contains("typ host", caller.Answer, StringComparison.Ordinal);
+        caller.NextOfType("state");
+    }
+
+    [Fact]
+    public void A_stun_server_that_never_answers_holds_up_a_viewer_page_only_for_a_moment()
+    {
+        using var stun = new StandInStunServer(answersAfter: null);
+        StreamServer server = _servers.Create(token: Token, mode: Capture.Output.VideoMode.H264, stun: stun.Url);
+        using var endpoint = Start(server);
+
+        using var caller = new StandInCaller(_registrar);
+        long started = Environment.TickCount64;
+        Assert.True(caller.Call(token: Token), caller.Failure);
+        long took = Environment.TickCount64 - started;
+        Assert.True(stun.Requests > 0, "The STUN server was never asked.");
+        Assert.InRange(took, SipViewerCall.StunPatience.TotalMilliseconds - 100, TestTimeouts.Patience.TotalMilliseconds);
+        Assert.DoesNotContain("typ srflx", caller.Answer, StringComparison.Ordinal);
+        caller.NextOfType("state");
     }
 
     [Fact]
@@ -455,6 +496,10 @@ public sealed class SipEndpointTests : IDisposable
         Assert.False(SipEndpoint.IsServer(new SIPEndPoint(SIPProtocolsEnum.udp, IPAddress.Parse("10.0.0.2"), 5060), account, resolve));
         Assert.False(SipEndpoint.IsServer(new SIPEndPoint(SIPProtocolsEnum.tcp, IPAddress.Parse("10.0.0.3"), 5060), account, resolve));
         Assert.False(SipEndpoint.IsServer(new SIPEndPoint(SIPProtocolsEnum.tcp, IPAddress.Parse("10.0.0.2"), 5060), account, _ => throw new System.Net.Sockets.SocketException()));
+
+        SipAccount overTls = account with { Port = 5061, Transport = SipTransportKind.Tls };
+        Assert.True(SipEndpoint.IsServer(new SIPEndPoint(SIPProtocolsEnum.tls, IPAddress.Parse("10.0.0.2"), 5061), overTls, resolve));
+        Assert.False(SipEndpoint.IsServer(new SIPEndPoint(SIPProtocolsEnum.tcp, IPAddress.Parse("10.0.0.2"), 5061), overTls, resolve));
     }
 
     private StreamServer Server() => _servers.Create(token: Token, mode: Capture.Output.VideoMode.H264);
@@ -501,6 +546,9 @@ public sealed class SipEndpointTests : IDisposable
         public SIPResponseStatusCodesEnum? FailureStatus { get; private set; }
 
         public bool HungUp { get; private set; }
+
+        /// <summary>The capture client's answer (SDP), once the call was answered.</summary>
+        public string Answer => _peer.remoteDescription.sdp.ToString();
 
         /// <summary>Calls the capture client; true once answered with its channel open, false if refused.</summary>
         /// <param name="viewer">What the server would name the page's user in <see cref="SipEndpoint.ViewerHeader"/>, as it is sent; null for no header.</param>

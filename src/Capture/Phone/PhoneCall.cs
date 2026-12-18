@@ -11,8 +11,8 @@ namespace Capture.Phone;
 
 /// <summary>
 /// One call of the capture client's phone (<see cref="PhoneLine"/>), either way, through the SIP
-/// server: plain RTP, as desk phones and FreeSWITCH have it, with sound both ways and H.264 video
-/// both ways. What the other side sends goes to its <see cref="CallerFeed"/>, to be played and
+/// server: RTP, as desk phones and FreeSWITCH have it (SRTP for an account reached over TLS: see
+/// <see cref="SipMedia"/>), with sound both ways and H.264 video both ways. What the other side sends goes to its <see cref="CallerFeed"/>, to be played and
 /// shown at this PC (never recorded: see <see cref="CallerPlayback"/>); what is sent is the
 /// microphone (<see cref="SendAudio"/>) and the video of one stream from its live encoder
 /// (<see cref="SendVideo"/>), as a phone that watches gets it.
@@ -34,7 +34,7 @@ internal sealed class PhoneCall
 
     private readonly PhoneLine _line;
     private readonly SIPUserAgent _agent;
-    private readonly RTPSession _session = new(false, false, false); // no multiplexing (a port for each), no SRTP: as desk phones
+    private readonly RTPSession _session;
     private readonly object _lock = new();
     private readonly object _sendLock = new();
     private readonly PhoneAudioEncoder _encoder = new();
@@ -53,8 +53,14 @@ internal sealed class PhoneCall
     private int _ended;
     private Task _keys = Task.CompletedTask; // under _sendLock: the keys sent so far, one after another
 
-    private PhoneCall(PhoneLine line, SIPTransport transport, PhoneCallInfo info, CallerFeed feed)
+    private PhoneCall(PhoneLine line, SIPTransport transport, PhoneCallInfo info, CallerFeed feed, bool encrypted)
     {
+        _session = SipMedia.Session(encrypted);
+        if (encrypted)
+        {
+            _ = new SipKeepAlive(_session, _sendLock); // which ends with the session
+        }
+
         _line = line;
         _info = info;
         _feed = feed;
@@ -115,9 +121,10 @@ internal sealed class PhoneCall
     ];
 
     /// <summary>A call to this PC, not ringing yet: <see cref="Ring"/> rings it.</summary>
-    public static PhoneCall Incoming(PhoneLine line, SIPTransport transport, SIPRequest invite, PhoneCallInfo info, CallerFeed feed)
+    /// <param name="encrypted">Whether its media are SRTP, as its offer has them (<see cref="SipAccount.Encrypted"/>).</param>
+    public static PhoneCall Incoming(PhoneLine line, SIPTransport transport, SIPRequest invite, PhoneCallInfo info, CallerFeed feed, bool encrypted)
     {
-        var call = new PhoneCall(line, transport, info, feed);
+        var call = new PhoneCall(line, transport, info, feed, encrypted);
         SIPServerUserAgent incoming = call._agent.AcceptCall(invite);
         call._incoming = incoming;
         incoming.CallCancelled += (_, _) => call.End("missed");
@@ -125,7 +132,8 @@ internal sealed class PhoneCall
     }
 
     /// <summary>A call from this PC, not placed yet: <see cref="Place"/> places it.</summary>
-    public static PhoneCall Outgoing(PhoneLine line, SIPTransport transport, PhoneCallInfo info, CallerFeed feed) => new(line, transport, info, feed);
+    /// <param name="encrypted">Whether it offers SRTP, and nothing else (<see cref="SipAccount.Encrypted"/>).</param>
+    public static PhoneCall Outgoing(PhoneLine line, SIPTransport transport, PhoneCallInfo info, CallerFeed feed, bool encrypted) => new(line, transport, info, feed, encrypted);
 
     /// <summary>Tells the caller that it rings (180 Ringing).</summary>
     public void Ring()

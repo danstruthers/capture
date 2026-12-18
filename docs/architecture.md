@@ -579,7 +579,10 @@ folder or a share never loads an SDK.
 `SipEndpoint` (owned by `StreamServer`, started and disposed with it) is a SIPSorcery user agent:
 it registers with the SIP server (`SIPRegistrationUserAgent`, every 120 s, retrying while the server
 cannot be reached) over one TCP connection, which the server sends calls back on, so NAT or Docker
-in between does not stop them. A call whose offer has a WebRTC data channel is a viewer page's. It
+in between does not stop them. Over TLS the connection is a `SIPTLSChannel` that takes none of its
+own, and `SipServerTrust` checks the server's certificate before anything is sent: Windows' verdict, or with
+`--sip-ca` a chain to that file's authorities alone (`X509ChainTrustMode.CustomRootTrust`), and always the
+name and the dates. A call whose offer has a WebRTC data channel is a viewer page's. It
 is checked as a WebSocket is (`StreamServer.Admit`: the token from `X-Capture-Token`) before it is
 answered, and refused with a SIP status that carries the reason. With `--sip-trust` (`SipAccount.TrustsServer`) a call without that header is `ClientIdentity.SipServer`, watch-only, which `StreamServer.Open` takes in place of a token's identity; and `OnRequest` refuses (403) an INVITE or OPTIONS that is not from the server (`SipEndpoint.IsServer`: its address, resolved if a name, its port and the transport registered on, which over TCP is the registration's own connection), since that would skip the server's checks. Then `SipViewerCall` answers it
 with an `RTCPeerConnection` of its own, through a `SIPUserAgent` for that call.
@@ -595,7 +598,8 @@ viewer let go (whose socket's `Disconnect` ends the call) closes the viewer, han
 connection.
 
 A call that offers plain RTP sound (`RTP/AVP`) instead is a phone's, as FreeSWITCH bridges one:
-`SipPhoneCall` answers it with a SIPSorcery `RTPSession` (no ICE, no DTLS), with the viewers' audio
+`SipPhoneCall` answers it with a SIPSorcery `RTPSession` (no ICE, no DTLS; `SipMedia.Session`, which over
+TLS makes one with SRTP, its keys in the SDP, and `SipMedia.OffersSound` then takes only `RTP/SAVP`), with the viewers' audio
 formats and, if the offer takes H.264, one H.264 track. Once answered it is one of the server's
 clients (`StreamServer.AddPhone`), counted among the viewers. Its stream counts as wanted in H.264
 (`WantsH264`), so the stream is captured. Its live encoder is set to `SipPhoneCall.VideoBitrateBps`
@@ -604,6 +608,15 @@ suit. `SendVideo` gives it that encoder's frames, from a key frame on, packetize
 (`H264Packetizer`), and `SendAudio` gives it the sound in the codec it agreed on, from the same
 Opus or G.711 the WebRTC viewers get. A PLI or FIR from the phone asks the live encoder for a key
 frame, through the same limit as viewers' (`StreamServer.RequestKeyFrame`).
+
+Over TLS, the server is taken to be on the internet, with a router in between, and to relay the media. Both
+have to see a packet come out before they send any in: the router lets nothing else in, and rtpengine
+guesses the port until then. So a medium this end sends nothing on (the video of a call without a camera, an
+announcement before the answer) would never come. `SipKeepAlive`, one for each call's session, sends
+something the far end ignores on each medium as the media start, every second for five seconds since
+the first packets of an answered call overtake its `200`, and then on any medium idle for 15 seconds. It
+goes by the session's count of packets sent, under the call's send lock, and ends with the session. A call
+on plain RTP has none.
 
 Each call is named for the person at the capture PC before it is answered
 (`SipEndpoint.ViewerName`, `ViewerNames.ForCall` in `Watchers.cs`): with `--sip-trust`, by the
@@ -634,7 +647,10 @@ The page's side, `sip-socket.js`, is a `SipSocket` that looks like a WebSocket (
 `onopen`, `onmessage`, `onclose`, `send`, `close`). It speaks just enough SIP over WebSocket to
 call: the INVITE with its offer, once its candidates are gathered; the ACK along the route the
 answer recorded; BYE and CANCEL; and answers to the server's BYE and OPTIONS. `connection.js` makes
-one instead of a WebSocket for an address with `?call=`.
+one instead of a WebSocket for an address with `?call=`. Its connection, and those of the media
+sessions (`webrtc.js`), get the relay (TURN) named after the `#` of the page's address, if any, from
+`relay.js`. The capture client has no part in a relay but to say where it is: `SipViewerCall` waits
+for its address from `--stun` before it answers (`StunPatience`), since an answer has no second part.
 
 ## Talking back
 
@@ -711,7 +727,7 @@ The SIP account is a phone too (`Phone/`). `SipEndpoint` makes a `PhoneLine` as 
 attaches it to the server (`StreamServer.AttachPhone`); with `--sip-trust`, `OnInvite` hands it an
 INVITE from the server that is not a viewer page's (no data channel), has no token and no
 `X-Capture-Watch` header (`PhoneLine.Ring`). Each call is a `PhoneCall`: a SIPSorcery
-`SIPUserAgent` and `RTPSession` of its own (G.722, PCMU, PCMA, Opus and telephone-event; H.264 at
+`SIPUserAgent` and `RTPSession` of its own (from `SipMedia.Session`, as above; G.722, PCMU, PCMA, Opus and telephone-event; H.264 at
 payload type 96), both ways. An incoming one is accepted (`AcceptCall`) and rings (`180`); one
 placed (`PhoneLine.Dial`, `DialString.Clean`) goes to `sip:<dialed>@<server>` with a
 `SIPCallDescriptor` that carries the account's credentials, which SIPSorcery uses for a `401` or
@@ -791,7 +807,7 @@ with no build step or dependencies, built into `capture.exe` so that the page al
 program. `viewer.js` puts the page together and starts it; each
 other module holds one part (its header comment says which), and `protocol.js` has the messages.
 The modules that need no page (`protocol.js`, `format.js`, `page.js`, `connection-status.js`,
-`pending-requests.js`, `stats.js`, `render-scheduler.js`, and the overview's `overview-list.js` and
+`pending-requests.js`, `relay.js`, `stats.js`, `render-scheduler.js`, and the overview's `overview-list.js` and
 `overview-status.js`) have tests of their own in `tests/web`. The same files hold the overview of
 several PCs (`overview.html`, `overview.js`; see [the README](../README.md#overview-of-several-pcs)).
 The page's lists of choices (pause reasons, redaction kinds and looks, layouts, video methods) are

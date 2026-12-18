@@ -251,7 +251,7 @@ internal sealed class PhoneLine : IDisposable
             talking = [.. _calls.Where(other => other.Info is { State: PhoneCallState.Connected, OnHold: false })];
             long id = NextId();
             var info = new PhoneCallInfo(id, Incoming: false, dialed, dialed, PhoneCallState.Calling);
-            call = PhoneCall.Outgoing(this, _transport, info, _callers.Join(id, () => info.Name));
+            call = PhoneCall.Outgoing(this, _transport, info, _callers.Join(id, () => info.Name), _account.Encrypted);
             _calls.Add(call);
             _lastEnded = null;
         }
@@ -455,7 +455,7 @@ internal sealed class PhoneLine : IDisposable
                 long id = NextId();
                 info = new PhoneCallInfo(id, Incoming: true, number, name, PhoneCallState.Ringing);
                 PhoneCallInfo named = info;
-                call = PhoneCall.Incoming(this, _transport, invite, info, _callers.Join(id, () => named.Name));
+                call = PhoneCall.Incoming(this, _transport, invite, info, _callers.Join(id, () => named.Name), _account.Encrypted);
                 _calls.Add(call);
                 _lastEnded = null;
             }

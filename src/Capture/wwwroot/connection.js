@@ -6,6 +6,7 @@ import { describeConnection, describeYou, retrySeconds, SILENCE_LIMIT_MS } from 
 import { forgetRecordings } from './controls.js';
 import { el, log } from './dom.js';
 import { ERROR_CODE } from './protocol.js';
+import { iceServers } from './relay.js';
 import { invalidate } from './render-scheduler.js';
 import { role } from './role.js';
 import { Session, session, setSession } from './session.js';
@@ -102,7 +103,7 @@ export function connect(url = el.url.value.trim()) {
       address.searchParams.set('video', ownVideoMode);
     }
     // An address with ?call= reaches the capture client through a SIP server (sip-socket.js).
-    s.socket = isSipAddress(address.href) ? new SipSocket(address.href) : new WebSocket(address.href);
+    s.socket = isSipAddress(address.href) ? new SipSocket(address.href, { iceServers }) : new WebSocket(address.href);
   } catch (error) {
     link.wanted = false;
     link.problem = { state: 'error', text: `That address cannot be used: ${error.message}` };

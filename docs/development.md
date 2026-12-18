@@ -122,6 +122,32 @@ stand-in phone (`SipEndpointTests`: answered both ways, PCMU, PCMA and G.722, H.
 stand-in output.
 The page's side is in `tests/web/talk-back.test.mjs`.
 
+SIP over TLS is tested against the stand-in SIP server with a certificate (`SipTlsTests`;
+`TestAuthority` issues them): which certificates are taken (its name, dates and authority, with and without
+`--sip-ca`) and that nothing is sent to a server that is refused, calls both ways and watching with SRTP
+offered and answered, plain RTP refused, and the packets that keep a call's media open.
+
+That a viewer's call is answered with the address STUN gives, and without it once a STUN server that
+says nothing has had its time, is in `SipEndpointTests`, with `StandInStunServer`. The page's side of a
+relay is in `tests/web/relay.test.mjs` and `sip-socket.test.mjs`.
+
+Against a real SIP server, `SipServerTests` register two capture clients with stand-in devices: one
+calls the other, with sound and a screen both ways and a hold from each side, watches it (`*9` and
+its number), and calls a number that does not exist. They run only when the environment names the two accounts,
+and are skipped otherwise; the server has to let each call and watch the other:
+
+```powershell
+$env:CAPTURE_TEST_SIP = '675309@voice.example.com;transport=tls'   # as --sip
+$env:CAPTURE_TEST_SIP_PASSWORD = '...'
+$env:CAPTURE_TEST_SIP_OTHER = '675310@voice.example.com;transport=tls'
+$env:CAPTURE_TEST_SIP_OTHER_PASSWORD = '...'
+$env:CAPTURE_TEST_SIP_CA = 'C:\certs\authority.crt'   # as --sip-ca; leave out for a certificate Windows trusts
+dotnet test --filter SipServerTests
+```
+
+`SipServer` in `CAPTURE_TEST_REQUIRE` makes a missing account a failure instead of a skip. Use accounts of
+their own: a capture client that is registered with one gets the tests' calls too.
+
 The phone (R37) is tested against SIPSorcery user agents behind a stand-in SIP server
 (`SipStandIns.cs`: `StandInRegistrar`, `StandInPhone` that calls, `StandInCallee` that is called,
 challenges with 407, rings, plays early media, answers or refuses), with a stand-in output and
@@ -327,7 +353,8 @@ src/Capture/              the capture client
                           (CongestionController.cs, VideoPacer.cs, TrackSwitch.cs); the protocol (ViewerProtocol.cs,
                           ViewerMessages.cs, ViewerRequests.cs); tokens and origins (ViewerAccess.cs); the
                           people file (PeopleList.cs, read again as it changes by PeopleFile.cs); viewers
-                          and phones through a SIP server (SipEndpoint.cs, SipViewerCall.cs, SipPhoneCall.cs);
+                          and phones through a SIP server (SipEndpoint.cs, SipViewerCall.cs, SipPhoneCall.cs), over
+                          TLS too (SipServerTrust.cs: its certificate; SipMedia.cs: SRTP; SipKeepAlive.cs);
                           who is watching, by name, for the person at the PC (Watchers.cs)
   Phone/                  the SIP account as a phone (PhoneLine.cs, a PhoneCall.cs each): ringing, dialing
                           (DialString.cs), hold, tones (PhoneTones.cs), the microphone (PhoneMicrophone.cs),

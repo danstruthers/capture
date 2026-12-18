@@ -218,6 +218,10 @@
   // that asks for one (or leave it out and set the CAPTURE_SIP_PASSWORD environment variable).
   // "sipTrust" lets the server decide who may call (one that checks its callers, as with groups of
   // phones): a call it passes on without a token may watch, and SIP from anywhere else is refused.
+  // For a server on the internet, add ;transport=tls to "sip" (port 5061 unless given): its
+  // certificate has to be one Windows trusts, or come from the authority whose certificate is in the
+  // file that "sipCa" names ("sipCa": "C:\\Certificates\\sip-root.crt"), and phones' calls have to be
+  // encrypted (SRTP).
   // "sip": "capture@10.1.10.39:5060",
   // "sipPassword": "the-sip-password",
   // "sipTrust": true,

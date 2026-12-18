@@ -10,7 +10,7 @@ namespace Capture.Output;
 
 /// <summary>
 /// A phone's call through the SIP server (<see cref="SipEndpoint"/>), as FreeSWITCH bridges one:
-/// plain RTP, no WebRTC. The phone hears the sound (Opus, G.711 mu-law or A-law, or G.722, as the
+/// RTP (<see cref="SipMedia"/>), no WebRTC. The phone hears the sound (Opus, G.711 mu-law or A-law, or G.722, as the
 /// call agrees) and, if it offered H.264 video, sees one stream: the one its
 /// <see cref="SipEndpoint.QueryHeader"/> selects, or else the first screen. That video comes from
 /// the stream's live encoder at <see cref="VideoBitrateBps"/>, which makes the picture smaller to
@@ -39,7 +39,7 @@ internal sealed class SipPhoneCall : ISipCall
     private readonly StreamServer _server;
     private readonly SIPRequest _invite;
     private readonly SIPUserAgent _agent;
-    private readonly RTPSession _session = new(false, false, false); // no multiplexing (a phone has a port for each), no SRTP
+    private readonly RTPSession _session;
     private readonly object _sendLock = new();
     private readonly uint _audioTimestampBase = (uint)Random.Shared.Next();
     private readonly uint _videoTimestampBase = (uint)Random.Shared.Next();
@@ -55,13 +55,20 @@ internal sealed class SipPhoneCall : ISipCall
     /// <param name="endpoint">The endpoint the call came to, which is told when it ends.</param>
     /// <param name="server">The server whose video and sound the phone gets.</param>
     /// <param name="transport">The SIP transport the call came on.</param>
-    /// <param name="invite">The INVITE, with the phone's offer (RTP/AVP).</param>
+    /// <param name="invite">The INVITE, with the phone's offer (<see cref="SipMedia.OffersSound"/>).</param>
     /// <param name="identity">Who the phone's token makes it.</param>
     /// <param name="select">The stream it asked for (select= in <see cref="SipEndpoint.QueryHeader"/>), or null for the first screen.</param>
     /// <param name="caller">Who called, by SIP address, for the log.</param>
     /// <param name="viewer">Who is watching, for the person at this PC: the name the SIP server gave, or the phone's number (<see cref="ViewerNames.ForCall"/>).</param>
-    public SipPhoneCall(SipEndpoint endpoint, StreamServer server, SIPTransport transport, SIPRequest invite, ClientIdentity identity, string? select, string caller, string viewer = ViewerNames.Someone)
+    /// <param name="encrypted">Whether its media are SRTP, as its offer has them, rather than plain RTP.</param>
+    public SipPhoneCall(SipEndpoint endpoint, StreamServer server, SIPTransport transport, SIPRequest invite, ClientIdentity identity, string? select, string caller, string viewer = ViewerNames.Someone, bool encrypted = false)
     {
+        _session = SipMedia.Session(encrypted);
+        if (encrypted)
+        {
+            _ = new SipKeepAlive(_session, _sendLock); // which ends with the session
+        }
+
         _endpoint = endpoint;
         _server = server;
         _invite = invite;
@@ -133,7 +140,7 @@ internal sealed class SipPhoneCall : ISipCall
     /// <summary>The codec the phone hears the sound in, once answered.</summary>
     public WebRtcAudioCodec AudioCodec => _audioCodec;
 
-    /// <summary>Answers with plain RTP; once answered, the phone is one of the server's clients.</summary>
+    /// <summary>Answers; once answered, the phone is one of the server's clients.</summary>
     public async Task AnswerAsync()
     {
         SIPServerUserAgent incoming = _agent.AcceptCall(_invite);

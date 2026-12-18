@@ -12,11 +12,14 @@ internal enum SipTransportKind
 
     /// <summary>UDP datagrams: the server has to be able to reach this PC's address for calls.</summary>
     Udp,
+
+    /// <summary>As <see cref="Tcp"/>, inside TLS, with the server's certificate checked: for a server on the internet. The calls' media are SRTP then.</summary>
+    Tls,
 }
 
 /// <summary>
 /// Who the capture client registers as with a SIP server (--sip), and where that server is:
-/// sip:user@host:port, over TCP unless ;transport=udp.
+/// sip:user@host:port, over TCP unless ;transport=udp or ;transport=tls.
 /// </summary>
 /// <param name="User">The user part of its address: what callers dial ("capture", or a number).</param>
 /// <param name="Host">The SIP server: a name, an IPv4 address, or an IPv6 address (without brackets).</param>
@@ -24,10 +27,17 @@ internal enum SipTransportKind
 /// <param name="Transport">How it is reached.</param>
 /// <param name="Password">The password the server may ask for (digest authentication); null for none.</param>
 /// <param name="TrustsServer">Whether calls the server passes on need no token (--sip-trust): the server decides who may call, a caller without a token may only watch, and SIP from anywhere else is refused.</param>
-internal sealed record SipAccount(string User, string Host, int Port, SipTransportKind Transport, string? Password = null, bool TrustsServer = false)
+/// <param name="AuthorityFile">A file with the certificates of the authorities to believe about the server's, over TLS (--sip-ca); null for those Windows trusts (<see cref="SipServerTrust"/>).</param>
+internal sealed record SipAccount(string User, string Host, int Port, SipTransportKind Transport, string? Password = null, bool TrustsServer = false, string? AuthorityFile = null)
 {
     /// <summary>The usual SIP port, when the address names none.</summary>
     public const int DefaultPort = 5060;
+
+    /// <summary>The usual port of SIP over TLS, when the address names none.</summary>
+    public const int DefaultTlsPort = 5061;
+
+    /// <summary>Whether it is encrypted: SIP over TLS, and so the calls' sound and video as SRTP (<see cref="SipMedia"/>).</summary>
+    public bool Encrypted => Transport == SipTransportKind.Tls;
 
     /// <summary>The address it registers, as callers know it: sip:capture@10.1.10.39:5060.</summary>
     public string AddressOfRecord => $"sip:{User}@{HostAndPort}";
@@ -41,7 +51,7 @@ internal sealed record SipAccount(string User, string Host, int Port, SipTranspo
     private string HostAndPort => IsIPv6 ? $"[{Host}]:{Port}" : $"{Host}:{Port}";
 
     /// <summary>
-    /// Reads "[sip:]user@host[:port][;transport=tcp|udp]"; the host may be an IPv6 address in
+    /// Reads "[sip:]user@host[:port][;transport=tcp|udp|tls]"; the host may be an IPv6 address in
     /// brackets. Throws <see cref="FormatException"/>, saying what is wrong, for anything else.
     /// </summary>
     public static SipAccount Parse(string text)
@@ -62,7 +72,8 @@ internal sealed record SipAccount(string User, string Host, int Port, SipTranspo
             {
                 "transport=tcp" => SipTransportKind.Tcp,
                 "transport=udp" => SipTransportKind.Udp,
-                _ => throw new FormatException($"the only parameter it takes is ;transport=tcp or ;transport=udp, not ;{parameter}"),
+                "transport=tls" => SipTransportKind.Tls,
+                _ => throw new FormatException($"the only parameter it takes is ;transport=tcp, ;transport=udp or ;transport=tls, not ;{parameter}"),
             };
         }
 
@@ -107,7 +118,7 @@ internal sealed record SipAccount(string User, string Host, int Port, SipTranspo
             }
         }
 
-        int portNumber = DefaultPort;
+        int portNumber = transport == SipTransportKind.Tls ? DefaultTlsPort : DefaultPort;
         if (port is not null && (!int.TryParse(port, NumberStyles.None, CultureInfo.InvariantCulture, out portNumber) || portNumber is < 1 or > 65535))
         {
             throw new FormatException($"the port '{port}' should be a number from 1 to 65535");

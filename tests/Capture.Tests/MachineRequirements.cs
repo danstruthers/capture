@@ -47,6 +47,9 @@ public enum Needs
 
     /// <summary>A Direct3D 11 video processor that converts BGRA to NV12 on the default graphics adapter: a GPU's (WARP, and a runner's basic display adapter, have none), for the GPU path (--gpu-path).</summary>
     VideoProcessor = 2048,
+
+    /// <summary>A SIP server to test against, with two accounts on it that may call each other, named in CAPTURE_TEST_SIP and CAPTURE_TEST_SIP_OTHER (<see cref="SipServerTests"/>).</summary>
+    SipServer = 4096,
 }
 
 /// <summary>A test that is skipped, saying why, on a machine without what it <see cref="Needs"/>.</summary>
@@ -257,6 +260,11 @@ internal static unsafe class Machine
         if (needs.HasFlag(Needs.VideoProcessor) && !s_videoProcessor.Value)
         {
             return "needs a Direct3D 11 video processor (a GPU's) on the default graphics adapter";
+        }
+
+        if (needs.HasFlag(Needs.SipServer) && (Environment.GetEnvironmentVariable("CAPTURE_TEST_SIP") is not { Length: > 0 } || Environment.GetEnvironmentVariable("CAPTURE_TEST_SIP_OTHER") is not { Length: > 0 }))
+        {
+            return "needs CAPTURE_TEST_SIP and CAPTURE_TEST_SIP_OTHER: two accounts on a SIP server to test against (see docs/development.md)";
         }
 
         foreach ((Needs need, string variable) in new[] { (Needs.S3, "CAPTURE_TEST_S3"), (Needs.AzureBlobStorage, "CAPTURE_TEST_AZURE"), (Needs.GoogleCloudStorage, "CAPTURE_TEST_GCS") })

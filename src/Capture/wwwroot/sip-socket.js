@@ -248,9 +248,10 @@ export class SipSocket {
 
   /**
    * @param {string} url the address (see callTarget)
-   * @param {{WebSocket?: typeof WebSocket, RTCPeerConnection?: typeof RTCPeerConnection}} [environment] stand-ins for tests
+   * @param {{iceServers?: RTCIceServer[], WebSocket?: typeof WebSocket, RTCPeerConnection?: typeof RTCPeerConnection}} [options]
+   *   iceServers: the relay the call may go through (relay.js); the rest are stand-ins for tests
    */
-  constructor(url, environment = {}) {
+  constructor(url, options = {}) {
     this.url = url;
     this.readyState = SipSocket.CONNECTING;
     this.binaryType = 'arraybuffer';
@@ -262,7 +263,8 @@ export class SipSocket {
     this.failure = null;
 
     this._call = callTarget(url); // throws for an address with a mistake in it, as new WebSocket would
-    this._PeerConnection = environment.RTCPeerConnection ?? globalThis.RTCPeerConnection;
+    this._PeerConnection = options.RTCPeerConnection ?? globalThis.RTCPeerConnection;
+    this._iceServers = options.iceServers ?? [];
     this._host = `${randomToken(12)}.invalid`;
     this._callId = randomToken(24);
     this._fromTag = randomToken(10);
@@ -274,7 +276,7 @@ export class SipSocket {
     this._channel = null;
     this._timer = 0;
 
-    const WebSocketClass = environment.WebSocket ?? globalThis.WebSocket;
+    const WebSocketClass = options.WebSocket ?? globalThis.WebSocket;
     this._socket = new WebSocketClass(this._call.socketUrl, 'sip');
     this._socket.onopen = () => {
       this._invite().catch((error) => this._finish(`The call could not be started: ${error.message}`));
@@ -314,7 +316,7 @@ export class SipSocket {
   }
 
   async _invite() {
-    const peer = new this._PeerConnection();
+    const peer = new this._PeerConnection({ iceServers: this._iceServers });
     this._peer = peer;
     const channel = peer.createDataChannel(CHANNEL_LABEL);
     channel.binaryType = 'arraybuffer';

@@ -195,6 +195,7 @@ export function popOut(id) {
   if (ownVideoMode) {
     url.searchParams.set('video', ownVideoMode); // a window that fell back to JPEG, or took VP8, opens its pop-outs that way too
   }
+  url.hash = location.hash; // the relay, if this window has one (relay.js)
 
   const win = window.open(url.href, `capture-${id}`, `popup,width=${width},height=${height}`);
   if (!win) {

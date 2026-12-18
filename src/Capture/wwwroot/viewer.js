@@ -20,6 +20,7 @@
 //   state-changes.js     applying a state from the capture client
 //   pending-requests.js  this window's requests, until they are confirmed or refused
 //   webrtc.js            H.264 and VP8 mode: the WebRTC session
+//   relay.js             the relay those connections may go through, from the page's own address
 //   socket-media.js      JPEG mode: pictures and PCM audio over the WebSocket
 //   stats.js             what each statistics poll measures
 //   stats-panels.js      the statistics panels, and the snapshot the end-to-end test reads
@@ -43,6 +44,7 @@ import { renderPrivacy, renderRedactions, settleRedacting, wirePrivacy } from '.
 import {
   LAYOUT_CHOICES, PAUSE_REASON_CHOICES, PAUSED, REDACTION_KIND_CHOICES, REDACTION_LOOK_CHOICES, REDACTION_SOUND_CHOICES, VIDEO_MODE, VIDEO_MODE_CHOICES,
 } from './protocol.js';
+import { useRelay } from './relay.js';
 import { invalidate, setRenderer } from './render-scheduler.js';
 import { chooseRole, role } from './role.js';
 import { session } from './session.js';
@@ -120,6 +122,7 @@ function fillChoiceLists() {
 
 function start() {
   const page = readPage(location);
+  useRelay(location);
   chooseRole(page.popout);
   setOwnVideoMode(page.video);
   setRenderer(render);

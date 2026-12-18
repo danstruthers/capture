@@ -178,6 +178,14 @@ public sealed class OptionsTests : IDisposable
         Assert.True(Options.Load(["--config", Config("""{ "sip": "capture@10.1.10.39", "sipTrust": true }""")]).SipAccountWithPassword!.TrustsServer);
         Assert.Contains("nothing to trust", Assert.Throws<ArgumentException>(() => Load("--sip-trust")).Message);
 
+        // Over TLS, with a file of the authorities that issued its certificate, for one Windows does not trust.
+        Assert.Equal(new SipAccount("600123", "sip.example.com", 5061, SipTransportKind.Tls), Load("--sip", "600123@sip.example.com;transport=tls").Sip);
+        Options privateAuthority = Load("--sip", "600123@sip.example.com;transport=tls", "--sip-ca", "root.crt");
+        Assert.Equal(Path.GetFullPath("root.crt"), privateAuthority.SipAccountWithPassword!.AuthorityFile);
+        Assert.Null(Load("--sip", "600123@sip.example.com;transport=tls", "--sip-ca", "none").SipAccountWithPassword!.AuthorityFile);
+        Assert.Contains("no --sip was given", Assert.Throws<ArgumentException>(() => Load("--sip-ca", "root.crt")).Message);
+        Assert.Contains(";transport=tls", Assert.Throws<ArgumentException>(() => Load("--sip", "capture@10.1.10.39", "--sip-ca", "root.crt")).Message);
+
         Assert.Contains("--sip must be a SIP user and server", Assert.Throws<ArgumentException>(() => Load("--sip", "10.1.10.39")).Message);
         Assert.Contains("no --sip was given", Assert.Throws<ArgumentException>(() => Load("--sip-password", "secret")).Message);
         Assert.Contains("--no-server", Assert.Throws<ArgumentException>(() => Load("--sip", "capture@10.1.10.39", "--no-server")).Message);

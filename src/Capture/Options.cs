@@ -172,8 +172,10 @@ internal sealed class Options
                 (o, name, value) => o.AllowedOrigins.Add(ParseText(name, value).TrimEnd('/')), o => o.AllowedOrigins.Clear()),
             Value("--stun", "<url>", "STUN server, e.g. stun:stun.l.google.com:19302",
                 (o, name, value) => o.Stun = ParseText(name, value)),
-            Value("--sip", "<user@host[:port]>", "Register with this SIP server as this user (capture@10.1.10.39, or sip:capture@10.1.10.39:5060), over TCP unless ;transport=udp is added, so that viewer pages reach the capture client through the server rather than at its own address: a page given ?url=ws://<the server's WebSocket>/?call=<user>&token=<token>. Like --bind, it lets in viewers from beyond this PC, so a token is a must: one is made up at each start unless given. none for no SIP.",
+            Value("--sip", "<user@host[:port]>", "Register with this SIP server as this user (capture@10.1.10.39, or sip:capture@10.1.10.39:5060), over TCP unless ;transport=udp or ;transport=tls is added, so that viewer pages reach the capture client through the server rather than at its own address: a page given ?url=ws://<the server's WebSocket>/?call=<user>&token=<token>. Like --bind, it lets in viewers from beyond this PC, so a token is a must: one is made up at each start unless given. ;transport=tls is for a server on the internet (port 5061 unless given): the server's certificate has to be one Windows trusts (or --sip-ca), and phones' calls have to be encrypted (SRTP). none for no SIP.",
                 (o, name, value) => o.Sip = IsNone(value) ? null : ParseSip(name, value)),
+            Value("--sip-ca", "<file>", "The certificate of the authority that issued the --sip server's, as a .crt, .cer or .pem file, for a server over TLS with an authority of its own: that authority is then believed about the SIP server, and no other. Without it, the ones Windows trusts are. none for no file.",
+                (o, name, value) => o.SipAuthorityFile = IsNone(value) ? null : ParseFile(name, value)),
             Value("--sip-password", "<password>", $"The password of the --sip user, for a SIP server that asks for one. Setting the {SipPasswordVariable} environment variable instead keeps it off the command line.",
                 (o, _, value) => o.SipPassword = value),
             Switch("--sip-trust", "Let the SIP server decide who may call: a call it passes on without a token may watch (not control the capture or download recordings), as with --view-token, and one with a token gets what its token allows. SIP that comes from anywhere else than the server is refused. For a server that checks its callers itself, such as one with groups of phones; without this, every call needs a token.",
@@ -451,11 +453,14 @@ internal sealed class Options
     /// <summary>--sip-password: the password of the <see cref="Sip"/> user; null to use <see cref="SipPasswordVariable"/>, if it is set.</summary>
     public string? SipPassword { get; private set; }
 
+    /// <summary>--sip-ca: the file with the certificates of the authorities to believe about the <see cref="Sip"/> server's, as a full path; null for those Windows trusts. Read at startup (<see cref="SipServerTrust.LoadAuthorities"/>).</summary>
+    public string? SipAuthorityFile { get; private set; }
+
     /// <summary>--sip-trust: calls the <see cref="Sip"/> server passes on need no token, and may then only watch; SIP from anywhere else is refused.</summary>
     public bool SipTrust { get; private set; }
 
     /// <summary><see cref="Sip"/> with its password, from --sip-password or else <see cref="SipPasswordVariable"/>; null for no SIP.</summary>
-    public SipAccount? SipAccountWithPassword => Sip is null ? null : Sip with { Password = SipPassword ?? Environment.GetEnvironmentVariable(SipPasswordVariable), TrustsServer = SipTrust };
+    public SipAccount? SipAccountWithPassword => Sip is null ? null : Sip with { Password = SipPassword ?? Environment.GetEnvironmentVariable(SipPasswordVariable), TrustsServer = SipTrust, AuthorityFile = SipAuthorityFile };
 
     /// <summary>
     /// Whether viewers can reach the capture client from beyond this PC: its server listens beyond
@@ -977,7 +982,7 @@ internal sealed class Options
     /// <summary>The most characters a --token or --view-token may have.</summary>
     internal const int MaxTokenLength = 128;
 
-    /// <summary>--sip: [sip:]user@host[:port][;transport=tcp|udp] (<see cref="SipAccount.Parse"/>).</summary>
+    /// <summary>--sip: [sip:]user@host[:port][;transport=tcp|udp|tls] (<see cref="SipAccount.Parse"/>).</summary>
     private static SipAccount ParseSip(string name, string text)
     {
         try
@@ -1342,6 +1347,13 @@ internal sealed class Options
         if (SipPassword is not null && Sip is null)
         {
             throw new ArgumentException("--sip-password is the password of a --sip user, and no --sip was given.");
+        }
+
+        if (SipAuthorityFile is not null && Sip is not { Encrypted: true })
+        {
+            throw new ArgumentException(Sip is null
+                ? "--sip-ca is about the certificate of a --sip server, and no --sip was given."
+                : "--sip-ca is about the certificate of a --sip server reached over TLS: add ;transport=tls to --sip.");
         }
 
         if (SipTrust && Sip is null)
