@@ -10,6 +10,7 @@ import { retrySeconds } from './connection-status.js';
 import { el, log } from './dom.js';
 import { muted } from './playback.js';
 import { offeredModes, restartMessage, STOPPED, usesWebrtc, VIDEO_MODE, VIDEO_MODE_NAME } from './protocol.js';
+import { iceServers } from './relay.js';
 import { invalidate } from './render-scheduler.js';
 import { role } from './role.js';
 import { send, session, Session } from './session.js';
@@ -99,7 +100,7 @@ export async function acceptOffer(s, offer) {
   clearTimeout(s.rtcRetryTimer); // the new session is the retry
   s.rtcRetryTimer = 0;
 
-  const peer = new RTCPeerConnection();
+  const peer = new RTCPeerConnection({ iceServers });
   const number = offer.session;
   s.rtc.peer = peer;
   s.rtc.session = number;

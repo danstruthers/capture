@@ -24,6 +24,12 @@ internal sealed class SipViewerCall : ISipCall
     /// <summary>How long an answered call may take to open its channel before it is hung up.</summary>
     internal static readonly TimeSpan OpenTimeout = TimeSpan.FromSeconds(20);
 
+    /// <summary>
+    /// How long an answer waits for the STUN server (--stun) to say what this PC's address on the
+    /// internet is: the page cannot be told it later, as SIP has no way to.
+    /// </summary>
+    internal static readonly TimeSpan StunPatience = TimeSpan.FromSeconds(3);
+
     /// <summary>The largest message a peer takes when its SDP does not say (RFC 8841).</summary>
     private const int DefaultMaxMessageSize = 65536;
 
@@ -84,6 +90,7 @@ internal sealed class SipViewerCall : ISipCall
         bool answered;
         try
         {
+            await WaitForAddressesAsync();
             answered = await _agent.Answer(incoming, _connection);
         }
         catch (Exception ex)
@@ -106,6 +113,39 @@ internal sealed class SipViewerCall : ISipCall
                 End($"its data channel did not open within {OpenTimeout.TotalSeconds:0} s");
             }
         }, TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// Waits until this PC's addresses are known, so that the answer has them all: at once without a
+    /// STUN server, and with one until it answered, or for <see cref="StunPatience"/>. A page on
+    /// another network needs the one the STUN server sees, above all if it comes through a relay
+    /// (TURN), which lets in only the addresses the page names to it.
+    /// </summary>
+    private async Task WaitForAddressesAsync()
+    {
+        var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnGathering(RTCIceGatheringState state)
+        {
+            if (state == RTCIceGatheringState.complete)
+            {
+                complete.TrySetResult();
+            }
+        }
+
+        _connection.onicegatheringstatechange += OnGathering;
+        try
+        {
+            OnGathering(_connection.iceGatheringState); // complete already
+            await complete.Task.WaitAsync(StunPatience);
+        }
+        catch (TimeoutException)
+        {
+            AppLog.Warn($"The STUN server (--stun) did not say what this PC's address on the internet is within {StunPatience.TotalSeconds:0} s: {_caller}, calling through the SIP server, may not reach this PC from another network.");
+        }
+        finally
+        {
+            _connection.onicegatheringstatechange -= OnGathering;
+        }
     }
 
     /// <summary>

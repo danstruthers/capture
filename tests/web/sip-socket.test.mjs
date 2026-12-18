@@ -112,7 +112,8 @@ class FakeWebSocket {
 class FakePeerConnection {
   static last = null;
 
-  constructor() {
+  constructor(configuration) {
+    this.configuration = configuration;
     this.iceGatheringState = 'complete';
     this.connectionState = 'new';
     this.remote = null;
@@ -149,8 +150,8 @@ class FakePeerConnection {
 const settle = () => new Promise((resolve) => { setTimeout(resolve, 0); });
 
 /** The page's call, made with the stand-ins, up to its INVITE. */
-async function call(url = 'ws://10.1.10.39:8080/?call=capture&token=abc&select=screen1') {
-  const socket = new SipSocket(url, { WebSocket: FakeWebSocket, RTCPeerConnection: FakePeerConnection });
+async function call(url = 'ws://10.1.10.39:8080/?call=capture&token=abc&select=screen1', options = {}) {
+  const socket = new SipSocket(url, { WebSocket: FakeWebSocket, RTCPeerConnection: FakePeerConnection, ...options });
   const server = FakeWebSocket.last;
   await settle();
   const invite = parseMessage(server.sent[0]);
@@ -183,6 +184,17 @@ test('the page calls with its offer, the token and the rest of the query, over t
   assert.match(invite.body, /webrtc-datachannel/);
   assert.equal(invite.headers.get('content-length')[0], String(invite.body.length));
   socket.close();
+});
+
+test('the call may go through the relay the page was given', async () => {
+  const iceServers = [{ urls: ['turn:voice.example.com:3478'], username: 'u', credential: 'p' }];
+  const { socket, peer } = await call(undefined, { iceServers });
+  assert.deepEqual(peer.configuration, { iceServers });
+  socket.close();
+
+  const without = await call();
+  assert.deepEqual(without.peer.configuration, { iceServers: [] });
+  without.socket.close();
 });
 
 test('an answered call is acknowledged along its route, opens with its channel, and the page talks over it', async () => {

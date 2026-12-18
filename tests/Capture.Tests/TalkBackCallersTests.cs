@@ -230,9 +230,9 @@ internal sealed class FakeTalkBackOutput : ITalkBackOutput
     public short[] NextSoundFrom(long caller)
     {
         DateTime deadline = DateTime.UtcNow + TestTimeouts.Patience;
-        while (_sound.TryTake(out var sound, TimeSpan.FromMilliseconds(100)) || DateTime.UtcNow < deadline)
+        while (DateTime.UtcNow < deadline) // also while another caller's, or the ringback, plays on
         {
-            if (sound.Samples is not null && sound.Caller == caller)
+            if (_sound.TryTake(out var sound, TimeSpan.FromMilliseconds(100)) && sound.Samples is not null && sound.Caller == caller)
             {
                 return sound.Samples;
             }
@@ -240,6 +240,23 @@ internal sealed class FakeTalkBackOutput : ITalkBackOutput
 
         throw new TimeoutException($"No sound was played for {caller}.");
     }
+
+    /// <summary>Whether any sound played so far, whoever sent it, is as <paramref name="expected"/> says; forgets what it looked at.</summary>
+    public bool Hears(Func<short[], bool> expected)
+    {
+        while (_sound.TryTake(out var sound))
+        {
+            if (expected(sound.Samples))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Forgets the sound played so far.</summary>
+    public void Drain() => Hears(_ => false);
 
     public (long Caller, string Name, DecodedPicture Picture) NextPicture() =>
         _pictures.TryTake(out var picture, TestTimeouts.Patience) ? picture : throw new TimeoutException("No picture was shown.");
