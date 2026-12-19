@@ -49,6 +49,21 @@ public sealed class PhoneViewTests
     }
 
     [Fact]
+    public void The_camera_and_the_microphone_can_be_chosen_at_any_time_and_one_that_cannot_be_used_says_why()
+    {
+        PhoneView view = PhoneView.For(Idle with { CanTurnCameraOn = true }, now: 0);
+        Assert.Equal(new PhoneButton(PhoneCommand.ChooseCamera, "Choose camera…"), view.ChooseCamera);
+        Assert.Equal(new PhoneButton(PhoneCommand.ChooseMicrophone, "Choose mic…"), view.ChooseMicrophone);
+        Assert.Equal(view.ChooseMicrophone, PhoneView.For(Idle with { Calls = [Talking] }, now: 0).ChooseMicrophone);
+        Assert.False(PhoneView.For(Idle, now: 0).ChooseCamera.Enabled); // a phone with no cameras of its own
+
+        PhoneView refused = PhoneView.For(Idle with { DeviceProblem = "The microphone was not changed: it is in use", CameraForCalls = true }, now: 0);
+        Assert.Equal("The microphone was not changed: it is in use", refused.DeviceNotice);
+        Assert.Equal("The camera is on for the call, and is recorded while it is on.", refused.CameraNotice); // both are said
+        Assert.Equal("Head && set", PhoneView.MenuText("Head & set")); // in a menu, a single & underlines the next letter
+    }
+
+    [Fact]
     public void A_call_that_rings_can_be_answered_or_declined_and_no_other_placed()
     {
         PhoneView view = PhoneView.For(Idle with { Calls = [FrontDesk] }, now: 0);

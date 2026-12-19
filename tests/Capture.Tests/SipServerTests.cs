@@ -151,7 +151,7 @@ public sealed class SipServerTests : IDisposable
                 AuthorityFile = Environment.GetEnvironmentVariable("CAPTURE_TEST_SIP_CA") is { Length: > 0 } file ? file : null,
             };
             Number = account.User;
-            Server = servers.Create(token: "sip-server-test-token", mode: Capture.Output.VideoMode.H264, hasAudio: true, talkBack: Output, phone: new PhoneDevices(Output, () => Microphone.Open()));
+            Server = servers.Create(token: "sip-server-test-token", mode: Capture.Output.VideoMode.H264, hasAudio: true, talkBack: Output, phone: new PhoneDevices(Output, _ => Microphone.Open()));
             _endpoint = new SipEndpoint(account, Server);
             _endpoint.Start();
             WaitUntil(() => _endpoint.IsRegistered || _endpoint.CertificateProblem is not null, $"{Number} to register");

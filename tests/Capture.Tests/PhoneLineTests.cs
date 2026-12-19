@@ -5,6 +5,7 @@ using Capture.Phone;
 using Capture.Video;
 using SIPSorcery.Net;
 using SIPSorcery.SIP;
+using SIPSorceryMedia.Abstractions;
 using static Capture.Tests.SipTesting;
 
 namespace Capture.Tests;
@@ -116,6 +117,61 @@ public sealed class PhoneLineTests : IDisposable
         WaitUntil(() => !_microphone.IsOpen, "the microphone to close");
         Assert.Contains(id, _output.Closed);
         Assert.Equal(0, endpoint.CallCount);
+    }
+
+    /// <summary>
+    /// A call from a browser phone through FreeSWITCH: Opus and H.264 both went by 102, each on its
+    /// own port, and the camera was played as if it were sound (noise).
+    /// </summary>
+    [Fact]
+    public async Task A_caller_whose_sound_and_video_go_by_the_same_number_is_heard_and_seen_not_seen_as_noise()
+    {
+        using SipEndpoint endpoint = Start(Server());
+        PhoneLine line = endpoint.Line;
+        using var caller = new StandInPhone(
+            _registrar,
+            from: "400001",
+            formats: [new AudioFormat(AudioCodecsEnum.OPUS, 102, 48000, 2, "useinbandfec=1"), new AudioFormat(SDPWellKnownMediaFormatsEnum.G722)],
+            videoFormat: 102);
+        Task<bool> answered = caller.CallAsync(token: null);
+        WaitUntil(() => line.State.Calls is [{ State: PhoneCallState.Ringing }], "the call to ring");
+        line.Answer();
+        Assert.True(await answered, caller.Failure);
+        WaitUntil(() => line.State.Calls is [{ State: PhoneCallState.Connected }], "the call to be answered");
+        long id = line.State.Calls[0].Id;
+        WaitUntil(() => _microphone.IsOpen, "the microphone to open");
+        _output.Drain(); // the ring
+
+        // Its camera alone: shown, and nothing of it is played.
+        foreach (EncodedVideoFrame frame in TestH264.Frames(5))
+        {
+            caller.SendVideo(frame.Data);
+        }
+
+        Assert.Equal(id, _output.NextPicture().Caller);
+        Assert.False(_output.HasSound);
+
+        // Its sound goes by a number of its own: G.722, both ways.
+        caller.SendAudio(new byte[160]);
+        Assert.Equal(PcmFormat.SamplesPerFrame, _output.NextSoundFrom(id).Length);
+        _microphone.Speak(Tone(440));
+        Assert.Equal(9, caller.NextPacket(SDPMediaTypesEnum.audio).Header.PayloadType);
+    }
+
+    [Fact]
+    public async Task A_caller_with_one_number_for_its_only_sound_and_only_video_is_heard_without_video()
+    {
+        using SipEndpoint endpoint = Start(Server());
+        PhoneLine line = endpoint.Line;
+        using var caller = new StandInPhone(_registrar, from: "400001", formats: [new AudioFormat(AudioCodecsEnum.OPUS, 96, 48000, 2, "useinbandfec=1")], videoFormat: 96);
+        Task<bool> answered = caller.CallAsync(token: null);
+        WaitUntil(() => line.State.Calls is [{ State: PhoneCallState.Ringing }], "the call to ring");
+        line.Answer();
+        Assert.True(await answered, caller.Failure);
+        WaitUntil(() => _microphone.IsOpen, "the microphone to open");
+        _microphone.Speak(Tone(440));
+        Assert.Equal(96, caller.NextPacket(SDPMediaTypesEnum.audio).Header.PayloadType);
+        Assert.Equal(0, caller.Answer!.Media.Single(media => media.Media == SDPMediaTypesEnum.video).Port);
     }
 
     [Fact]
@@ -632,7 +688,10 @@ public sealed class PhoneLineTests : IDisposable
     }
 
     /// <summary>A call from <paramref name="from"/> (sound only), answered here.</summary>
-    private StandInPhone Answered(PhoneLine line, string from)
+    private StandInPhone Answered(PhoneLine line, string from) => Answered(line, from, _microphone);
+
+    /// <summary>As <see cref="Answered(PhoneLine, string)"/>, with the microphone the call is to open.</summary>
+    private StandInPhone Answered(PhoneLine line, string from, FakeMicrophone microphone)
     {
         var caller = new StandInPhone(_registrar, video: false, from: from);
         Task<bool> answered = caller.CallAsync(token: null);
@@ -640,8 +699,145 @@ public sealed class PhoneLineTests : IDisposable
         line.Answer();
         Assert.True(answered.Wait(TestTimeouts.Patience) && answered.Result, caller.Failure);
         WaitUntil(() => line.State.Calls.Any(call => call.Number == from && call.State == PhoneCallState.Connected), $"the call from {from} to be answered");
-        WaitUntil(() => _microphone.IsOpen, "the microphone to open");
+        WaitUntil(() => microphone.IsOpen, "the microphone to open");
         return caller;
+    }
+
+    [Fact]
+    public void The_microphone_chosen_is_the_calls_and_another_takes_over_during_one_without_a_break()
+    {
+        FakeMicrophone headset = new(), webcam = new();
+        var clock = new ManualClock();
+        using SipEndpoint endpoint = Start(Server(headset, webcam, clock: clock));
+        PhoneLine line = endpoint.Line;
+        Assert.Equal([new PhoneDevice(null, "Windows' default", true), new("headset", "Headset", false), new("webcam", "Webcam microphone", false)], line.Microphones());
+
+        line.ChooseMicrophone("headset");
+        Assert.Equal("Headset", line.Microphones().Single(device => device.Chosen).Name);
+        Assert.False(headset.IsOpen); // only while a call is answered
+        using StandInPhone caller = Answered(line, "400001", headset);
+        Assert.False(_microphone.IsOpen);
+        for (int i = 0; i < 3; i++)
+        {
+            headset.Speak(Tone(440));
+        }
+
+        caller.NextPacket(SDPMediaTypesEnum.audio);
+        caller.NextPacket(SDPMediaTypesEnum.audio);
+        RTPPacket last = caller.NextPacket(SDPMediaTypesEnum.audio);
+
+        line.ChooseMicrophone("webcam");
+        Assert.True(webcam.IsOpen);
+        Assert.False(headset.IsOpen);
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        webcam.Speak(Tone(440));
+        RTPPacket first = caller.NextPacket(SDPMediaTypesEnum.audio);
+        Assert.Equal((ushort)(last.Header.SequenceNumber + 1), first.Header.SequenceNumber);
+        Assert.Equal(last.Header.Timestamp + 800, first.Header.Timestamp); // the 100 ms that passed, though the microphone's own clock starts again
+        webcam.Speak(Tone(440));
+        Assert.Equal(first.Header.Timestamp + 160, caller.NextPacket(SDPMediaTypesEnum.audio).Header.Timestamp);
+
+        line.ChooseMicrophone(null);
+        Assert.True(_microphone.IsOpen);
+        Assert.False(webcam.IsOpen);
+        line.HangUp();
+        WaitUntil(() => !_microphone.IsOpen, "the microphone to close");
+    }
+
+    [Fact]
+    public void A_microphone_that_cannot_be_opened_during_a_call_leaves_it_the_one_it_has_and_says_why()
+    {
+        FakeMicrophone headset = new(), webcam = new() { Problem = "another program has it to itself" };
+        using SipEndpoint endpoint = Start(Server(headset, webcam));
+        PhoneLine line = endpoint.Line;
+        line.ChooseMicrophone("headset");
+        using StandInPhone caller = Answered(line, "400001", headset);
+
+        line.ChooseMicrophone("webcam");
+        Assert.Equal("The microphone was not changed: another program has it to itself", line.State.DeviceProblem);
+        Assert.Equal("Headset", line.Microphones().Single(device => device.Chosen).Name);
+        Assert.True(headset.IsOpen);
+        headset.Speak(Tone(440));
+        caller.NextPacket(SDPMediaTypesEnum.audio);
+
+        line.ChooseMicrophone("headset"); // what was wrong no longer matters
+        Assert.Null(line.State.DeviceProblem);
+    }
+
+    [Fact]
+    public void A_microphone_chosen_that_cannot_be_opened_for_a_call_leaves_it_the_default_one_and_says_so()
+    {
+        FakeMicrophone headset = new() { Problem = "it is not connected" }, webcam = new();
+        using SipEndpoint endpoint = Start(Server(headset, webcam));
+        PhoneLine line = endpoint.Line;
+        line.ChooseMicrophone("headset");
+        using (StandInPhone caller = Answered(line, "400001"))
+        {
+            WaitUntil(() => line.State.DeviceProblem == "Windows' default microphone is used: the one chosen would not open (it is not connected)", "the phone to say which microphone it uses");
+            Assert.True(line.Microphones().Single(device => device.Id == "headset").Chosen); // for the next call
+        }
+
+        WaitUntil(() => line.State.Calls.Count == 0, "the call to end");
+        line.ChooseMicrophone("webcam");
+        Assert.Null(line.State.DeviceProblem);
+    }
+
+    [Fact]
+    public async Task With_no_microphone_that_opens_the_window_is_told_and_one_chosen_during_the_call_is_heard()
+    {
+        FakeMicrophone none = new() { Problem = "there is no recording device" }, webcam = new();
+        using SipEndpoint endpoint = Start(_servers.Create(token: Token, mode: Capture.Output.VideoMode.H264, hasAudio: true, phone: new PhoneDevices(_output, id => (id is null ? none : webcam).Open())));
+        PhoneLine line = endpoint.Line;
+        using var caller = new StandInPhone(_registrar, video: false, from: "400001");
+        Task<bool> answered = caller.CallAsync(token: null);
+        WaitUntil(() => line.State.Calls is [{ State: PhoneCallState.Ringing }], "the call to ring");
+        line.Answer();
+        WaitUntil(() => line.State.DeviceProblem == "The other side hears nothing: the microphone would not open (there is no recording device)", "the phone to say there is no sound");
+        Assert.True(await answered, caller.Failure);
+
+        line.ChooseMicrophone("webcam");
+        Assert.Null(line.State.DeviceProblem);
+        webcam.Speak(Tone(440));
+        caller.NextPacket(SDPMediaTypesEnum.audio);
+    }
+
+    [Fact]
+    public void A_microphone_chosen_and_then_unplugged_is_still_listed_as_the_one_chosen()
+    {
+        List<(string Id, string Name)> connected = [("headset", "Headset")];
+        using SipEndpoint endpoint = Start(Server(new FakeMicrophone(), new FakeMicrophone(), connected));
+        endpoint.Line.ChooseMicrophone("headset");
+        connected.Clear();
+        Assert.Equal([new PhoneDevice(null, "Windows' default", false), new("headset", "Headset (not connected)", true)], endpoint.Line.Microphones());
+    }
+
+    [Fact]
+    public void A_camera_chosen_during_a_call_that_has_none_is_switched_on_for_it()
+    {
+        var camera = new FakePhoneCamera { Problem = "Webcam cannot be used: another program has it" };
+        using SipEndpoint endpoint = Start(Server(camera, new ManualClock()));
+        PhoneLine line = endpoint.Line;
+        using StandInPhone caller = Answered(line, "400001");
+        WaitUntil(() => line.State.CameraProblem is not null, "the phone to say why there is no video");
+        Assert.Equal([new PhoneDevice("cam-1", "Webcam", true), new("cam-2", "Document camera", false)], line.Cameras());
+
+        camera.Problem = null;
+        line.ChooseCamera("cam-2");
+        Assert.Equal("cam-2", camera.Chosen);
+        WaitUntil(() => line.State is { CameraProblem: null, CameraForCalls: true, Calls: [{ Sending: "camera" }] }, "the camera to be sent");
+    }
+
+    [Fact]
+    public void A_camera_that_cannot_be_changed_to_says_why()
+    {
+        var camera = new FakePhoneCamera { Refuses = "Document camera cannot be used: another program has it" };
+        using SipEndpoint endpoint = Start(Server(camera, new ManualClock()));
+        endpoint.Line.ChooseCamera("cam-2");
+        Assert.Equal("The camera was not changed: Document camera cannot be used: another program has it", endpoint.Line.State.DeviceProblem);
+        camera.Refuses = null;
+        endpoint.Line.ChooseCamera("cam-2");
+        Assert.Null(endpoint.Line.State.DeviceProblem);
+        Assert.Equal(0, camera.Attempts); // no call wants one
     }
 
     private static SIPRequest WaitForInvite(StandInCallee callee)
@@ -655,7 +851,15 @@ public sealed class PhoneLineTests : IDisposable
         [.. Enumerable.Range(0, PcmFormat.SamplesPerFrame).Select(n => (short)(8000 * Math.Sin(2 * Math.PI * hertz * n / PcmFormat.SampleRate)))];
 
     private StreamServer Server() =>
-        _servers.Create(token: Token, mode: Capture.Output.VideoMode.H264, hasAudio: true, phone: new PhoneDevices(_output, () => _microphone.Open()));
+        _servers.Create(token: Token, mode: Capture.Output.VideoMode.H264, hasAudio: true, phone: new PhoneDevices(_output, _ => _microphone.Open()));
+
+    /// <summary>A server whose phone has two microphones to choose from, beside Windows' default (<see cref="_microphone"/>).</summary>
+    private StreamServer Server(FakeMicrophone headset, FakeMicrophone webcam, List<(string Id, string Name)>? connected = null, ManualClock? clock = null) =>
+        _servers.Create(token: Token, mode: Capture.Output.VideoMode.H264, hasAudio: true, phone: new PhoneDevices(_output, id => (id switch { "headset" => headset, "webcam" => webcam, _ => _microphone }).Open())
+        {
+            ListMicrophones = () => connected ?? [("headset", "Headset"), ("webcam", "Webcam microphone")],
+            Time = clock ?? TimeProvider.System,
+        });
 
     /// <summary>A server whose phone switches a camera on for its calls with <paramref name="camera"/>, waiting the usual moment on <paramref name="clock"/> before switching it off.</summary>
     private StreamServer Server(FakePhoneCamera camera, ManualClock clock)
@@ -664,7 +868,7 @@ public sealed class PhoneLineTests : IDisposable
             token: Token,
             mode: Capture.Output.VideoMode.H264,
             hasAudio: true,
-            phone: new PhoneDevices(_output, () => _microphone.Open()) { Camera = camera, Time = clock });
+            phone: new PhoneDevices(_output, _ => _microphone.Open()) { Camera = camera, Time = clock });
         camera.Server = server;
         return server;
     }
@@ -697,6 +901,24 @@ internal sealed class FakePhoneCamera : IPhoneCamera
 
     /// <summary>When set, no camera can be switched on, and this is why.</summary>
     public string? Problem { get; set; }
+
+    /// <summary>When set, the camera cannot be changed, and this is why.</summary>
+    public string? Refuses { get; set; }
+
+    /// <summary>The camera chosen: the first, until <see cref="Choose"/>.</summary>
+    public string Chosen { get; private set; } = "cam-1";
+
+    public IReadOnlyList<PhoneDevice> Cameras => [new("cam-1", "Webcam", Chosen == "cam-1"), new("cam-2", "Document camera", Chosen == "cam-2")];
+
+    public string? Choose(string id)
+    {
+        if (Refuses is null)
+        {
+            Chosen = id;
+        }
+
+        return Refuses;
+    }
 
     /// <summary>How often the phone asked for a camera.</summary>
     public int Attempts => Volatile.Read(ref _attempts);
@@ -770,9 +992,17 @@ internal sealed class FakeMicrophone
         }
     }
 
+    /// <summary>When set, it cannot be opened, and this is why.</summary>
+    public string? Problem { get; init; }
+
     /// <summary>Opens it, as the phone does when a call is answered.</summary>
     public IPhoneMicrophone Open()
     {
+        if (Problem is { } problem)
+        {
+            throw new InvalidOperationException(problem);
+        }
+
         lock (_lock)
         {
             _open = new Opened(this);

@@ -741,9 +741,20 @@ The other side's sound and video go through a `TalkBackCallers` of the line's ow
 who talk back) and shows pictures in the `PhoneWindow`. The line's tones (ring, call waiting,
 ringback: `PhoneTones`) play on its own thread, paced by a stopwatch, as `PhoneLine.ToneCaller`.
 The microphone (`PhoneDevices.OpenMicrophone`; at the PC `PhoneMicrophone`, a
-`RecordingDeviceSource` of Windows' default communications device read in 20 ms frames) is open
-while a call is answered; each frame goes to the call talked on, encoded by `PhoneAudioEncoder`,
-or silence while muted.
+`RecordingDeviceSource` of the device chosen, or Windows' default communications device, read in
+20 ms frames) is open while a call is answered; each frame goes to the call talked on, encoded by
+`PhoneAudioEncoder`, or silence while muted. `PhoneLine.ChooseMicrophone` during a call opens the
+new one before it lets go of the old. Each microphone counts its timestamps from its own start, so
+`OnMicrophone` shifts the new one's to go on from the last frame sent by the time that has passed:
+the RTP timestamps never jump. A microphone or camera that is chosen and cannot be used is
+`PhoneState.DeviceProblem`, which the window shows (`PhoneView.DeviceNotice`).
+
+A phone server may offer sound and video by the same payload number: each has its own port, so it
+is allowed, and FreeSWITCH does it (Opus and H.264 both as 102). SIPSorcery sorts what comes by
+`a=ssrc`, or without it by the number alone, sound first, and would play the video as sound.
+`SipMedia.KeepApart` therefore takes a shared number out of the offer before it is answered: out of
+the sound if that has another codec (or if it was only telephone events), else out of the video,
+which is refused (port 0) if it has no other.
 
 Video goes only to the call talked on (answered, held by neither side). `PhoneLine.UpdateSending`
 chooses its stream (the screen chosen, else the first camera unless Camera off) and asks for a key
@@ -763,7 +774,10 @@ until a viewer changes the first camera. Publishing the new stream reaches the l
 `StreamServer.SetSources` (`PhoneLine.OnSourcesChanged`), which sends it. Once no call wants it,
 `PhoneLine.Tick` switches the phone's camera off (`TurnOffForPhone`) after
 `PhoneDevices.KeepCameraOpen` (`CameraTimings.KeepOpen`, 3 s), on `PhoneDevices.Time`. Both run on
-the thread pool, one at a time (`SyncCamera`), and check again that they are still wanted. A
+the thread pool, one at a time (`SyncCamera`), and check again that they are still wanted.
+`PhoneLine.ChooseCamera` (`CameraStreams.ChooseForPhone`) replaces the first camera that is on,
+which stays the phone's if it was; with none on, it only becomes the one used last, and is switched
+on at once if a call is going without video. A
 camera that cannot be switched on is `PhoneState.CameraProblem`, which the window shows
 (`PhoneView.CameraNotice`), as it does a camera on for the call (`CameraForCalls`).
 
@@ -771,7 +785,8 @@ camera that cannot be switched on is `PhoneState.CameraProblem`, which the windo
 (WDA_EXCLUDEFROMCAPTURE), with standard controls in Windows' current look (an activation context
 from shell32's common controls 6 manifest, as the program has no manifest of its own). It draws
 `PhoneView`, which is pure (labels, which buttons can be pressed, a line per call), and does the
-buttons' work on the thread pool. It comes up for a call that rings, and the tray's **Phone…**
+buttons' work on the thread pool. The cameras and microphones are listed there too, as that can take
+a while, and then offered in a menu by the window's thread (`Offer`). It comes up for a call that rings, and the tray's **Phone…**
 shows it; **Do not disturb** is `PresenceState.Phone`, a checked menu item. **Call for help**, in
 the window (larger, bold, at the top) and in the tray's menu (`CaptureSession.CallForHelp`, which
 shows the window first), is `PhoneLine.CallForHelp`: `Dial(PhoneLine.HelpLine)`, "0", which the

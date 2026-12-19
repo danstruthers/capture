@@ -1,4 +1,5 @@
 using Capture.Output;
+using Capture.Phone;
 using Capture.Video;
 
 namespace Capture;
@@ -17,7 +18,8 @@ namespace Capture;
 /// </para>
 /// <para>
 /// The phone switches a camera on as the first for a call when none is on
-/// (<see cref="TurnOnForPhone"/>): the one used last, else the first named at the start, else the
+/// (<see cref="TurnOnForPhone"/>): the one used last (or chosen in the phone window,
+/// <see cref="ChooseForPhone"/>), else the first named at the start, else the
 /// first connected; and off again (<see cref="TurnOffForPhone"/>) unless a viewer has changed the
 /// first camera since.
 /// </para>
@@ -118,9 +120,7 @@ internal sealed class CameraStreams
             return null;
         }
 
-        IReadOnlyList<CameraDevice> connected = _listCameras();
-        CameraDevice? Connected(string? id) => connected.FirstOrDefault(camera => camera.Id == id);
-        if ((Connected(_lastUsed) ?? Connected(_named) ?? connected.FirstOrDefault()) is not { } device)
+        if (NextForPhone(_listCameras()) is not { } device)
         {
             return "no camera is connected";
         }
@@ -131,8 +131,7 @@ internal sealed class CameraStreams
         }
         catch (RefusedException ex)
         {
-            string place = $"{CameraSlot.First}: ";
-            return ex.Message.StartsWith(place, StringComparison.Ordinal) ? ex.Message[place.Length..] : ex.Message;
+            return WithoutPlace(ex.Message, CameraSlot.First);
         }
 
         _phoneCamera = device.Id;
@@ -140,6 +139,59 @@ internal sealed class CameraStreams
         Log.Info($"Phone: {device.Name} is switched on for a call; it is recorded while it is on.");
         return null;
     }
+
+    /// <summary>
+    /// The cameras the phone window offers: those connected, with the one the phone's calls send
+    /// marked: the first that is on, or the one <see cref="TurnOnForPhone"/> would switch on. From any thread.
+    /// </summary>
+    public IReadOnlyList<PhoneDevice> ListForPhone()
+    {
+        IReadOnlyList<CameraDevice> connected = _listCameras();
+        CameraDevice? on = _streams.Select(stream => stream.Device).FirstOrDefault(device => device is not null);
+        CameraDevice? chosen = on ?? NextForPhone(connected);
+        return Listed(connected, on is null ? [] : [on], camera => new PhoneDevice(camera.Id, camera.Name, camera.Id == chosen?.Id));
+    }
+
+    /// <summary>
+    /// Chooses the camera the phone's calls send: in place of the first camera that is on, as a
+    /// viewer's change is, but still the phone's to switch off if it switched that one on; or,
+    /// with none on, the one <see cref="TurnOnForPhone"/> switches on next. Under the layout lock.
+    /// </summary>
+    /// <returns>Null once it is chosen; otherwise why it could not be, and nothing has changed.</returns>
+    public string? ChooseForPhone(string id)
+    {
+        CameraStream? on = _streams.FirstOrDefault(stream => stream.Pipeline is not null);
+        CameraSlot slot = on?.Slot ?? CameraSlot.First;
+        bool phones = PhoneHasCamera && slot == CameraSlot.First;
+        try
+        {
+            Check([new CameraChange(slot.StreamId, id, null)]);
+            on?.Set(id, null);
+        }
+        catch (RefusedException ex)
+        {
+            return WithoutPlace(ex.Message, slot);
+        }
+
+        _lastUsed = id;
+        if (phones)
+        {
+            _phoneCamera = id;
+        }
+
+        return null;
+    }
+
+    /// <summary>The camera to switch on for the phone, of these: the one used last, else the first named at the start, else the first; null if there is none.</summary>
+    private CameraDevice? NextForPhone(IReadOnlyList<CameraDevice> connected)
+    {
+        CameraDevice? Connected(string? id) => connected.FirstOrDefault(camera => camera.Id == id);
+        return Connected(_lastUsed) ?? Connected(_named) ?? connected.FirstOrDefault();
+    }
+
+    /// <summary>Why a camera was refused, without the place it begins with ("camera: "), which says nothing to a person at the phone window.</summary>
+    private static string WithoutPlace(string refusal, CameraSlot slot) =>
+        refusal.StartsWith($"{slot}: ", StringComparison.Ordinal) ? refusal[$"{slot}: ".Length..] : refusal;
 
     /// <summary>Switches off the camera <see cref="TurnOnForPhone"/> switched on, unless a viewer has changed the first camera since. Under the layout lock.</summary>
     public void TurnOffForPhone()

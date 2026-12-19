@@ -365,7 +365,7 @@ public sealed class SipTlsTests : IDisposable
         new("capture", "127.0.0.1", port, SipTransportKind.Tls, "secret-1", TrustsServer: true, AuthorityFile: authority);
 
     private StreamServer Server() =>
-        _servers.Create(token: Token, mode: Capture.Output.VideoMode.H264, hasAudio: true, talkBack: _output, phone: new PhoneDevices(_output, () => _microphone.Open()));
+        _servers.Create(token: Token, mode: Capture.Output.VideoMode.H264, hasAudio: true, talkBack: _output, phone: new PhoneDevices(_output, _ => _microphone.Open()));
 
     private SipEndpoint Start(StreamServer server)
     {

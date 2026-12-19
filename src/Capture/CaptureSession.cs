@@ -178,7 +178,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                 _server = new StreamServer(settings, this, initial, options.VideoMode, _audio is not null)
                 {
                     TalkBack = talkBack,
-                    Phone = new PhoneDevices(_phoneOutput, PhoneMicrophone.Open) { Camera = PhoneCamera },
+                    Phone = new PhoneDevices(_phoneOutput, PhoneMicrophone.Open) { Camera = PhoneCamera, ListMicrophones = PhoneMicrophone.List },
                 };
                 _server.Changed += OnStateChanged;
             }
@@ -1015,21 +1015,28 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
     }
 
     /// <summary>
-    /// The session's cameras as the phone switches them (<see cref="CameraStreams.TurnOnForPhone"/>,
-    /// <see cref="CameraStreams.TurnOffForPhone"/>), under the layout lock as a viewer's change is.
+    /// The session's cameras as the phone lists, chooses and switches them
+    /// (<see cref="CameraStreams.ListForPhone"/>, <see cref="CameraStreams.ChooseForPhone"/>,
+    /// <see cref="CameraStreams.TurnOnForPhone"/>, <see cref="CameraStreams.TurnOffForPhone"/>), under the layout lock as a viewer's change is.
     /// </summary>
     private sealed class SessionPhoneCamera(CaptureSession session) : IPhoneCamera
     {
         public bool TurnedOn => session._cameras.PhoneHasCamera;
 
-        public string? TurnOn()
+        public IReadOnlyList<PhoneDevice> Cameras => session._cameras.ListForPhone();
+
+        public string? Choose(string id) => Change(cameras => cameras.ChooseForPhone(id));
+
+        public string? TurnOn() => Change(cameras => cameras.TurnOnForPhone());
+
+        private string? Change(Func<CameraStreams, string?> change)
         {
             lock (session._layoutLock)
             {
                 try
                 {
                     session.RefuseIfShuttingDown();
-                    return session._cameras.TurnOnForPhone();
+                    return change(session._cameras);
                 }
                 catch (RefusedException ex)
                 {
