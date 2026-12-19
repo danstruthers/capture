@@ -18,7 +18,7 @@ namespace Capture.Phone;
 /// the first with a quieter tone, answering it holds the first, and a third is busy.
 /// </para>
 /// <para>
-/// What is said goes from the microphone (<see cref="PhoneDevices.OpenMicrophone"/>, open while a
+/// What is said goes from the microphone chosen (<see cref="PhoneDevices.OpenMicrophone"/>, open while a
 /// call is answered) to the call the buttons act on (<see cref="PhoneState.Current"/>); with it
 /// goes the camera's stream, or a screen's instead, from its live encoder, as a phone that
 /// watches gets it. What the other side sends, and the phone's tones, go to
@@ -52,7 +52,8 @@ internal sealed class PhoneLine : IDisposable
     private readonly object _lock = new();
     private readonly List<PhoneCall> _calls = []; // under _lock, in the order they came
     private readonly AutoResetEvent _toneChanged = new(false);
-    private readonly object _cameraGate = new(); // one change of the cameras at a time (SyncCamera)
+    private readonly object _cameraGate = new(); // one change of the cameras at a time (SyncCamera, ChooseCamera)
+    private readonly object _microphoneGate = new(); // one choice of microphone at a time (ChooseMicrophone)
     private PhoneCallInfo? _lastEnded;
     private bool _doNotDisturb;
     private bool _muted;
@@ -65,6 +66,13 @@ internal sealed class PhoneLine : IDisposable
     private long? _cameraUnwantedSince; // under _lock: since when no call wants the camera (Time's timestamp)
     private string? _cameraProblem;   // under _lock: why none could be switched on for the call
     private IPhoneMicrophone? _microphone; // under _lock: open while a call is answered
+    private string? _microphoneId;    // under _lock: the microphone chosen; null for Windows' default
+    private string? _microphoneName;  // under _lock: what it was called when it was chosen
+    private long _microphoneOffset;   // under _lock: from the microphone's own timestamps to those sent, which go on as one microphone takes over from another
+    private long? _microphoneSentAt;  // under _lock: when the last frame was sent on (Time's timestamp)
+    private long _microphoneSent;     // under _lock: its timestamp
+    private bool _microphoneNew;      // under _lock: whether the microphone took over from another, and has given nothing yet
+    private string? _deviceProblem;   // under _lock: why the microphone or the camera chosen last is not used
     private Thread? _toneThread;
     private volatile PhoneTone _tone;
     private volatile bool _disposed;
@@ -114,7 +122,8 @@ internal sealed class PhoneLine : IDisposable
                     [.. sources.Select(source => source.Id).Where(id => !IsCamera(id))],
                     _devices.Camera is not null,
                     _devices.Camera?.TurnedOn == true,
-                    _cameraProblem);
+                    _cameraProblem,
+                    _deviceProblem);
             }
         }
     }
@@ -562,6 +571,141 @@ internal sealed class PhoneLine : IDisposable
         Notify();
     }
 
+    /// <summary>
+    /// The microphones to choose from (<see cref="ChooseMicrophone"/>): Windows' default first,
+    /// then those connected; and the one chosen, marked, though it is not connected now. Not for
+    /// the window's thread: listing them can take a while.
+    /// </summary>
+    public IReadOnlyList<PhoneDevice> Microphones()
+    {
+        IReadOnlyList<(string Id, string Name)> connected = _devices.ListMicrophones();
+        string? chosen;
+        string? name;
+        lock (_lock)
+        {
+            chosen = _microphoneId;
+            name = _microphoneName;
+        }
+
+        var devices = new List<PhoneDevice> { new(null, "Windows' default", chosen is null) };
+        devices.AddRange(connected.Select(device => new PhoneDevice(device.Id, device.Name, device.Id == chosen)));
+        if (!devices.Any(device => device.Chosen))
+        {
+            devices.Add(new PhoneDevice(chosen, $"{name} (not connected)", true));
+        }
+
+        return devices;
+    }
+
+    /// <summary>The cameras to choose from (<see cref="ChooseCamera"/>). Not for the window's thread: listing them can take a while.</summary>
+    public IReadOnlyList<PhoneDevice> Cameras() => _devices.Camera?.Cameras ?? [];
+
+    /// <summary>
+    /// Chooses the microphone the calls send, by its id, or (null) whichever is Windows' default.
+    /// While a call is answered it takes over at once, opened before the other is let go of; if it
+    /// would not open, the other stays, and <see cref="PhoneState.DeviceProblem"/> says why.
+    /// </summary>
+    public void ChooseMicrophone(string? id)
+    {
+        string? name = id is null ? null : _devices.ListMicrophones().Where(device => device.Id == id).Select(device => device.Name).FirstOrDefault();
+        lock (_microphoneGate)
+        {
+            bool open;
+            lock (_lock)
+            {
+                open = MicrophoneWanted() && (_microphone is null || _microphoneId != id);
+                if (!open)
+                {
+                    Chosen();
+                }
+            }
+
+            if (open)
+            {
+                IPhoneMicrophone microphone;
+                try
+                {
+                    microphone = _devices.OpenMicrophone(id);
+                }
+                catch (Exception ex)
+                {
+                    Refused("microphone", ex.Message);
+                    return;
+                }
+
+                IPhoneMicrophone? replaced;
+                lock (_lock)
+                {
+                    Chosen();
+                    replaced = MicrophoneWanted() ? Use(microphone) : microphone; // the call may have ended meanwhile
+                }
+
+                Close(replaced);
+            }
+        }
+
+        Notify();
+
+        void Chosen()
+        {
+            _microphoneName = id == _microphoneId ? name ?? _microphoneName : name ?? id;
+            _microphoneId = id;
+            _deviceProblem = null;
+        }
+    }
+
+    /// <summary>
+    /// Chooses the camera the calls send: from the next call on, or at once if one is on, or if a
+    /// call goes without video for want of one. If it cannot be used, nothing changes, and
+    /// <see cref="PhoneState.DeviceProblem"/> says why.
+    /// </summary>
+    public void ChooseCamera(string id)
+    {
+        if (_devices.Camera is not { } camera)
+        {
+            return;
+        }
+
+        string? problem;
+        lock (_cameraGate)
+        {
+            try
+            {
+                problem = camera.Choose(id);
+            }
+            catch (Exception ex)
+            {
+                problem = ex.Message;
+            }
+        }
+
+        if (problem is not null)
+        {
+            Refused("camera", problem);
+            return;
+        }
+
+        lock (_lock)
+        {
+            _deviceProblem = null;
+            _cameraOnPending |= _cameraWanted && CameraOf(_server.Sources) is null;
+        }
+
+        SyncCamera();
+    }
+
+    /// <summary>The microphone or the camera chosen cannot be used: what was used before still is.</summary>
+    private void Refused(string device, string why)
+    {
+        Log.Warn($"Phone: the {device} was not changed: {why}");
+        lock (_lock)
+        {
+            _deviceProblem = $"The {device} was not changed: {why}";
+        }
+
+        Notify();
+    }
+
     private PhoneCall? Current()
     {
         lock (_lock)
@@ -730,61 +874,130 @@ internal sealed class PhoneLine : IDisposable
     {
         IPhoneMicrophone? close = null;
         bool open;
+        string? chosen;
         lock (_lock)
         {
-            bool wanted = !_disposed && _calls.Any(call => call.Info.State == PhoneCallState.Connected);
+            bool wanted = MicrophoneWanted();
             open = wanted && _microphone is null;
-            if (!wanted && _microphone is not null)
+            chosen = _microphoneId;
+            if (!wanted)
             {
                 close = _microphone;
                 _microphone = null;
+                _microphoneSentAt = null;
             }
         }
 
-        if (close is not null)
-        {
-            close.Captured -= OnMicrophone;
-            close.Dispose();
-            Log.Debug($"Phone: the microphone ({close.Name}) is closed.");
-        }
-
+        Close(close);
         if (!open)
         {
             return;
         }
 
-        IPhoneMicrophone microphone;
-        try
-        {
-            microphone = _devices.OpenMicrophone();
-        }
-        catch (Exception ex)
-        {
-            Log.Warn($"Phone: the microphone could not be opened ({ex.Message}); the other side hears nothing.");
-            return;
-        }
-
+        (IPhoneMicrophone? microphone, string? problem) = OpenMicrophone(chosen);
+        IPhoneMicrophone? unused = microphone;
         lock (_lock)
         {
-            if (_microphone is null && !_disposed && _calls.Any(call => call.Info.State == PhoneCallState.Connected))
+            // Otherwise it opened twice at once, was chosen meanwhile, or is not wanted by now.
+            if (_microphone is null && MicrophoneWanted())
             {
-                _microphone = microphone;
-                microphone.Captured += OnMicrophone;
-                Log.Debug($"Phone: the microphone ({microphone.Name}) is open.");
-                return;
+                _deviceProblem = problem;
+                unused = microphone is null ? null : Use(microphone);
             }
         }
 
-        microphone.Dispose(); // opened twice at once, or not wanted by the time it opened
+        Close(unused);
+        if (problem is not null)
+        {
+            Notify();
+        }
     }
 
-    /// <summary>20 ms of the microphone: to the call talked on, if any. On the microphone's thread.</summary>
-    private void OnMicrophone(AudioFrame frame)
+    /// <summary>Opens the microphone chosen, or if it would not open, Windows' default; and what to say about it, if anything.</summary>
+    private (IPhoneMicrophone? Microphone, string? Problem) OpenMicrophone(string? chosen)
+    {
+        string? problem = null;
+        if (chosen is not null)
+        {
+            try
+            {
+                return (_devices.OpenMicrophone(chosen), null);
+            }
+            catch (Exception ex)
+            {
+                problem = $"Windows' default microphone is used: the one chosen would not open ({ex.Message})";
+                Log.Warn($"Phone: {problem}");
+            }
+        }
+
+        try
+        {
+            return (_devices.OpenMicrophone(null), problem);
+        }
+        catch (Exception ex)
+        {
+            problem = $"The other side hears nothing: the microphone would not open ({ex.Message})";
+            Log.Warn($"Phone: {problem}");
+            return (null, problem);
+        }
+    }
+
+    /// <summary>Under <c>_lock</c>: whether a call is answered, and so wants the microphone.</summary>
+    private bool MicrophoneWanted() => !_disposed && _calls.Any(call => call.Info.State == PhoneCallState.Connected);
+
+    /// <summary>Under <c>_lock</c>: sends what this microphone hears from now on.</summary>
+    /// <returns>The one it takes over from, to be closed outside the lock; null if there was none.</returns>
+    private IPhoneMicrophone? Use(IPhoneMicrophone microphone)
+    {
+        IPhoneMicrophone? replaced = _microphone;
+        _microphone = microphone;
+        _microphoneOffset = 0;
+        _microphoneNew = _microphoneSentAt is not null;
+        microphone.Captured += frame => OnMicrophone(microphone, frame);
+        Log.Debug($"Phone: the microphone ({microphone.Name}) is open.");
+        return replaced;
+    }
+
+    /// <summary>Lets go of a microphone, if there is one. Not under <c>_lock</c>, which its thread may be waiting for.</summary>
+    private static void Close(IPhoneMicrophone? microphone)
+    {
+        if (microphone is not null)
+        {
+            microphone.Dispose();
+            Log.Debug($"Phone: the microphone ({microphone.Name}) is closed.");
+        }
+    }
+
+    /// <summary>
+    /// 20 ms of the microphone: to the call talked on, if any. On the microphone's thread. Each
+    /// microphone counts its timestamps from its own start; when one takes over from another, what
+    /// is sent goes on from the last frame by the time that has passed, as the other side expects.
+    /// </summary>
+    private void OnMicrophone(IPhoneMicrophone microphone, AudioFrame frame)
     {
         PhoneCall? talking;
         bool muted;
         lock (_lock)
         {
+            if (microphone != _microphone)
+            {
+                return; // another has taken over
+            }
+
+            if (_microphoneNew && _microphoneSentAt is { } sentAt)
+            {
+                long frames = Math.Max(1, (long)Math.Round(_devices.Time.GetElapsedTime(sentAt).Ticks / (double)PcmFormat.FrameDuration));
+                _microphoneOffset = _microphoneSent + (frames * PcmFormat.FrameDuration) - frame.Timestamp;
+            }
+
+            _microphoneNew = false;
+            _microphoneSent = frame.Timestamp + _microphoneOffset;
+            _microphoneSentAt = _devices.Time.GetTimestamp();
+            if (_microphoneOffset != 0)
+            {
+                frame = new AudioFrame { Samples = frame.Samples, Timestamp = _microphoneSent };
+            }
+
             talking = _calls.FirstOrDefault(call => call.Info is { State: PhoneCallState.Connected, OnHold: false, HeldByOther: false });
             muted = _muted;
         }

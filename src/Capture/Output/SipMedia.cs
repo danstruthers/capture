@@ -1,4 +1,6 @@
 using SIPSorcery.Net;
+using SIPSorcery.SIP.App;
+using SIPSorceryMedia.Abstractions;
 
 namespace Capture.Output;
 
@@ -15,7 +17,7 @@ internal static class SipMedia
     private const string EncryptedProfile = "RTP/SAVP";
 
     /// <summary>A call's media session, with no tracks yet.</summary>
-    public static RTPSession Session(bool encrypted) => new(new RtpSessionConfig
+    public static RTPSession Session(bool encrypted) => new CallSession(new RtpSessionConfig
     {
         RtpSecureMediaOption = encrypted ? RtpSecureMediaOptionEnum.SdpCryptoNegotiation : RtpSecureMediaOptionEnum.None,
     });
@@ -45,7 +47,60 @@ internal static class SipMedia
         }
     }
 
+    /// <summary>
+    /// Leaves each format's number (its RTP payload type) in an offer to either the sound or the
+    /// video. An offer may use one number for both, as each comes to a port of its own (FreeSWITCH
+    /// does for a browser's call: Opus and H.264 both 102), but SIPSorcery goes by the number alone
+    /// where the SDP names no SSRCs, and takes it all for sound: the camera is heard, as noise, and
+    /// never seen. The sound gives the number up if it has a codec by another (G.722, G.711);
+    /// otherwise the video does, and is turned down if it has no other.
+    /// </summary>
+    internal static void KeepApart(SDP offer)
+    {
+        SDPMediaAnnouncement? sound = offer.Media.FirstOrDefault(IsSound);
+        SDPMediaAnnouncement? video = offer.Media.FirstOrDefault(medium => medium.Media == SDPMediaTypesEnum.video && medium.Port != 0);
+        if (sound is null || video is null)
+        {
+            return;
+        }
+
+        int[] shared = [.. sound.MediaFormats.Keys.Intersect(video.MediaFormats.Keys)];
+        bool otherCodec = sound.MediaFormats.Any(format => !shared.Contains(format.Key) && IsCodec(format.Value));
+        foreach (int number in shared)
+        {
+            if (otherCodec || !IsCodec(sound.MediaFormats[number]))
+            {
+                sound.MediaFormats.Remove(number);
+            }
+            else if (video.MediaFormats.Count > 1)
+            {
+                video.MediaFormats.Remove(number);
+            }
+            else
+            {
+                video.Port = 0; // as an offer of no video says it (RFC 3264, 5.1), which keeps a format too
+            }
+        }
+    }
+
+    /// <summary>Whether a format of the sound is one a call can be held in (<see cref="WebRtcAudio.CodecOf"/>), not telephone events or a codec there is none for.</summary>
+    private static bool IsCodec(SDPAudioVideoMediaFormat format) => WebRtcAudio.CodecOf(format.ToAudioFormat()) != WebRtcAudioCodec.None;
+
     private static bool IsSound(SDPMediaAnnouncement medium) => medium.Media == SDPMediaTypesEnum.audio;
 
     private static bool HasProfile(SDPMediaAnnouncement medium, string profile) => medium.Transport.Trim().Equals(profile, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A call's media session, which keeps the formats of each offer apart (<see cref="KeepApart"/>): the one that begins the call, and any that changes it.</summary>
+    private sealed class CallSession(RtpSessionConfig config) : RTPSession(config)
+    {
+        public override SetDescriptionResultEnum SetRemoteDescription(SdpType sdpType, SDP sessionDescription)
+        {
+            if (sdpType == SdpType.offer)
+            {
+                KeepApart(sessionDescription);
+            }
+
+            return base.SetRemoteDescription(sdpType, sessionDescription);
+        }
+    }
 }

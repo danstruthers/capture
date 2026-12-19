@@ -3,8 +3,9 @@ using Capture.Audio;
 namespace Capture.Phone;
 
 /// <summary>
-/// The microphone the phone's calls send: Windows' default communications recording device (a
-/// headset's, often), or else its default recording device, read as the recordings read a
+/// The microphone the phone's calls send: the one chosen in the phone window, or Windows' default
+/// communications recording device (a headset's, often), or else its default recording device,
+/// read as the recordings read a
 /// microphone (<see cref="RecordingDeviceSource"/>), a little behind real time, and handed on in
 /// frames of 20 ms on a thread of its own. It is its own reading of the device, beside any the
 /// recording has: what the recording does with the microphone is unchanged.
@@ -37,13 +38,23 @@ internal sealed class PhoneMicrophone : IPhoneMicrophone
     /// <inheritdoc/>
     public string Name { get; }
 
-    /// <summary>Opens the microphone; throws why it cannot (there is none, or it would not open).</summary>
-    public static IPhoneMicrophone Open()
+    /// <summary>The microphones connected (recording devices), by id and name.</summary>
+    public static IReadOnlyList<(string Id, string Name)> List() =>
+        [.. AudioDevices.Enumerate().Where(device => device.Kind == AudioDeviceKind.Input).Select(device => (device.Id, device.Name))];
+
+    /// <summary>Opens the microphone with this id, or (null) the default one; throws why it cannot (there is none, it is not connected, or it would not open).</summary>
+    public static IPhoneMicrophone Open(string? chosen)
     {
-        string id = AudioDevices.GetDefaultCommunicationsId(AudioDeviceKind.Input)
+        string id = chosen
+            ?? AudioDevices.GetDefaultCommunicationsId(AudioDeviceKind.Input)
             ?? AudioDevices.GetDefaultId(AudioDeviceKind.Input)
             ?? throw new InvalidOperationException("there is no recording device");
-        AudioDeviceInfo device = AudioDevices.Get(id) ?? throw new InvalidOperationException("the default recording device is gone");
+        AudioDeviceInfo device = AudioDevices.Get(id) ?? throw new InvalidOperationException("Windows no longer knows it");
+        if (!device.IsConnected)
+        {
+            throw new InvalidOperationException($"{device.Name} is not connected");
+        }
+
         var microphone = new PhoneMicrophone(device);
         Log.Info($"Phone: the microphone is {device.Name} ({microphone._source.Format}).");
         return microphone;

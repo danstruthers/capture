@@ -55,6 +55,7 @@ internal sealed record PhoneCallInfo(
 /// <param name="CanTurnCameraOn">Whether the phone switches a camera on for a call when none is on (<see cref="PhoneDevices.Camera"/>).</param>
 /// <param name="CameraForCalls">Whether the camera is on because the phone switched it on for a call.</param>
 /// <param name="CameraProblem">Why no camera could be switched on for the call talked on, which goes on without video; null otherwise.</param>
+/// <param name="DeviceProblem">Why the microphone or the camera chosen last is not used; null otherwise.</param>
 internal sealed record PhoneState(
     bool Registered,
     string Number,
@@ -68,7 +69,8 @@ internal sealed record PhoneState(
     IReadOnlyList<string> Screens,
     bool CanTurnCameraOn = false,
     bool CameraForCalls = false,
-    string? CameraProblem = null)
+    string? CameraProblem = null,
+    string? DeviceProblem = null)
 {
     /// <summary>The call ringing at this PC, if one is.</summary>
     public PhoneCallInfo? Ringing => Calls.FirstOrDefault(call => call.State == PhoneCallState.Ringing);

@@ -26,21 +26,22 @@ internal sealed unsafe class PhoneWindow : IDisposable
     internal const int NumberId = 100;
 
     /// <summary>The buttons, by control id (<see cref="GetDlgItem"/>).</summary>
-    internal const int CallId = 130, HangUpId = 131, AnswerId = 132, DeclineId = 133, HoldId = 134, MuteId = 135, CameraId = 136, ScreenId = 137, HelpId = 138;
+    internal const int CallId = 130, HangUpId = 131, AnswerId = 132, DeclineId = 133, HoldId = 134, MuteId = 135, CameraId = 136, ScreenId = 137, HelpId = 138, CameraListId = 139, MicrophoneListId = 140;
 
     private const string Keys = "123456789*0#";
     private const int FirstKeyId = 110;
-    private const int FirstScreenItem = 200;
+    private const int FirstMenuItem = 200;
 
     private const uint Refresh = WM.WM_APP + 1;  // the phone changed
     private const uint Quit = WM.WM_APP + 2;     // close the window and stop
     private const uint Raise = WM.WM_APP + 3;    // show it, and take the focus (asked from the tray)
     private const uint Repaint = WM.WM_APP + 4;  // a picture came
+    private const uint Offer = WM.WM_APP + 5;    // the devices to choose from are listed (_offered)
     private const nuint ClockTimer = 1;           // once a second while there are calls: how long they have lasted
 
     // Logical pixels, at 96 DPI: see Layout.
     private const int Margin = 12, PanelWidth = 232, Gap = 8, KeyHeight = 40, ButtonHeight = 34, HelpHeight = 44, LineHeight = 20, MaxLines = 4;
-    private const int ClientWidth = 748, ClientHeight = 512;
+    private const int ClientWidth = 748, ClientHeight = 554;
 
     private static int s_instances;
 
@@ -56,6 +57,7 @@ internal sealed unsafe class PhoneWindow : IDisposable
     private volatile DecodedPicture? _sent; // the newest picture of what is sent
     private volatile PhoneView? _view;
     private int _repaintPosted;
+    private Offered? _offered; // the devices listed last, until the window's thread offers them
     private HWND _window;
 
     // The window's thread's.
@@ -91,6 +93,9 @@ internal sealed unsafe class PhoneWindow : IDisposable
         OnChanged();
     }
 
+    /// <summary>Devices to choose from, under the button that asked for them, and what choosing one does.</summary>
+    private sealed record Offered(int Button, IReadOnlyList<PhoneDevice> Devices, Action<PhoneDevice> Choose);
+
     private delegate LRESULT WindowProcedureHandler(HWND window, uint message, WPARAM wParam, LPARAM lParam);
 
     /// <summary>The window: for tests.</summary>
@@ -101,6 +106,9 @@ internal sealed unsafe class PhoneWindow : IDisposable
 
     /// <summary>How many calls brought the window up as they rang: for tests.</summary>
     internal int RaisedForRinging { get; private set; }
+
+    /// <summary>For tests: picks one of the devices offered, or none (null), in place of the menu.</summary>
+    internal Func<IReadOnlyList<PhoneDevice>, PhoneDevice?>? Pick { get; set; }
 
     /// <summary>A dial pad key's control id.</summary>
     internal static int KeyId(char key) => FirstKeyId + Keys.IndexOf(key, StringComparison.Ordinal);
@@ -257,7 +265,7 @@ internal sealed unsafe class PhoneWindow : IDisposable
             AddControl(FirstKeyId + i, "BUTTON", Keys[i].ToString(), (uint)BS.BS_PUSHBUTTON);
         }
 
-        foreach ((int id, string label) in new[] { (CallId, "Call"), (HangUpId, "Hang up"), (HoldId, "Hold"), (MuteId, "Mute"), (CameraId, "Camera off"), (ScreenId, "Send a screen…"), (AnswerId, "Answer"), (DeclineId, "Decline") })
+        foreach ((int id, string label) in new[] { (CallId, "Call"), (HangUpId, "Hang up"), (HoldId, "Hold"), (MuteId, "Mute"), (CameraId, "Camera off"), (ScreenId, "Send a screen…"), (CameraListId, "Choose camera…"), (MicrophoneListId, "Choose mic…"), (AnswerId, "Answer"), (DeclineId, "Decline") })
         {
             AddControl(id, "BUTTON", label, (uint)(BS.BS_PUSHBUTTON | WS.WS_TABSTOP));
         }
@@ -326,7 +334,7 @@ internal sealed unsafe class PhoneWindow : IDisposable
     /// <summary>
     /// Call for help at the top left, across the panel and taller than the rest; the number under
     /// it, then the dial pad in three columns, then the buttons in pairs: Call and Hang up, Hold and
-    /// Mute, Camera and Screen, and Answer and Decline, shown only while a call rings. The rest is
+    /// Mute, Camera and Screen, Choose camera and Choose mic, and Answer and Decline, shown only while a call rings. The rest is
     /// the video and the lines under it (<see cref="VideoArea"/>).
     /// </summary>
     private void Layout()
@@ -347,7 +355,7 @@ internal sealed unsafe class PhoneWindow : IDisposable
 
         top += (4 * (Scale(KeyHeight) + gap)) + gap;
         int half = (width - gap) / 2;
-        foreach ((int first, int second) in new[] { (CallId, HangUpId), (HoldId, MuteId), (CameraId, ScreenId), (AnswerId, DeclineId) })
+        foreach ((int first, int second) in new[] { (CallId, HangUpId), (HoldId, MuteId), (CameraId, ScreenId), (CameraListId, MicrophoneListId), (AnswerId, DeclineId) })
         {
             Move(first, left, top, half, Scale(ButtonHeight));
             Move(second, left + half + gap, top, half, Scale(ButtonHeight));
@@ -379,6 +387,14 @@ internal sealed unsafe class PhoneWindow : IDisposable
             case Repaint:
                 Interlocked.Exchange(ref _repaintPosted, 0);
                 InvalidateRect(window, null, FALSE);
+                return 0;
+
+            case Offer:
+                if (Interlocked.Exchange(ref _offered, null) is { } offered)
+                {
+                    ChooseDevice(offered);
+                }
+
                 return 0;
 
             case Raise:
@@ -485,6 +501,8 @@ internal sealed unsafe class PhoneWindow : IDisposable
         Set(MuteId, view.Mute);
         Set(CameraId, view.Camera);
         Set(ScreenId, view.Screen);
+        Set(CameraListId, view.ChooseCamera);
+        Set(MicrophoneListId, view.ChooseMicrophone);
         SetShown(AnswerId, view.Answer);
         SetShown(DeclineId, view.Decline);
 
@@ -587,6 +605,8 @@ internal sealed unsafe class PhoneWindow : IDisposable
             MuteId => view?.Mute.Command,
             CameraId => view?.Camera.Command,
             ScreenId => view?.Screen.Command,
+            CameraListId => view?.ChooseCamera.Command,
+            MicrophoneListId => view?.ChooseMicrophone.Command,
             _ => null,
         };
 
@@ -640,6 +660,12 @@ internal sealed unsafe class PhoneWindow : IDisposable
             case PhoneCommand.ChooseScreen:
                 ChooseScreen(control);
                 break;
+            case PhoneCommand.ChooseCamera:
+                Work(() => OfferDevices(new Offered(id, _line.Cameras(), device => _line.ChooseCamera(device.Id!))));
+                break;
+            case PhoneCommand.ChooseMicrophone:
+                Work(() => OfferDevices(new Offered(id, _line.Microphones(), device => _line.ChooseMicrophone(device.Id))));
+                break;
         }
     }
 
@@ -669,25 +695,59 @@ internal sealed unsafe class PhoneWindow : IDisposable
             return;
         }
 
+        if (Menu(button, [.. screens.Select(screen => (PhoneView.ScreenLabel(screen), false))]) is { } chosen)
+        {
+            string screen = screens[chosen];
+            Work(() => _line.Screen = screen);
+        }
+    }
+
+    /// <summary>Has the window's thread offer devices, once they are listed, which can take a while and so is done off it.</summary>
+    private void OfferDevices(Offered offered)
+    {
+        Interlocked.Exchange(ref _offered, offered);
+        PostMessageW(_window, Offer, 0, 0);
+    }
+
+    /// <summary>The cameras or the microphones, in a menu under the button, the one used ticked: another one chosen is used from now on.</summary>
+    private void ChooseDevice(Offered offered)
+    {
+        IReadOnlyList<PhoneDevice> devices = offered.Devices;
+        PhoneDevice? picked = Pick is { } pick ? pick(devices)
+            : Menu(_controls[offered.Button], [.. devices.Select(device => (PhoneView.MenuText(device.Name), device.Chosen))]) is { } index ? devices[index]
+            : null;
+        if (picked is not null)
+        {
+            Work(() => offered.Choose(picked));
+        }
+    }
+
+    /// <summary>Shows a menu under a button, until something is chosen or it is dismissed: the number of the item chosen, from 0; or null.</summary>
+    private int? Menu(HWND button, IReadOnlyList<(string Label, bool Ticked)> items)
+    {
         HMENU menu = CreatePopupMenu();
         try
         {
-            for (int i = 0; i < screens.Count; i++)
+            for (int i = 0; i < items.Count; i++)
             {
-                fixed (char* label = PhoneView.ScreenLabel(screens[i]))
+                fixed (char* label = items[i].Label)
                 {
-                    AppendMenuW(menu, MF.MF_STRING, (nuint)(FirstScreenItem + i), label);
+                    AppendMenuW(menu, MF.MF_STRING | (items[i].Ticked ? (uint)MF.MF_CHECKED : 0), (nuint)(FirstMenuItem + i), label);
+                }
+            }
+
+            if (items.Count == 0)
+            {
+                fixed (char* label = "None is connected")
+                {
+                    AppendMenuW(menu, MF.MF_STRING | MF.MF_GRAYED, 0, label);
                 }
             }
 
             RECT place;
             GetWindowRect(button, &place);
             int chosen = TrackPopupMenu(menu, TPM.TPM_RETURNCMD | TPM.TPM_NONOTIFY | TPM.TPM_LEFTALIGN | TPM.TPM_TOPALIGN, place.left, place.bottom, 0, _window, null);
-            if (chosen >= FirstScreenItem && chosen < FirstScreenItem + screens.Count)
-            {
-                string screen = screens[chosen - FirstScreenItem];
-                Work(() => _line.Screen = screen);
-            }
+            return chosen >= FirstMenuItem && chosen < FirstMenuItem + items.Count ? chosen - FirstMenuItem : null;
         }
         finally
         {
@@ -803,9 +863,10 @@ internal sealed unsafe class PhoneWindow : IDisposable
             top = band.bottom + Scale(4);
         }
 
-        // The calls, then what the camera is doing for them: switched on by the phone (so recorded), or why there is no video.
-        IEnumerable<string> lines = view.CameraNotice is { } notice ? [.. view.Calls.Take(MaxLines - 1), notice] : view.Calls.Take(MaxLines);
-        foreach (string line in lines)
+        // The calls, then what the camera is doing for them: switched on by the phone (so recorded),
+        // or why there is no video; and why a device chosen is not used.
+        string[] notices = [.. new[] { view.CameraNotice, view.DeviceNotice }.OfType<string>()];
+        foreach (string line in view.Calls.Take(MaxLines - notices.Length).Concat(notices))
         {
             var place = new RECT { left = video.left, top = top, right = video.right, bottom = top + Scale(LineHeight) };
             DrawLine(dc, line, place, DT.DT_VCENTER);

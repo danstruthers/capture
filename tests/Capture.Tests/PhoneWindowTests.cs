@@ -104,6 +104,44 @@ public sealed class PhoneWindowTests : IDisposable
         WaitUntil(() => helpLine.Cancelled, "the call to the help line to be cancelled");
     }
 
+    [Fact]
+    public void The_microphone_and_the_camera_are_chosen_from_menus_that_tick_the_ones_chosen()
+    {
+        var camera = new FakePhoneCamera();
+        StreamServer server = _servers.Create(token: "sip-test-token-1", mode: VideoMode.H264, hasAudio: true, phone: new PhoneDevices(_output, _ => _microphone.Open())
+        {
+            Camera = camera,
+            ListMicrophones = () => [("headset", "Head & set")],
+        });
+        camera.Server = server;
+        using SipEndpoint endpoint = Start(server);
+        using var window = new PhoneWindow(endpoint.Line, () => null, visible: false);
+        IReadOnlyList<PhoneDevice>? offered = null;
+        window.Pick = devices =>
+        {
+            offered = devices;
+            return devices[1];
+        };
+
+        Click(window, PhoneWindow.MicrophoneListId);
+        WaitUntil(() => endpoint.Line.Microphones()[1].Chosen, "the microphone to be chosen");
+        Assert.Equal([new PhoneDevice(null, "Windows' default", true), new("headset", "Head & set", false)], offered);
+
+        Click(window, PhoneWindow.CameraListId);
+        WaitUntil(() => camera.Chosen == "cam-2", "the camera to be chosen");
+        Assert.Equal(["Webcam", "Document camera"], offered!.Select(device => device.Name));
+
+        // Nothing picked, nothing changed.
+        window.Pick = devices =>
+        {
+            offered = null;
+            return null;
+        };
+        Click(window, PhoneWindow.MicrophoneListId);
+        WaitUntil(() => offered is null, "the menu to be shown again");
+        Assert.True(endpoint.Line.Microphones()[1].Chosen);
+    }
+
     private static HWND Control(PhoneWindow window, int id) => GetDlgItem(window.Handle, id);
 
     private static bool Shown(PhoneWindow window, int id) => (GetWindowLongW(Control(window, id), GWL.GWL_STYLE) & WS.WS_VISIBLE) != 0;
@@ -130,7 +168,7 @@ public sealed class PhoneWindowTests : IDisposable
     }
 
     private StreamServer Server() =>
-        _servers.Create(token: "sip-test-token-1", mode: VideoMode.H264, hasAudio: true, phone: new PhoneDevices(_output, () => _microphone.Open()));
+        _servers.Create(token: "sip-test-token-1", mode: VideoMode.H264, hasAudio: true, phone: new PhoneDevices(_output, _ => _microphone.Open()));
 
     private SipEndpoint Start(StreamServer server)
     {

@@ -1258,6 +1258,8 @@ has:
 - **Mute**, which sends silence, and **Camera off**;
 - **Send a screen…**, which sends one of the screens instead of the camera, and **Send the camera**,
   which goes back;
+- **Choose camera…** and **Choose mic…**, which offer the cameras and the microphones connected,
+  the ones calls use ticked, before or during a call;
 - **Hold** and **Resume**;
 - a second call: it rings with a short tone every 10 seconds, and shows under the first.
   **Answer** puts the first on hold; **Decline** turns it away (486 Busy Here). A third is
@@ -1293,8 +1295,16 @@ was on already, or that a viewer changes meanwhile, is left as it is. If no came
 on (none is connected, or another program has it), the call goes on without video, and the
 window says why. Press **Camera off** before or during a call to send no video at all. Video is
 sent whether or not the capture streams to viewers; a call is not a viewer, and is not counted as one. The microphone
-is Windows' default communications recording device (a headset's), opened while a call is
-answered; there is no echo cancelling, so a headset is best.
+is Windows' default communications recording device (a headset's), unless another is chosen, and is
+open while a call is answered; there is no echo cancelling, so a headset is best.
+
+**Choose mic…** changes the phone's microphone only, not what the recording takes. During a call the
+new one takes over at once. If it cannot be opened, the call keeps the one it has and the window says
+why; if the one chosen cannot be opened when a call is answered (it is unplugged), Windows' default
+is used. **Choose camera…** with no camera on picks the one the next call switches on. With one on,
+it replaces it for whoever watches and for the recording too, as a change on the viewer page does.
+Another program may have a camera to itself: the window then says it cannot be used. Both
+choices last until the capture client stops.
 
 As with [talking back](#talking-back), the other side is heard where nothing records them, and
 their video is shown in a window left out of every screen capture; if every playback device is

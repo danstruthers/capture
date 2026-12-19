@@ -36,6 +36,12 @@ internal enum PhoneCommand
     /// <summary>Sends the camera again.</summary>
     CameraOn,
 
+    /// <summary>Offers the cameras, one of which the phone's calls send.</summary>
+    ChooseCamera,
+
+    /// <summary>Offers the microphones, one of which the phone's calls send.</summary>
+    ChooseMicrophone,
+
     /// <summary>Offers the screens, one of which is sent in place of the camera.</summary>
     ChooseScreen,
 
@@ -83,6 +89,18 @@ internal sealed record PhoneView(
     bool KeysSendTones,
     string? CameraNotice = null)
 {
+    /// <summary>Choose camera…: at any time, where the phone has cameras to choose from.</summary>
+    public PhoneButton ChooseCamera { get; init; }
+
+    /// <summary>Choose mic…: at any time.</summary>
+    public PhoneButton ChooseMicrophone { get; init; }
+
+    /// <summary>Why the microphone or the camera chosen is not used (<see cref="PhoneState.DeviceProblem"/>); null otherwise.</summary>
+    public string? DeviceNotice { get; init; }
+
+    /// <summary>A device's name as a menu's text, where an &amp; has to be written twice to be shown.</summary>
+    public static string MenuText(string name) => name.Replace("&", "&&", StringComparison.Ordinal);
+
     /// <summary>The view of <paramref name="state"/> at <paramref name="now"/> (<see cref="Environment.TickCount64"/>), with <paramref name="callersRecorded"/> said while a call is answered.</summary>
     public static PhoneView For(PhoneState state, long now, string? callersRecorded = null)
     {
@@ -147,7 +165,12 @@ internal sealed record PhoneView(
             camera,
             screen,
             talking is not null,
-            cameraNotice);
+            cameraNotice)
+        {
+            ChooseCamera = new PhoneButton(PhoneCommand.ChooseCamera, "Choose camera…", Enabled: state.CanTurnCameraOn),
+            ChooseMicrophone = new PhoneButton(PhoneCommand.ChooseMicrophone, "Choose mic…"),
+            DeviceNotice = state.DeviceProblem,
+        };
     }
 
     /// <summary>"Screen 1", "All screens", "Part of the screen", "A window": a screen's stream, as the phone window offers it.</summary>

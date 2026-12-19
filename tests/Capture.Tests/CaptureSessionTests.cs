@@ -207,6 +207,55 @@ public sealed class CaptureSessionTests : IDisposable
     }
 
     [FactNeeding(Needs.MediaFoundation)]
+    public void For_the_phone_the_camera_chosen_is_the_one_switched_on_and_one_on_is_changed()
+    {
+        var machine = new FakeSessionHost(1, "Test Camera", "Document camera");
+        using CaptureSession session = Session(machine);
+        session.Start();
+        IPhoneCamera phone = session.PhoneCamera;
+        string? Selected() => session.GetState().Camera.Selected;
+        Assert.Equal([new PhoneDevice("camera-id-0", "Test Camera", true), new("camera-id-1", "Document camera", false)], phone.Cameras);
+
+        // With none on, choosing switches none on: the next call does.
+        Assert.Null(phone.Choose("camera-id-1"));
+        Assert.Null(Selected());
+        Assert.Equal("camera-id-1", phone.Cameras.Single(camera => camera.Chosen).Id);
+        Assert.Null(phone.TurnOn());
+        Assert.Equal("camera-id-1", Selected());
+
+        // Changed for the call, it is still the phone's to switch off.
+        Assert.Null(phone.Choose("camera-id-0"));
+        Assert.Equal("camera-id-0", Selected());
+        Assert.True(phone.TurnedOn);
+        phone.TurnOff();
+        Assert.Null(Selected());
+
+        // One the person switched on is changed too, as from the viewer page, and is left on.
+        session.Configure(Configure("""{"camera":"camera-id-1"}"""));
+        Assert.Null(phone.Choose("camera-id-0"));
+        Assert.Equal("camera-id-0", Selected());
+        Assert.False(phone.TurnedOn);
+        phone.TurnOff();
+        Assert.Equal("camera-id-0", Selected());
+        Assert.Equal("that camera is not connected (any more).", phone.Choose("camera-id-9"));
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
+    public void For_the_phone_a_camera_that_cannot_be_changed_to_leaves_the_one_that_is_on_and_says_why()
+    {
+        var machine = new FakeSessionHost(1, "Test Camera", "Document camera");
+        using CaptureSession session = Session(machine);
+        session.Start();
+        IPhoneCamera phone = session.PhoneCamera;
+        Assert.Null(phone.TurnOn());
+        machine.Unusable["camera-id-1"] = "another program has it";
+        Assert.Equal("Document camera cannot be used: another program has it", phone.Choose("camera-id-1"));
+        Assert.Equal("camera-id-0", session.GetState().Camera.Selected);
+        Assert.True(phone.TurnedOn);
+        Assert.Equal("camera-id-0", phone.Cameras.Single(camera => camera.Chosen).Id);
+    }
+
+    [FactNeeding(Needs.MediaFoundation)]
     public void For_the_phone_with_no_camera_connected_none_is_switched_on_and_it_says_so()
     {
         var machine = new FakeSessionHost(1);

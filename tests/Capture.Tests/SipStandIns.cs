@@ -32,11 +32,28 @@ internal static class SipTesting
     }
 
     /// <summary>A stand-in's media: plain RTP, or SRTP with its keys in the SDP (RTP/SAVP and a=crypto) and nothing else.</summary>
-    public static RTPSession Media(bool encrypted, IPAddress? bind = null) => new(new RtpSessionConfig
+    public static RTPSession Media(bool encrypted, IPAddress? bind = null) => new UnnamedStreams(new RtpSessionConfig
     {
         RtpSecureMediaOption = encrypted ? RtpSecureMediaOptionEnum.SdpCryptoNegotiation : RtpSecureMediaOptionEnum.None,
         BindAddress = bind,
     });
+}
+
+/// <summary>
+/// A phone's media session, whose SDP does not say which SSRC each stream has (a=ssrc), as desk
+/// phones' and FreeSWITCH's does not: only the ports and the formats' numbers tell them apart.
+/// </summary>
+internal sealed class UnnamedStreams(RtpSessionConfig config) : RTPSession(config), IMediaSession
+{
+    SDP IMediaSession.CreateOffer(IPAddress connectionAddress) => Unnamed(CreateOffer(connectionAddress));
+
+    SDP IMediaSession.CreateAnswer(IPAddress connectionAddress) => Unnamed(CreateAnswer(connectionAddress));
+
+    private static SDP Unnamed(SDP sdp)
+    {
+        sdp.Media.ForEach(media => media.SsrcAttributes.Clear());
+        return sdp;
+    }
 }
 
 /// <summary>The datagrams that come to a medium's port, whatever they hold: a media session passes on only what it can make sense of.</summary>
@@ -133,7 +150,9 @@ internal sealed class StandInPhone : IDisposable
     /// <param name="from">The phone's number: the user of its SIP address, in the call's From header.</param>
     /// <param name="audio">The one audio codec it offers: G.711 mu-law unless given.</param>
     /// <param name="encrypted">Whether its media are SRTP: as the registrar has TLS unless given.</param>
-    public StandInPhone(StandInRegistrar registrar, bool video = true, string from = "400999", SDPWellKnownMediaFormatsEnum audio = SDPWellKnownMediaFormatsEnum.PCMU, bool? encrypted = null)
+    /// <param name="formats">The audio codecs it offers instead of <paramref name="audio"/>, in order.</param>
+    /// <param name="videoFormat">The number its H.264 goes by: its RTP payload type.</param>
+    public StandInPhone(StandInRegistrar registrar, bool video = true, string from = "400999", SDPWellKnownMediaFormatsEnum audio = SDPWellKnownMediaFormatsEnum.PCMU, bool? encrypted = null, List<AudioFormat>? formats = null, int videoFormat = 100)
     {
         _from = from;
         _session = SipTesting.Media(encrypted ?? registrar.IsSecure, IPAddress.Loopback);
@@ -148,10 +167,10 @@ internal sealed class StandInPhone : IDisposable
         _agent.RemotePutOnHold += () => Held = true;
         _agent.RemoteTookOffHold += () => Held = false;
         _agent.OnDtmfTone += (key, _) => Tones.Add(key);
-        _session.addTrack(new MediaStreamTrack(new AudioFormat(audio), MediaStreamStatusEnum.SendRecv));
+        _session.addTrack(new MediaStreamTrack(formats ?? [new AudioFormat(audio)], MediaStreamStatusEnum.SendRecv));
         if (video)
         {
-            _session.addTrack(new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.H264, 100, 90000, "packetization-mode=1"), MediaStreamStatusEnum.SendRecv));
+            _session.addTrack(new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.H264, videoFormat, 90000, "packetization-mode=1"), MediaStreamStatusEnum.SendRecv));
         }
 
         _session.OnRtpPacketReceived += (_, media, packet) => _packets.Add((media, packet));
