@@ -373,7 +373,7 @@ internal sealed class WebRtcPeer
     /// <c>ccm fir</c> (Full Intra Request), where the offer has not got them. Without them a browser
     /// that lost a packet cannot say so, and shows a broken or frozen picture until the next key
     /// frame the stream makes by itself. Generic <c>nack</c> (asking for packets again) is not
-    /// offered, and is taken out where SIPSorcery offers it (as 10.0.21 does): nothing here sends a
+    /// offered, and is taken out where SIPSorcery offers it (as 11.0.1 does): nothing here sends a
     /// packet twice, and a browser waiting for one would only show the loss later.
     /// </summary>
     internal static string WithKeyFrameRequests(string sdp)

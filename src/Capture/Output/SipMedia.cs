@@ -90,9 +90,26 @@ internal static class SipMedia
 
     private static bool HasProfile(SDPMediaAnnouncement medium, string profile) => medium.Transport.Trim().Equals(profile, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>A call's media session, which keeps the formats of each offer apart (<see cref="KeepApart"/>): the one that begins the call, and any that changes it.</summary>
-    private sealed class CallSession(RtpSessionConfig config) : RTPSession(config)
+    /// <summary>
+    /// A call's media session. It keeps the formats of each offer apart (<see cref="KeepApart"/>): the
+    /// one that begins the call, and any that changes it. And a description from the far end and a
+    /// change of direction (hold, resume) go one at a time: SIPSorcery (11.0.1) works out the new
+    /// directions first and sets them after, so a change in between was lost. A call resumed just as
+    /// the far end answered the hold then stayed on hold, though the phone showed it resumed.
+    /// </summary>
+    private sealed class CallSession(RtpSessionConfig config) : RTPSession(config), IMediaSession
     {
+        private readonly object _directions = new();
+
+        /// <summary>As the user agent asks for a direction, on the thread that holds or resumes the call.</summary>
+        void IMediaSession.SetMediaStreamStatus(SDPMediaTypesEnum kind, MediaStreamStatusEnum status)
+        {
+            lock (_directions)
+            {
+                SetMediaStreamStatus(kind, status);
+            }
+        }
+
         public override SetDescriptionResultEnum SetRemoteDescription(SdpType sdpType, SDP sessionDescription)
         {
             if (sdpType == SdpType.offer)
@@ -100,7 +117,10 @@ internal static class SipMedia
                 KeepApart(sessionDescription);
             }
 
-            return base.SetRemoteDescription(sdpType, sessionDescription);
+            lock (_directions)
+            {
+                return base.SetRemoteDescription(sdpType, sessionDescription);
+            }
         }
     }
 }

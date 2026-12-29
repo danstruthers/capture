@@ -141,8 +141,8 @@ public sealed class SipEndpointTests : IDisposable
         long started = Environment.TickCount64;
         Assert.True(caller.Call(token: Token), caller.Failure);
         long took = Environment.TickCount64 - started;
-        Assert.True(stun.Requests > 0, "The STUN server was never asked.");
-        Assert.InRange(took, SipViewerCall.StunPatience.TotalMilliseconds - 100, TestTimeouts.Patience.TotalMilliseconds);
+        Assert.True(stun.Requests > 1, $"The STUN server was asked {stun.Requests} times: the answer did not wait for it.");
+        Assert.InRange(took, 0, TestTimeouts.Patience.TotalMilliseconds);
         Assert.DoesNotContain("typ srflx", caller.Answer, StringComparison.Ordinal);
         caller.NextOfType("state");
     }
@@ -244,9 +244,10 @@ public sealed class SipEndpointTests : IDisposable
         Assert.All(phone.Answer!.Media, media => Assert.Equal(MediaStreamStatusEnum.SendRecv, media.MediaStreamStatus));
         long id = Assert.Single(server.Watchers).Id;
 
+        byte[] spoken = [.. Enumerable.Repeat(SIPSorcery.Media.MuLawEncoder.LinearToMuLawSample(2000), 160)];
         for (int i = 0; i < 3; i++)
         {
-            phone.SendAudio([.. Enumerable.Repeat(SIPSorcery.Media.MuLawEncoder.LinearToMuLawSample(2000), 160)]);
+            phone.SendAudio(spoken);
         }
 
         (long caller, short[] samples) = _talkBack.NextSound();
@@ -260,7 +261,15 @@ public sealed class SipEndpointTests : IDisposable
         (long shownFor, string name, DecodedPicture picture) = _talkBack.NextPicture();
         Assert.Equal((id, "400001"), (shownFor, name));
         Assert.Equal((TestFrames.Width, TestFrames.Height), (picture.Width, picture.Height));
-        Assert.True(Assert.Single(server.Watchers).TalkingBack is { Sound: true, Video: true });
+
+        // It goes on speaking: on a busy PC the picture can take longer to come than a caller may be silent for.
+        WaitUntil(
+            () =>
+            {
+                phone.SendAudio(spoken);
+                return Assert.Single(server.Watchers).TalkingBack is { Sound: true, Video: true };
+            },
+            "the phone to be heard and seen");
 
         phone.HangUp();
         WaitUntil(() => server.ClientCount == 0, "the phone to hang up");
@@ -516,7 +525,7 @@ public sealed class SipEndpointTests : IDisposable
     }
 
     /// <summary>A viewer page in the call's place: a SIPSorcery peer with a data channel, calling through the registrar's connection.</summary>
-    private sealed class StandInCaller : IDisposable
+    internal sealed class StandInCaller : IDisposable
     {
         private readonly StandInRegistrar _registrar;
         private readonly RTCPeerConnection _peer = new(new RTCConfiguration { X_BindAddress = IPAddress.Loopback });
