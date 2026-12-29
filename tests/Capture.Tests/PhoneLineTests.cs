@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Capture.Audio;
 using Capture.Output;
 using Capture.Phone;
@@ -378,6 +379,10 @@ public sealed class PhoneLineTests : IDisposable
         Assert.Equal(0, caller.NextPacket(SDPMediaTypesEnum.audio).Header.PayloadType);
     }
 
+    /// <summary>
+    /// What the caller ends up as is what counts, not how often it was held on the way: changes asked
+    /// for while one is under way go as one, with the last of them.
+    /// </summary>
     [Fact]
     public void A_call_resumed_before_the_hold_is_answered_is_resumed_and_the_other_way_round()
     {
@@ -390,19 +395,35 @@ public sealed class PhoneLineTests : IDisposable
             // The far end's answer to the hold comes after the resume was asked for.
             line.Hold();
             line.Resume();
-            WaitUntil(() => caller.TimesHeld == (3 * i) - 2 && !caller.Held, $"the caller to be taken off hold ({i})");
+            StaysHeld(false, $"the caller to be taken off hold ({i})");
 
             line.Hold();
-            WaitUntil(() => caller.TimesHeld == (3 * i) - 1 && caller.Held, "the caller to be put on hold");
+            WaitUntil(() => caller.Held, "the caller to be put on hold");
             line.Resume();
             line.Hold();
-            WaitUntil(() => caller.TimesHeld == 3 * i && caller.Held, $"the caller to be put back on hold ({i})");
+            StaysHeld(true, $"the caller to be put back on hold ({i})");
             line.Resume();
-            WaitUntil(() => !caller.Held, "the caller to be taken off hold");
+            StaysHeld(false, $"the caller to be taken off hold again ({i})");
         }
 
         _microphone.Speak(Tone(440));
         Assert.Equal(0, caller.NextPacket(SDPMediaTypesEnum.audio).Header.PayloadType);
+
+        void StaysHeld(bool held, string what)
+        {
+            var since = Stopwatch.StartNew();
+            WaitUntil(
+                () =>
+                {
+                    if (caller.Held != held)
+                    {
+                        since.Restart();
+                    }
+
+                    return since.ElapsedMilliseconds > 100;
+                },
+                what);
+        }
     }
 
     [Fact]

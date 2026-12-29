@@ -164,11 +164,7 @@ internal sealed class StandInPhone : IDisposable
         };
         _agent.ClientCallRinging += (_, response) => Progress = response.Status;
         _agent.OnCallHungup += _ => HungUp = true;
-        _agent.RemotePutOnHold += () =>
-        {
-            Held = true;
-            TimesHeld++;
-        };
+        _agent.RemotePutOnHold += () => Held = true;
         _agent.RemoteTookOffHold += () => Held = false;
         _agent.OnDtmfTone += (key, _) => Tones.Add(key);
         _session.addTrack(new MediaStreamTrack(formats ?? [new AudioFormat(audio)], MediaStreamStatusEnum.SendRecv));
@@ -196,9 +192,6 @@ internal sealed class StandInPhone : IDisposable
 
     /// <summary>Whether the capture client has put it on hold (a re-INVITE that only sends, or sends nothing).</summary>
     public bool Held { get; private set; }
-
-    /// <summary>How many times the capture client has put it on hold.</summary>
-    public int TimesHeld { get; private set; }
 
     /// <summary>The DTMF digits that came as RFC 4733 telephone events, in order: 0-9, then 10 for *, 11 for #.</summary>
     public BlockingCollection<byte> Tones { get; } = [];
