@@ -280,8 +280,12 @@ public sealed class SipTlsTests : IDisposable
         }
 
         using var keepAlive = new SipKeepAlive(near, sending, every: Timeout.InfiniteTimeSpan);
-        Assert.Equal(SetDescriptionResultEnum.OK, near.SetRemoteDescription(SdpType.offer, far.CreateOffer(IPAddress.Loopback)));
-        Assert.Equal(SetDescriptionResultEnum.OK, far.SetRemoteDescription(SdpType.answer, near.CreateAnswer(IPAddress.Loopback)));
+        SDP offer = far.CreateOffer(IPAddress.Loopback);
+        Assert.Equal(SetDescriptionResultEnum.OK, far.SetLocalDescription(SdpType.offer, offer));
+        Assert.Equal(SetDescriptionResultEnum.OK, near.SetRemoteDescription(SdpType.offer, offer));
+        SDP answer = near.CreateAnswer(IPAddress.Loopback);
+        Assert.Equal(SetDescriptionResultEnum.OK, near.SetLocalDescription(SdpType.answer, answer));
+        Assert.Equal(SetDescriptionResultEnum.OK, far.SetRemoteDescription(SdpType.answer, answer));
         far.Start();
         Expect(0, 0);
 

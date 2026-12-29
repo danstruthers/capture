@@ -49,6 +49,45 @@ public sealed class PhoneViewTests
     }
 
     [Fact]
+    public void Over_their_picture_it_says_who_the_call_is_with_and_how_it_stands()
+    {
+        Assert.Null(PhoneView.For(Idle, now: 0).Other);
+        Assert.Null(PhoneView.For(Idle with { Calls = [FrontDesk] }, now: 0).Other); // the band says who calls
+
+        PhoneCallInfo placed = new(-3, Incoming: false, "9", "9", PhoneCallState.Calling);
+        Assert.Equal(new PhoneOther("9", "Calling…"), PhoneView.For(Idle with { Calls = [placed] }, now: 0).Other);
+        Assert.Equal(new PhoneOther("9", "Ringing…"), PhoneView.For(Idle with { Calls = [placed with { Alerting = true }] }, now: 0).Other);
+
+        PhoneCallInfo answered = FrontDesk with { State = PhoneCallState.Connected, ConnectedAt = 1_000 };
+        Assert.Equal(new PhoneOther("Front desk", "400003 · 1:05"), PhoneView.For(Idle with { Calls = [answered] }, now: 66_000).Other);
+        Assert.Equal(new PhoneOther("400002", "0:00 · on hold"), PhoneView.For(Idle with { Calls = [Talking with { OnHold = true }] }, now: 1_000).Other);
+    }
+
+    [Theory]
+    [InlineData("Front desk", "FD")]
+    [InlineData("Dan's Desk (upstairs)", "DD")]
+    [InlineData("élodie", "É")]
+    [InlineData("400003", "")] // a number: a handset stands for it
+    [InlineData("+1 206 555 0100", "")]
+    [InlineData("", "")]
+    public void Someone_without_a_picture_is_shown_by_their_initials(string name, string initials)
+    {
+        Assert.Equal(initials, PhoneOther.InitialsOf(name));
+    }
+
+    [Fact]
+    public void A_call_button_says_in_a_word_or_two_what_it_does_and_is_lit_while_it_has_something_off_or_held()
+    {
+        PhoneView plain = PhoneView.For(Idle with { Calls = [Talking] }, now: 0);
+        Assert.Equal(["Mute", "Camera off", "Screen", "Hold", "Hang up"], new[] { plain.Mute, plain.Camera, plain.Screen, plain.Hold, plain.HangUp }.Select(button => button.Short));
+        Assert.DoesNotContain(new[] { plain.Mute, plain.Camera, plain.Screen, plain.Hold, plain.HangUp }, button => button.Lit);
+
+        PhoneView changed = PhoneView.For(Idle with { Calls = [Talking with { OnHold = true }], Muted = true, CameraOff = true, Screen = "screen1" }, now: 0);
+        Assert.Equal(["Unmute", "Camera on", "Stop screen", "Resume"], new[] { changed.Mute, changed.Camera, changed.Screen, changed.Hold }.Select(button => button.Short));
+        Assert.All(new[] { changed.Mute, changed.Camera, changed.Screen, changed.Hold }, button => Assert.True(button.Lit));
+    }
+
+    [Fact]
     public void The_camera_and_the_microphone_can_be_chosen_at_any_time_and_one_that_cannot_be_used_says_why()
     {
         PhoneView view = PhoneView.For(Idle with { CanTurnCameraOn = true }, now: 0);
@@ -61,6 +100,33 @@ public sealed class PhoneViewTests
         Assert.Equal("The microphone was not changed: it is in use", refused.DeviceNotice);
         Assert.Equal("The camera is on for the call, and is recorded while it is on.", refused.CameraNotice); // both are said
         Assert.Equal("Head && set", PhoneView.MenuText("Head & set")); // in a menu, a single & underlines the next letter
+    }
+
+    [Fact]
+    public void A_call_that_rings_says_who_calls_apart_from_the_rest_and_what_answering_does_to_another()
+    {
+        Assert.Null(PhoneView.For(Idle, now: 0).Ringing);
+        Assert.Null(PhoneView.For(Idle with { Calls = [Talking] }, now: 0).Ringing);
+
+        PhoneRinging alone = PhoneView.For(Idle with { Calls = [FrontDesk] }, now: 0).Ringing!;
+        Assert.Equal(new PhoneRinging(-2, "Front desk", "400003", null), alone);
+        Assert.Equal("400003 is calling", alone.Line);
+        Assert.Equal("Front desk (400003) is calling", alone.Title);
+
+        // Someone with no name but their number is not named twice.
+        PhoneCallInfo unnamed = FrontDesk with { Name = "400003" };
+        PhoneRinging number = PhoneView.For(Idle with { Calls = [unnamed] }, now: 0).Ringing!;
+        Assert.Equal(new PhoneRinging(-2, "400003", null, null), number);
+        Assert.Equal("is calling", number.Line);
+        Assert.Equal("400003 is calling", number.Title);
+
+        // Over another call, answering puts that one on hold, unless it is already.
+        Assert.Equal("Answering puts 400002 on hold.", PhoneView.For(Idle with { Calls = [Talking, FrontDesk] }, now: 0).Ringing!.Notice);
+        Assert.Null(PhoneView.For(Idle with { Calls = [Talking with { OnHold = true }, FrontDesk] }, now: 0).Ringing!.Notice);
+
+        // Where there is one line under the name, it is that, or the number: together they are cut short.
+        Assert.Equal("400003 is calling", alone.OneLine);
+        Assert.Equal("Answering puts 400002 on hold.", PhoneView.For(Idle with { Calls = [Talking, FrontDesk] }, now: 0).Ringing!.OneLine);
     }
 
     [Fact]

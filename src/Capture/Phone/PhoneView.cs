@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text;
+
 namespace Capture.Phone;
 
 /// <summary>What a button of the phone window does.</summary>
@@ -50,7 +53,66 @@ internal enum PhoneCommand
 }
 
 /// <summary>A button of the phone window: what it does, what it says, and whether it can be pressed.</summary>
-internal readonly record struct PhoneButton(PhoneCommand Command, string Label, bool Enabled = true);
+internal readonly record struct PhoneButton(PhoneCommand Command, string Label, bool Enabled = true)
+{
+    /// <summary>What is written under it, where there is room for a word or two: its label, unless that is longer.</summary>
+    public string Short => Command switch
+    {
+        PhoneCommand.ChooseScreen => "Screen",
+        PhoneCommand.SendCamera => "Stop screen",
+        _ => Label,
+    };
+
+    /// <summary>Whether something is off, held or sent in place of the camera, which pressing it ends: it is then drawn lit.</summary>
+    public bool Lit => Command is PhoneCommand.Unmute or PhoneCommand.CameraOn or PhoneCommand.Resume or PhoneCommand.SendCamera;
+}
+
+/// <summary>The other side of the call the window shows, as it is written over their picture.</summary>
+/// <param name="Name">Their name, or their number when they have none.</param>
+/// <param name="Detail">Their number, if that is not their name, and how the call stands: "400003 · 1:05", "Calling…".</param>
+internal sealed record PhoneOther(string Name, string Detail)
+{
+    /// <summary>The letters that stand for someone where their picture would be, at most two: "FD" for Front desk; none for a number.</summary>
+    public static string InitialsOf(string name) => string.Concat(name
+        .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+        .Select(word => Rune.GetRuneAt(word, 0))
+        .Where(Rune.IsLetter)
+        .Take(2)
+        .Select(letter => Rune.ToUpper(letter, CultureInfo.CurrentCulture)));
+}
+
+/// <summary>A call that rings, as the card over everything (<see cref="CallCard"/>) and the phone window's band show it.</summary>
+/// <param name="Id">The call's (<see cref="PhoneCallInfo.Id"/>).</param>
+/// <param name="Name">Who calls, large: their name, or their number when they have none.</param>
+/// <param name="Number">Their number; null when that is all there is to call them, and so their <paramref name="Name"/>.</param>
+/// <param name="Notice">What answering does to the call talked on; null when there is none.</param>
+internal sealed record PhoneRinging(long Id, string Name, string? Number, string? Notice)
+{
+    /// <summary>Under their name: "400003 is calling".</summary>
+    public string Line => Number is null ? "is calling" : $"{Number} is calling";
+
+    /// <summary>Under their name where there is only one line, as in the phone window's band: what answering does, if anything, or else <see cref="Line"/>.</summary>
+    public string OneLine => Notice ?? Line;
+
+    /// <summary>All of it in one line, as a screen reader says it: "Front desk (400003) is calling".</summary>
+    public string Title => Number is null ? $"{Name} is calling" : $"{Name} ({Number}) is calling";
+
+    /// <summary>The call that rings, if one does.</summary>
+    public static PhoneRinging? For(PhoneState state)
+    {
+        if (state.Ringing is not { } ringing)
+        {
+            return null;
+        }
+
+        PhoneCallInfo? talking = state.Calls.FirstOrDefault(call => call is { State: PhoneCallState.Connected, OnHold: false });
+        return new PhoneRinging(
+            ringing.Id,
+            ringing.Name,
+            ringing.Name == ringing.Number ? null : ringing.Number,
+            talking is null ? null : $"Answering puts {talking.Name} on hold.");
+    }
+}
 
 /// <summary>
 /// What the phone window shows for a <see cref="PhoneState"/>: its title, its status line, a line
@@ -97,6 +159,15 @@ internal sealed record PhoneView(
 
     /// <summary>Why the microphone or the camera chosen is not used (<see cref="PhoneState.DeviceProblem"/>); null otherwise.</summary>
     public string? DeviceNotice { get; init; }
+
+    /// <summary>The call that rings; null while none does.</summary>
+    public PhoneRinging? Ringing { get; init; }
+
+    /// <summary>Who the call shown (<see cref="PhoneState.Current"/>) is with; null without one.</summary>
+    public PhoneOther? Other { get; init; }
+
+    /// <summary>Whether calls can reach the phone: it is registered, and Do not disturb is off.</summary>
+    public bool Ready { get; init; }
 
     /// <summary>A device's name as a menu's text, where an &amp; has to be written twice to be shown.</summary>
     public static string MenuText(string name) => name.Replace("&", "&&", StringComparison.Ordinal);
@@ -170,6 +241,9 @@ internal sealed record PhoneView(
             ChooseCamera = new PhoneButton(PhoneCommand.ChooseCamera, "Choose camera…", Enabled: state.CanTurnCameraOn),
             ChooseMicrophone = new PhoneButton(PhoneCommand.ChooseMicrophone, "Choose mic…"),
             DeviceNotice = state.DeviceProblem,
+            Ringing = PhoneRinging.For(state),
+            Other = current is null ? null : new PhoneOther(current.Name, Detail(current, now)),
+            Ready = state is { Registered: true, DoNotDisturb: false },
         };
     }
 
@@ -196,9 +270,14 @@ internal sealed record PhoneView(
         _ => string.Join(" · ", Parts(call, now)),
     };
 
-    private static IEnumerable<string> Parts(PhoneCallInfo call, long now)
+    private static string Detail(PhoneCallInfo call, long now) => call.State == PhoneCallState.Calling
+        ? call.Alerting ? "Ringing…" : "Calling…"
+        : string.Join(" · ", (call.Name == call.Number ? [] : new[] { call.Number }).Concat(Standing(call, now)));
+
+    private static IEnumerable<string> Parts(PhoneCallInfo call, long now) => Standing(call, now).Prepend(Describe(call));
+
+    private static IEnumerable<string> Standing(PhoneCallInfo call, long now)
     {
-        yield return Describe(call);
         yield return Duration(TimeSpan.FromMilliseconds(Math.Max(0, now - (call.ConnectedAt ?? now))));
         if (call.OnHold)
         {

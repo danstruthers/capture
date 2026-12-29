@@ -1,56 +1,25 @@
-:root {
-  color-scheme: dark light;
-
-  --bg: #0f1216;
-  --surface: #171b21;
-  --surface-raised: #1f242c;
-  --border: #2b323c;
-  --text: #e7eaee;
-  --text-muted: #98a2b0;
-  --accent: #4ea1ff;
-  --accent-text: #06121f;
-  --good: #3ecf8e;
-  --warn: #f0b429;
-  --bad: #ff6b6b;
-  --stage: #000;
-  /* Text on the stage, which is black in both themes. */
-  --stage-text: #e7eaee;
-  --stage-text-muted: #98a2b0;
-  --stage-warn: #f0b429;
-  /* Behind text over the picture. */
-  --stage-scrim: rgb(0 0 0 / 0.72);
-
-  --radius: 8px;
-  --radius-small: 6px;
-  --gap: 16px;
-  --mono: ui-monospace, "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace;
-}
-
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: #f4f6f8;
-    --surface: #ffffff;
-    --surface-raised: #f0f2f5;
-    --border: #d5dae1;
-    --text: #18202a;
-    --text-muted: #5b6675;
-    --accent: #0b6bcb;
-    --accent-text: #ffffff;
-    --good: #12805c;
-    --warn: #9a6700;
-    --bad: #c62828;
-  }
-}
+/* The viewer pages. Every colour, font and size of type is theme.css's, which is the look of the
+   phone system's admin UI (a copy of its own file): this file writes none (tests/web/theme.test.mjs). */
 
 * {
   box-sizing: border-box;
 }
 
+:root {
+  color-scheme: var(--color-scheme);
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(var(--bg-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--bg-grid) 1px, transparent 1px);
+  background-size: var(--grid-size) var(--grid-size);
+}
+
 body {
   margin: 0;
-  background: var(--bg);
   color: var(--text);
-  font: 14px/1.45 system-ui, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-body);
+  font-size: var(--text-base);
+  line-height: var(--line-height);
 }
 
 h1,
@@ -62,40 +31,88 @@ ol {
 }
 
 h1 {
-  font-size: 16px;
-  font-weight: 650;
-  letter-spacing: 0.01em;
+  font-size: var(--text-h3);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
   white-space: nowrap;
 }
 
 h2 {
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 0.08em;
+  font-size: var(--text-h2);
+  font-weight: 700;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
+}
+
+a {
+  color: var(--link);
+}
+
+/* A field's name, and the like: small, in capitals */
+.connect label,
+.add-pc label,
+.settings label,
+.pause-reason label,
+.device-group {
   color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-label);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
-button,
-input {
-  font: inherit;
-  color: inherit;
+input,
+select {
+  min-height: var(--control-height);
+  padding: var(--pad-control);
+  border: var(--line-width) solid var(--field-line);
+  border-radius: var(--radius);
+  background: var(--field-bg);
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: var(--text-field);
 }
 
+input[type="checkbox"],
+input[type="radio"] {
+  flex: none;
+  width: var(--check-size);
+  height: var(--check-size);
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+::placeholder {
+  color: var(--text-faint);
+  opacity: 1;
+}
+
+input:disabled,
+select:disabled {
+  opacity: 0.55;
+}
+
+/* A button is an outline; the page's main one, and Redact an area while it is on, are the accent's */
 button {
-  padding: 6px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-small);
-  background: var(--surface-raised);
+  min-height: var(--control-height);
+  padding: 0 var(--space-3);
+  border: var(--line-width) solid var(--control-line);
+  border-radius: var(--radius);
+  background: var(--button-bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   cursor: pointer;
 }
 
-button:hover:not(:disabled) {
-  border-color: var(--text-muted);
-}
-
 button:disabled {
-  opacity: 0.5;
+  opacity: 0.55;
   cursor: default;
 }
 
@@ -103,17 +120,96 @@ button.primary,
 #redact-draw[aria-pressed="true"] { /* drawing redactions: the button stays pressed */
   border-color: var(--accent);
   background: var(--accent);
-  color: var(--accent-text);
+  color: var(--on-accent);
+  clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut));
 }
 
 button.primary {
-  font-weight: 600;
   min-width: 104px;
 }
 
+@media (hover: hover) {
+  button:hover:not(:disabled) {
+    border-color: currentColor;
+    background: var(--nav-hover-bg);
+  }
+
+  button.primary:hover:not(:disabled),
+  #redact-draw[aria-pressed="true"]:hover:not(:disabled) {
+    border-color: var(--accent-hover);
+    background: var(--accent-hover);
+  }
+}
+
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: var(--focus-width) solid var(--focus);
   outline-offset: 2px;
+}
+
+/* A cut corner would hide the outline that shows where the keyboard is */
+button:focus-visible {
+  clip-path: none;
+}
+
+.icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: square;
+}
+
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--menu-item-height);
+  min-height: var(--menu-item-height);
+  margin-left: auto;
+  padding: 0 6px;
+}
+
+/* The mode it switches to */
+[data-theme="dark"] .moon,
+[data-theme="light"] .sun,
+.icon-button[hidden] {
+  display: none;
+}
+
+/* A panel, with marks on two of its corners */
+.panel section,
+.log,
+.overview-head {
+  position: relative;
+  padding: var(--pad-panel);
+  border: var(--line-width) solid var(--surface-line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+:is(.panel section, .log, .overview-head)::before,
+:is(.panel section, .log, .overview-head)::after {
+  content: "";
+  position: absolute;
+  width: var(--bracket-size);
+  height: var(--bracket-size);
+  pointer-events: none;
+}
+
+:is(.panel section, .log, .overview-head)::before {
+  top: calc(-1 * var(--bracket-width));
+  left: calc(-1 * var(--bracket-width));
+  border-top: var(--bracket-width) solid var(--accent);
+  border-left: var(--bracket-width) solid var(--accent);
+}
+
+:is(.panel section, .log, .overview-head)::after {
+  right: calc(-1 * var(--bracket-width));
+  bottom: calc(-1 * var(--bracket-width));
+  border-right: var(--bracket-width) solid var(--accent);
+  border-bottom: var(--bracket-width) solid var(--accent);
 }
 
 /* Header ---------------------------------------------------------------- */
@@ -122,10 +218,19 @@ button.primary {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px var(--gap);
-  padding: 12px var(--gap);
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
+  gap: var(--space-2) var(--space-4);
+  padding: 10px var(--space-4);
+  border-bottom: var(--rule-width) solid var(--rule);
+  background: var(--menu-bg);
+}
+
+.mark {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-right: calc(-1 * var(--space-2));
+  border: var(--line-width) solid var(--logo-a);
+  background: repeating-linear-gradient(135deg, var(--logo-a) 0 4px, var(--logo-b) 4px 8px);
 }
 
 .connect {
@@ -137,19 +242,13 @@ button.primary {
 }
 
 .connect label {
-  color: var(--text-muted);
   white-space: nowrap;
 }
 
 .connect input {
   flex: 1;
   min-width: 0;
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-small);
-  background: var(--bg);
-  font-family: var(--mono);
-  font-size: 13px;
+  font-family: var(--font-mono);
 }
 
 .status {
@@ -157,18 +256,20 @@ button.primary {
   align-items: center;
   gap: 8px;
   color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
 }
 
 .status::before {
   content: "";
+  flex: none;
   width: 9px;
   height: 9px;
-  border-radius: 50%;
   background: var(--text-muted);
 }
 
 .status[data-state="connecting"]::before {
-  background: var(--warn);
+  background: var(--warning);
   animation: pulse 1s ease-in-out infinite;
 }
 
@@ -177,21 +278,21 @@ button.primary {
 }
 
 .status[data-state="live"]::before {
-  background: var(--good);
+  background: var(--ready);
 }
 
 .status[data-state="error"] {
-  color: var(--bad);
+  color: var(--danger);
 }
 
 .status[data-state="error"]::before {
-  background: var(--bad);
+  background: var(--danger);
 }
 
 /* Who this window is connected as: the person in the capture client's people file. */
 .you {
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--text-small);
 }
 
 @keyframes pulse {
@@ -210,13 +311,13 @@ button.primary {
 
 main {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 300px;
+  grid-template-columns: minmax(0, 1fr) 340px;
   grid-template-rows: auto minmax(0, 1fr);
   grid-template-areas:
     "stage panel"
     "log   panel";
-  gap: var(--gap);
-  padding: var(--gap);
+  gap: var(--space-4);
+  padding: var(--space-4);
   max-width: 1800px;
   margin: 0 auto;
 }
@@ -240,13 +341,14 @@ main {
 }
 
 .stage:fullscreen {
-  padding: var(--gap);
+  padding: var(--space-4);
   overflow: auto;
   background: var(--bg);
 }
 
 .stage-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-height: 32px;
@@ -264,16 +366,20 @@ main {
   gap: 12px;
 }
 
+/* What is said beside or in place of a picture, on the picture's own dark, in both modes */
+.placeholder,
+.tile-wait {
+  color: color-mix(in srgb, var(--on-video) 72%, var(--video-bg));
+}
+
 .placeholder {
   display: grid;
   place-content: center;
   gap: 4px;
   aspect-ratio: 16 / 9;
-  padding: var(--gap);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--stage);
-  color: var(--stage-text-muted);
+  padding: var(--space-4);
+  border: var(--line-width) solid var(--surface-line);
+  background: var(--video-bg);
   text-align: center;
 }
 
@@ -282,9 +388,9 @@ main {
 }
 
 .placeholder-title {
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--stage-text);
+  font-size: var(--text-caller);
+  font-weight: 700;
+  color: var(--on-video);
 }
 
 .tile {
@@ -293,15 +399,13 @@ main {
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border: var(--line-width) solid var(--surface-line);
   background: var(--surface);
 }
 
 .tile:fullscreen,
 body.popout .tile {
   border: 0;
-  border-radius: 0;
 }
 
 .tile-bar {
@@ -310,20 +414,25 @@ body.popout .tile {
   gap: 8px;
   min-width: 0;
   padding: 6px 8px 6px 12px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--line-width) solid var(--hairline);
 }
 
+/* In a small tile, what it is gives way first, then its name, and never the buttons */
 .tile-name {
+  min-width: 4em;
+  overflow: hidden;
   font-weight: 600;
   white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .tile-info {
+  flex-shrink: 100;
   min-width: 0;
   overflow: hidden;
   color: var(--text-muted);
-  font-family: var(--mono);
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -334,24 +443,31 @@ body.popout .tile {
 .privacy-buttons button,
 .screens button,
 .log-head button {
-  padding: 2px 9px;
-  font-size: 12px;
+  min-height: var(--row-control-height);
+  padding: 0 var(--space-2);
+  font-size: var(--text-label);
+}
+
+/* Over a picture, whatever is in it: solid */
+.redaction-actions button,
+.redaction-remove {
+  background: var(--dialog-bg);
 }
 
 .tile-bar button {
+  flex: none;
   white-space: nowrap;
 }
 
 .tile-zoom {
   min-width: 56px;
-  font-family: var(--mono);
 }
 
 .tile-view {
   position: relative;
   aspect-ratio: var(--aspect, 16 / 9);
   overflow: hidden;
-  background: var(--stage);
+  background: var(--video-bg);
   cursor: zoom-in;
   touch-action: none;
 }
@@ -392,7 +508,6 @@ body.popout .tile-view {
   display: grid;
   place-content: center;
   margin: 0;
-  color: var(--stage-text-muted);
   pointer-events: none;
 }
 
@@ -404,10 +519,9 @@ body.popout .tile-view {
   left: 8px;
   margin: 0;
   padding: 6px 10px;
-  border-left: 3px solid var(--stage-warn);
-  border-radius: 4px;
-  background: var(--stage-scrim);
-  color: var(--stage-text);
+  border-left: 3px solid var(--warning);
+  background: var(--over-video);
+  color: var(--on-video);
   pointer-events: none;
 }
 
@@ -433,7 +547,7 @@ body.popout .tile-view {
 .redaction {
   position: absolute;
   box-sizing: border-box;
-  outline: 1px dashed rgb(255 255 255 / 0.35);
+  outline: 1px dashed color-mix(in srgb, white 35%, transparent);
   outline-offset: -1px;
   pointer-events: none;
 }
@@ -450,25 +564,25 @@ body.popout .tile-view {
 
 /* The box being drawn: what it covers shows through, tinted the colour it will be (or blurred), until it is sent. */
 .redaction[data-draft="true"] {
-  outline: 2px dashed var(--warn);
-  background: rgb(0 0 0 / 0.45);
+  outline: 2px dashed var(--warning);
+  background: color-mix(in srgb, black 45%, transparent);
 }
 
 .redaction[data-draft="true"][data-look="white"] {
-  background: rgb(255 255 255 / 0.5);
+  background: color-mix(in srgb, white 50%, transparent);
 }
 
 .redaction[data-draft="true"][data-look="gray"] {
-  background: rgb(128 128 128 / 0.55);
+  background: color-mix(in srgb, gray 55%, transparent);
 }
 
 .redaction[data-draft="true"][data-look="blur"] {
-  background: rgb(255 255 255 / 0.1);
+  background: color-mix(in srgb, white 10%, transparent);
   backdrop-filter: blur(8px);
 }
 
 .redaction[data-fixed="true"] {
-  outline-color: rgb(255 255 255 / 0.2);
+  outline-color: color-mix(in srgb, white 20%, transparent);
 }
 
 .redaction-label {
@@ -476,10 +590,10 @@ body.popout .tile-view {
   top: 4px;
   left: 4px;
   padding: 1px 6px;
-  border-radius: 3px;
-  background: var(--stage-scrim);
-  color: var(--stage-text);
-  font-size: 11px;
+  background: var(--over-video);
+  color: var(--on-video);
+  font-family: var(--font-mono);
+  font-size: var(--text-label);
   white-space: nowrap;
   pointer-events: none;
 }
@@ -489,6 +603,7 @@ body.popout .tile-view {
   top: 4px;
   right: 4px;
   display: none;
+  min-height: 0;
   padding: 4px;
   line-height: 0;
 }
@@ -504,8 +619,7 @@ body.popout .tile-view {
   width: 10px;
   height: 10px;
   margin: -5px 0 0 -5px;
-  border: 1px solid var(--stage-text);
-  border-radius: 2px;
+  border: 1px solid var(--on-video);
   background: var(--accent);
 }
 
@@ -537,8 +651,8 @@ body.popout .tile-view {
   width: 100%;
   max-height: 180px;
   margin-top: 8px;
-  border-radius: var(--radius);
-  background: #000;
+  border: var(--line-width) solid var(--surface-line);
+  background: var(--video-bg);
   transform: scaleX(-1);
 }
 
@@ -578,13 +692,16 @@ body.popout .tile-view {
 .privacy-detail {
   overflow: hidden;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--text-small);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
+/* Marked in the warning's colour, which its words could not be read in on a light page */
 .privacy-list li[data-paused="true"] .privacy-detail {
-  color: var(--warn);
+  padding-left: 6px;
+  border-left: 3px solid var(--warning);
+  color: var(--text);
 }
 
 .privacy-buttons {
@@ -621,6 +738,11 @@ body.popout .tiles {
   display: block;
 }
 
+/* Without its stream, the window says so: see .placeholder */
+body.popout .tiles:empty {
+  display: none;
+}
+
 body.popout .tile {
   height: 100%;
 }
@@ -629,22 +751,15 @@ body.popout .placeholder {
   height: 100%;
   aspect-ratio: auto;
   border: 0;
-  border-radius: 0;
 }
+
 /* The panel beside the stage, and its sections ----------------------------- */
 
 .panel {
   grid-area: panel;
   display: flex;
   flex-direction: column;
-  gap: var(--gap);
-}
-
-.panel section {
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
+  gap: var(--space-4);
 }
 
 .panel dl {
@@ -661,8 +776,8 @@ body.popout .placeholder {
 .panel dd {
   margin: 0;
   text-align: right;
-  font-family: var(--mono);
-  font-size: 12.5px;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
@@ -688,12 +803,12 @@ body.popout .placeholder {
 }
 
 .note[data-kind="error"] {
-  color: var(--bad);
+  color: var(--danger);
 }
 
 .detail[data-kind="error"],
 .screens .screen-detail.problem {
-  color: var(--bad);
+  color: var(--danger);
 }
 
 .control-row {
@@ -711,31 +826,35 @@ body.popout .placeholder {
   font-weight: 600;
 }
 
+/* How something stands: words, not a control */
 .pill {
-  padding: 1px 9px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  color: var(--text-muted);
-  font-size: 12px;
+  padding: 0 6px;
+  border: var(--line-width) solid var(--badge-muted-line);
+  background: var(--badge-muted-bg);
+  color: var(--badge-muted-text);
+  font-size: var(--text-small);
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .pill[data-state="recording"],
 .pill[data-state="streaming"] {
-  border-color: var(--good);
-  color: var(--good);
+  border-color: var(--ready);
+  color: var(--ready);
 }
 
 .pill[data-state="paused"] {
-  border-color: var(--warn);
-  color: var(--warn);
+  border-color: var(--warning);
+  box-shadow: inset 3px 0 0 var(--warning);
+  color: var(--text);
 }
 
 .detail {
   min-height: 1.45em;
   margin-top: 2px;
   color: var(--text-muted);
-  font-family: var(--mono);
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
   overflow-wrap: anywhere;
 }
 
@@ -747,7 +866,20 @@ body.popout .placeholder {
 }
 
 .buttons button {
-  padding: 5px 0;
+  padding: 0 var(--space-1);
+}
+
+/* One or two that say more than Start and Stop: as wide as they need */
+#talk-back .buttons,
+#privacy .buttons {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+#talk-back .buttons button,
+#privacy .buttons button {
+  flex: 1 1 auto;
+  padding: 0 var(--space-2);
 }
 
 .pause-reason {
@@ -755,7 +887,6 @@ body.popout .placeholder {
   gap: 6px;
   align-items: center;
   margin: 6px 0 0;
-  font-size: 12px;
 }
 
 .pause-reason select,
@@ -766,7 +897,7 @@ body.popout .placeholder {
 
 .recordings {
   margin-top: 8px;
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 
 .recordings summary {
@@ -785,11 +916,11 @@ body.popout .placeholder {
   justify-content: space-between;
   gap: 8px;
   padding: 2px 0;
-  font-family: var(--mono);
+  font-family: var(--font-mono);
 }
 
 .recordings li.problem {
-  color: var(--bad);
+  color: var(--danger);
   font-family: inherit;
 }
 
@@ -798,7 +929,7 @@ body.popout .placeholder {
 }
 
 a.recording-name {
-  color: var(--accent);
+  color: var(--link);
 }
 
 .recording-detail {
@@ -813,36 +944,14 @@ a.recording-name {
   gap: 8px 12px;
   margin-top: 16px;
   padding-top: 14px;
-  border-top: 1px solid var(--border);
+  border-top: var(--line-width) solid var(--hairline);
 }
 
-.settings label {
-  color: var(--text-muted);
-}
-
-.stage-head select,
 .settings select,
 .settings input,
 .pause-reason input {
   width: 100%;
   min-width: 0;
-  padding: 5px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-small);
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-}
-
-.stage-head select:disabled,
-.settings select:disabled,
-.settings input:disabled {
-  opacity: 0.5;
-}
-
-.stage-head select {
-  width: auto;
-  padding: 4px 8px;
 }
 
 .with-unit {
@@ -856,7 +965,7 @@ a.recording-name {
 .camera-more {
   margin-top: 16px;
   padding-top: 12px;
-  border-top: 1px solid var(--border);
+  border-top: var(--line-width) solid var(--hairline);
 }
 
 .camera-more .settings {
@@ -900,8 +1009,8 @@ a.recording-name {
 .screens .screen-detail {
   grid-column: 2 / 4;
   color: var(--text-muted);
-  font-family: var(--mono);
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
 }
 
 .screens button {
@@ -918,8 +1027,6 @@ a.recording-name {
 
 .device-group {
   margin-top: 12px;
-  color: var(--text-muted);
-  font-size: 12px;
 }
 
 .devices {
@@ -951,8 +1058,8 @@ a.recording-name {
 .devices .device-detail {
   grid-column: 2;
   color: var(--text-muted);
-  font-family: var(--mono);
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
   overflow-wrap: anywhere;
 }
 
@@ -961,15 +1068,15 @@ a.recording-name {
 }
 
 .devices li[data-status="capturing"] .device-detail {
-  color: var(--good);
+  color: var(--ready);
 }
 
 .devices li[data-status="starting"] .device-detail {
-  color: var(--warn);
+  color: var(--text);
 }
 
 .devices li[data-status="unavailable"] .device-detail {
-  color: var(--bad);
+  color: var(--danger);
 }
 
 .devices li[data-present="false"] .device-name {
@@ -983,10 +1090,6 @@ a.recording-name {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
 }
 
 .log-head {
@@ -1002,8 +1105,8 @@ a.recording-name {
   padding: 0;
   overflow-y: auto;
   list-style: none;
-  font-family: var(--mono);
-  font-size: 12.5px;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
 }
 
 .log li {
@@ -1019,11 +1122,11 @@ a.recording-name {
 }
 
 .log li[data-kind="error"] {
-  color: var(--bad);
+  color: var(--danger);
 }
 
 .log li[data-kind="good"] {
-  color: var(--good);
+  color: var(--ready);
 }
 
 

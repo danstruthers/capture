@@ -17,9 +17,13 @@ internal sealed class StandInStunServer : IDisposable
     private readonly UdpClient _socket = new(new IPEndPoint(IPAddress.Loopback, 0));
     private int _requests;
 
+    private readonly bool _refuses;
+
     /// <param name="answersAfter">How long each answer takes; null to never answer.</param>
-    public StandInStunServer(TimeSpan? answersAfter)
+    /// <param name="refuses">Whether its answers are errors, without an address.</param>
+    public StandInStunServer(TimeSpan? answersAfter, bool refuses = false)
     {
+        _refuses = refuses;
         _ = Task.Run(async () =>
         {
             try
@@ -52,9 +56,11 @@ internal sealed class StandInStunServer : IDisposable
     private async Task AnswerAsync(UdpReceiveResult request, TimeSpan wait)
     {
         await Task.Delay(wait);
-        var answer = new STUNMessage(STUNMessageTypesEnum.BindingSuccessResponse);
+        var answer = new STUNMessage(_refuses ? STUNMessageTypesEnum.BindingErrorResponse : STUNMessageTypesEnum.BindingSuccessResponse);
         answer.Header.TransactionId = STUNMessage.ParseSTUNMessage(request.Buffer, request.Buffer.Length).Header.TransactionId;
-        answer.Attributes.Add(new STUNXORAddressAttribute(STUNAttributeTypesEnum.XORMappedAddress, Mapped.Port, Mapped.Address, answer.Header.TransactionId));
+        answer.Attributes.Add(_refuses
+            ? new STUNErrorCodeAttribute(500, "Server Error")
+            : new STUNXORAddressAttribute(STUNAttributeTypesEnum.XORMappedAddress, Mapped.Port, Mapped.Address, answer.Header.TransactionId));
         try
         {
             await _socket.SendAsync(answer.ToByteBuffer(null, false), request.RemoteEndPoint);

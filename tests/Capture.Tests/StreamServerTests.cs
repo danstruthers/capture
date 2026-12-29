@@ -98,6 +98,8 @@ public sealed class StreamServerTests : IDisposable
     [InlineData("/viewer.js", "text/javascript")]
     [InlineData("/protocol.js", "text/javascript")]
     [InlineData("/viewer.css", "text/css")]
+    [InlineData("/theme.css", "text/css")]
+    [InlineData("/theme.js", "text/javascript")]
     [InlineData("/overview", "text/html")]
     [InlineData("/overview.html", "text/html")]
     [InlineData("/overview.js", "text/javascript")]
