@@ -148,12 +148,17 @@ dotnet test --filter SipServerTests
 `SipServer` in `CAPTURE_TEST_REQUIRE` makes a missing account a failure instead of a skip. Use accounts of
 their own: a capture client that is registered with one gets the tests' calls too.
 
+A viewer page that calls through the SIP server is tested with a stand-in STUN server
+(`StandInStunServer`) that answers, late or not at all, or refuses; `SipStunWarningTests` has what
+the log says when the page could not be told this PC's address on the internet.
+
 The phone (R37) is tested against SIPSorcery user agents behind a stand-in SIP server
 (`SipStandIns.cs`: `StandInRegistrar`, `StandInPhone` that calls, `StandInCallee` that is called,
 challenges with 407, rings, plays early media, answers or refuses), with a stand-in output and
 microphone (`FakeMicrophone`). `PhoneLineTests`: what rings and what watches, Do not disturb,
 Decline and missed calls, dialing through the server with its challenge, early media and refusals,
-cancelling, hold both ways, tones, mute, a second call waiting and a third busy, Call for help
+an answer that makes no sense (it costs that call at most), cancelling, hold both ways and changed
+before it is answered, tones, mute, a second call waiting and a third busy, Call for help
 (0, holding the call that is up), and the video
 sent (the camera's live encoder, a screen instead, Camera off), and a camera switched on for a
 call when none is on (`FakePhoneCamera`, on a `ManualClock`: off again only after the moment, left

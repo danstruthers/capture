@@ -105,6 +105,13 @@ internal sealed class SipViewerCall : ISipCall
             return;
         }
 
+        // Looked for in the answer itself, as the wait for it can end in more than one way: the
+        // server answered, refused, or was given up, by the library or here.
+        if (_server.Settings.StunServer is not null && !HasInternetAddress(_connection.localDescription))
+        {
+            AppLog.Warn($"The STUN server (--stun) did not say what this PC's address on the internet is: {_caller}, calling through the SIP server, may not reach this PC from another network.");
+        }
+
         AppLog.Debug($"Answered the SIP call from {_caller}; waiting for its data channel.");
         _ = Task.Delay(OpenTimeout).ContinueWith(_ =>
         {
@@ -115,9 +122,14 @@ internal sealed class SipViewerCall : ISipCall
         }, TaskScheduler.Default);
     }
 
+    /// <summary>Whether a description names an address a STUN server saw (a server reflexive candidate).</summary>
+    private static bool HasInternetAddress(RTCSessionDescription? description) =>
+        description?.sdp?.ToString().Contains(" typ srflx", StringComparison.Ordinal) == true;
+
     /// <summary>
     /// Waits until this PC's addresses are known, so that the answer has them all: at once without a
-    /// STUN server, and with one until it answered, or for <see cref="StunPatience"/>. A page on
+    /// STUN server, and with one until it answered or SIPSorcery gave it up (after 25 requests, 1.25 s
+    /// or more), or for <see cref="StunPatience"/>. A page on
     /// another network needs the one the STUN server sees, above all if it comes through a relay
     /// (TURN), which lets in only the addresses the page names to it.
     /// </summary>
@@ -140,7 +152,7 @@ internal sealed class SipViewerCall : ISipCall
         }
         catch (TimeoutException)
         {
-            AppLog.Warn($"The STUN server (--stun) did not say what this PC's address on the internet is within {StunPatience.TotalSeconds:0} s: {_caller}, calling through the SIP server, may not reach this PC from another network.");
+            // The answer goes without it; AnswerAsync says so.
         }
         finally
         {

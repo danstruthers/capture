@@ -310,6 +310,32 @@ public sealed class PhoneLineTests : IDisposable
         Assert.Equal(0, endpoint.CallCount);
     }
 
+    // Each of these ended the capture client, recordings and all, until SIPSorcery 10.0.22.
+    [Theory]
+    [InlineData("m=audio 9 RTP/AVP 0", "a=rtpmap:128 opus/48000/2")] // a payload type RTP has no room for
+    [InlineData("m=audio-1 9 RTP/AVP 0", "a=sendrecv")] // a medium there is none of
+    [InlineData("m=audio 4294967296 RTP/AVP 0", "a=sendrecv")] // a port there is none of
+    public void An_answer_that_makes_no_sense_costs_that_call_at_most(string medium, string attribute)
+    {
+        StreamServer server = Server();
+        using SipEndpoint endpoint = Start(server);
+        PhoneLine line = endpoint.Line;
+
+        using (var callee = new StandInCallee(_registrar))
+        {
+            Assert.True(line.Dial("400002"));
+            callee.AnswerWith($"v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n{medium}\r\n{attribute}\r\n");
+            WaitUntil(() => line.State.Calls is [] or [{ State: PhoneCallState.Connected }], "the answer to be taken or refused");
+            line.HangUp(); // if what made sense in it was enough for a call
+            WaitUntil(() => line.State.Calls.Count == 0 && endpoint.CallCount == 0, "the call to end");
+        }
+
+        using var next = new StandInCallee(_registrar);
+        Assert.True(line.Dial("400003"));
+        next.Answer();
+        WaitUntil(() => line.State.Calls is [{ State: PhoneCallState.Connected, Number: "400003" }], "the next call to be answered");
+    }
+
     [Fact]
     public void Hanging_up_before_the_answer_cancels_the_call_and_nothing_is_dialed_without_a_number()
     {
@@ -348,6 +374,33 @@ public sealed class PhoneLineTests : IDisposable
         WaitUntil(() => !caller.Held, "the caller to be taken off hold");
         Assert.False(line.State.Calls[0].OnHold);
         caller.Drain();
+        _microphone.Speak(Tone(440));
+        Assert.Equal(0, caller.NextPacket(SDPMediaTypesEnum.audio).Header.PayloadType);
+    }
+
+    [Fact]
+    public void A_call_resumed_before_the_hold_is_answered_is_resumed_and_the_other_way_round()
+    {
+        using SipEndpoint endpoint = Start(Server());
+        PhoneLine line = endpoint.Line;
+        using var caller = Answered(line, "400001");
+
+        for (int i = 1; i <= 5; i++)
+        {
+            // The far end's answer to the hold comes after the resume was asked for.
+            line.Hold();
+            line.Resume();
+            WaitUntil(() => caller.TimesHeld == (3 * i) - 2 && !caller.Held, $"the caller to be taken off hold ({i})");
+
+            line.Hold();
+            WaitUntil(() => caller.TimesHeld == (3 * i) - 1 && caller.Held, "the caller to be put on hold");
+            line.Resume();
+            line.Hold();
+            WaitUntil(() => caller.TimesHeld == 3 * i && caller.Held, $"the caller to be put back on hold ({i})");
+            line.Resume();
+            WaitUntil(() => !caller.Held, "the caller to be taken off hold");
+        }
+
         _microphone.Speak(Tone(440));
         Assert.Equal(0, caller.NextPacket(SDPMediaTypesEnum.audio).Header.PayloadType);
     }

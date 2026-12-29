@@ -1,11 +1,17 @@
+using System.Net;
 using Capture.Output;
+using Capture.Phone;
 using SIPSorcery.Net;
+using SIPSorcery.SIP.App;
+using SIPSorceryMedia.Abstractions;
+using static Capture.Tests.SipTesting;
 
 namespace Capture.Tests;
 
 /// <summary>
-/// An offer whose sound and video go by the same number (<see cref="SipMedia.KeepApart"/>), which
-/// SDP allows as each has its own port, but which SIPSorcery takes all for sound.
+/// What a call's media session does beside SIPSorcery's own. An offer whose sound and video go by the
+/// same number (<see cref="SipMedia.KeepApart"/>), which SDP allows as each has its own port, but
+/// which SIPSorcery takes all for sound; and holding and resuming a call while an answer comes.
 /// </summary>
 public sealed class SipMediaTests
 {
@@ -48,6 +54,48 @@ public sealed class SipMediaTests
         SDP offer = SDP.ParseSDPDescription("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 5000 RTP/AVP 0 8\r\n");
         SipMedia.KeepApart(offer);
         Assert.Equal([0, 8], offer.Media[0].MediaFormats.Keys);
+    }
+
+    /// <summary>
+    /// SIPSorcery works out each medium's direction from what the far end said and then sets it. A
+    /// change asked for in between (Resume, just as the answer to Hold comes) would be lost, and the
+    /// next offer would hold the call again.
+    /// </summary>
+    [Fact]
+    public async Task A_direction_asked_for_while_an_answer_is_being_applied_waits_until_it_has_been()
+    {
+        using RTPSession near = SipMedia.Session(encrypted: false);
+        using RTPSession far = Media(encrypted: false, IPAddress.Loopback);
+        foreach (RTPSession session in new[] { near, far })
+        {
+            session.addTrack(new MediaStreamTrack(PhoneCall.AudioFormats(), MediaStreamStatusEnum.SendRecv));
+        }
+
+        near.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
+        SDP offer = near.CreateOffer(IPAddress.Loopback);
+        Assert.Equal(SetDescriptionResultEnum.OK, near.SetLocalDescription(SdpType.offer, offer));
+        Assert.Equal(SetDescriptionResultEnum.OK, far.SetRemoteDescription(SdpType.offer, offer));
+        SDP answer = far.CreateAnswer(IPAddress.Loopback);
+
+        Task? change = null;
+        bool waited = false;
+        near.OnRemoteDescriptionChanged += _ =>
+        {
+            // As the user agent asks for it: through the interface.
+            change = Task.Factory.StartNew(
+                () => ((IMediaSession)near).SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendRecv),
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
+            waited = !change.Wait(TimeSpan.FromMilliseconds(300));
+        };
+        Assert.Equal(SetDescriptionResultEnum.OK, near.SetRemoteDescription(SdpType.answer, answer));
+        Assert.True(waited, "The direction was changed while the answer was being applied.");
+
+        await change!.WaitAsync(TestTimeouts.Patience);
+        Assert.Equal(MediaStreamStatusEnum.SendRecv, Assert.Single(near.CreateOffer(IPAddress.Loopback).Media).MediaStreamStatus);
+        near.Close("test over");
+        far.Close("test over");
     }
 
     private static string Numbers(SDP sdp) => string.Join(" | ", sdp.Media.Select(media => string.Join(' ', media.MediaFormats.Keys)));
