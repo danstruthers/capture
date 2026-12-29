@@ -65,6 +65,65 @@ public sealed class PhoneWindowTests : IDisposable
     }
 
     [Fact]
+    public async Task A_card_over_everything_says_who_calls_and_answers_them()
+    {
+        using SipEndpoint endpoint = Start(Server());
+        using var window = new PhoneWindow(endpoint.Line, () => null, visible: false);
+        Assert.Equal(HWND.NULL, window.Card);
+
+        using var caller = new StandInPhone(_registrar, video: false, from: "400001");
+        Task<bool> answered = caller.CallAsync(token: null, displayName: "Front desk");
+        WaitUntil(() => window.Card != HWND.NULL && Title(window.Card) == "Front desk (400001) is calling", "the card to say who calls");
+        HWND card = window.Card;
+
+        // Over every window, in no taskbar, and it never takes the keyboard from what the person is typing.
+        uint style = (uint)GetWindowLongW(card, GWL.GWL_EXSTYLE);
+        Assert.Equal((uint)(WS.WS_EX_TOPMOST | WS.WS_EX_NOACTIVATE | WS.WS_EX_TOOLWINDOW), style & (WS.WS_EX_TOPMOST | WS.WS_EX_NOACTIVATE | WS.WS_EX_TOOLWINDOW));
+        Assert.Equal(MA.MA_NOACTIVATE, (int)(nint)SendMessageW(card, WM.WM_MOUSEACTIVATE, 0, 0));
+
+        // Who calls is their own business: never in a screen capture.
+        Assert.Equal((uint)WDA_EXCLUDEFROMCAPTURE, Affinity(card));
+
+        Assert.Equal("Answer", Title(GetDlgItem(card, PhoneWindow.AnswerId)));
+        Press(card, PhoneWindow.AnswerId);
+        Assert.True(await answered, caller.Failure);
+        WaitUntil(() => window.Card == HWND.NULL && !IsWindow(card), "the card to go");
+        WaitUntil(() => window.RaisedToTalk == 1, "the phone window to be brought up for the call");
+        Click(window, PhoneWindow.HangUpId);
+        WaitUntil(() => caller.HungUp, "the caller to be hung up on");
+    }
+
+    [Fact]
+    public async Task The_card_declines_a_call_and_goes()
+    {
+        using SipEndpoint endpoint = Start(Server());
+        using var window = new PhoneWindow(endpoint.Line, () => null, visible: false);
+        using var caller = new StandInPhone(_registrar, video: false, from: "400001");
+        Task<bool> answered = caller.CallAsync(token: null, displayName: "Front desk");
+        WaitUntil(() => window.Card != HWND.NULL, "the card to come");
+
+        Assert.Equal("Decline", Title(GetDlgItem(window.Card, PhoneWindow.DeclineId)));
+        Press(window.Card, PhoneWindow.DeclineId);
+        Assert.False(await answered);
+        WaitUntil(() => window.Card == HWND.NULL, "the card to go");
+        Assert.Equal(0, window.RaisedToTalk);
+    }
+
+    [Fact]
+    public async Task The_card_goes_when_the_call_is_answered_in_the_phone_window()
+    {
+        using SipEndpoint endpoint = Start(Server());
+        using var window = new PhoneWindow(endpoint.Line, () => null, visible: false);
+        using var caller = new StandInPhone(_registrar, video: false, from: "400001");
+        Task<bool> answered = caller.CallAsync(token: null, displayName: "Front desk");
+        WaitUntil(() => window.Card != HWND.NULL && Shown(window, PhoneWindow.AnswerId), "the card to come");
+
+        Click(window, PhoneWindow.AnswerId);
+        Assert.True(await answered, caller.Failure);
+        WaitUntil(() => window.Card == HWND.NULL, "the card to go");
+    }
+
+    [Fact]
     public void The_dial_pad_types_the_number_and_Call_calls_it()
     {
         using SipEndpoint endpoint = Start(Server());
@@ -150,6 +209,9 @@ public sealed class PhoneWindowTests : IDisposable
 
     /// <summary>Presses a button as a click does: BN_CLICKED from it to the window, on the window's thread.</summary>
     private static void Click(PhoneWindow window, int id) => SendMessageW(window.Handle, WM.WM_COMMAND, (WPARAM)(nuint)(uint)id, (LPARAM)(nint)Control(window, id));
+
+    /// <summary>Presses one of the card's buttons, as a click does.</summary>
+    private static void Press(HWND card, int id) => SendMessageW(card, WM.WM_COMMAND, (WPARAM)(nuint)(uint)id, (LPARAM)(nint)GetDlgItem(card, id));
 
     private static unsafe uint Affinity(HWND window)
     {

@@ -740,6 +740,8 @@ The other side's sound and video go through a `TalkBackCallers` of the line's ow
 `PhoneOutput`, which plays on `CallerOutput`'s speakers (the same not-recorded device as callers
 who talk back) and shows pictures in the `PhoneWindow`. The line's tones (ring, call waiting,
 ringback: `PhoneTones`) play on its own thread, paced by a stopwatch, as `PhoneLine.ToneCaller`.
+The ring is a warble of 784 and 988 Hz, at five times the level of the ringback (440 and 480 Hz): with the
+same notes, as it once had, a call ringing here was taken for one ringing at the far end.
 The microphone (`PhoneDevices.OpenMicrophone`; at the PC `PhoneMicrophone`, a
 `RecordingDeviceSource` of the device chosen, or Windows' default communications device, read in
 20 ms frames) is open while a call is answered; each frame goes to the call talked on, encoded by
@@ -786,8 +788,11 @@ camera that cannot be switched on is `PhoneState.CameraProblem`, which the windo
 from shell32's common controls 6 manifest, as the program has no manifest of its own). It draws
 `PhoneView`, which is pure (labels, which buttons can be pressed, a line per call), and does the
 buttons' work on the thread pool. The cameras and microphones are listed there too, as that can take
-a while, and then offered in a menu by the window's thread (`Offer`). It comes up for a call that rings, and the tray's **Phone…**
-shows it; **Do not disturb** is `PresenceState.Phone`, a checked menu item. **Call for help**, in
+a while, and then offered in a menu by the window's thread (`Offer`). It comes up for a call that rings, with a `CallCard`: a
+window of the same thread's, over every other one (WS_EX_TOPMOST), which never takes the focus
+(WS_EX_NOACTIVATE) and is left out of screen capture too. It opens on the screen of the window in the
+foreground, goes when the call stops ringing, and is announced to screen readers
+(EVENT_SYSTEM_ALERT). The tray's **Phone…** shows the window; **Do not disturb** is `PresenceState.Phone`, a checked menu item. **Call for help**, in
 the window (larger, bold, at the top) and in the tray's menu (`CaptureSession.CallForHelp`, which
 shows the window first), is `PhoneLine.CallForHelp`: `Dial(PhoneLine.HelpLine)`, "0", which the
 server sends to the group's help line. It holds a call that is up, as dialing would.

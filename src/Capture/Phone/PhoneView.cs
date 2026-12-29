@@ -52,6 +52,36 @@ internal enum PhoneCommand
 /// <summary>A button of the phone window: what it does, what it says, and whether it can be pressed.</summary>
 internal readonly record struct PhoneButton(PhoneCommand Command, string Label, bool Enabled = true);
 
+/// <summary>A call that rings, as the card over everything (<see cref="CallCard"/>) and the phone window's band show it.</summary>
+/// <param name="Id">The call's (<see cref="PhoneCallInfo.Id"/>).</param>
+/// <param name="Name">Who calls, large: their name, or their number when they have none.</param>
+/// <param name="Number">Their number; null when that is all there is to call them, and so their <paramref name="Name"/>.</param>
+/// <param name="Notice">What answering does to the call talked on; null when there is none.</param>
+internal sealed record PhoneRinging(long Id, string Name, string? Number, string? Notice)
+{
+    /// <summary>Under their name: "400003 is calling".</summary>
+    public string Line => Number is null ? "is calling" : $"{Number} is calling";
+
+    /// <summary>All of it in one line, as a screen reader says it: "Front desk (400003) is calling".</summary>
+    public string Title => Number is null ? $"{Name} is calling" : $"{Name} ({Number}) is calling";
+
+    /// <summary>The call that rings, if one does.</summary>
+    public static PhoneRinging? For(PhoneState state)
+    {
+        if (state.Ringing is not { } ringing)
+        {
+            return null;
+        }
+
+        PhoneCallInfo? talking = state.Calls.FirstOrDefault(call => call is { State: PhoneCallState.Connected, OnHold: false });
+        return new PhoneRinging(
+            ringing.Id,
+            ringing.Name,
+            ringing.Name == ringing.Number ? null : ringing.Number,
+            talking is null ? null : $"Answering puts {talking.Name} on hold.");
+    }
+}
+
 /// <summary>
 /// What the phone window shows for a <see cref="PhoneState"/>: its title, its status line, a line
 /// for each call and for the last one that ended, the warning that callers are recorded, and its
@@ -97,6 +127,9 @@ internal sealed record PhoneView(
 
     /// <summary>Why the microphone or the camera chosen is not used (<see cref="PhoneState.DeviceProblem"/>); null otherwise.</summary>
     public string? DeviceNotice { get; init; }
+
+    /// <summary>The call that rings; null while none does.</summary>
+    public PhoneRinging? Ringing { get; init; }
 
     /// <summary>A device's name as a menu's text, where an &amp; has to be written twice to be shown.</summary>
     public static string MenuText(string name) => name.Replace("&", "&&", StringComparison.Ordinal);
@@ -170,6 +203,7 @@ internal sealed record PhoneView(
             ChooseCamera = new PhoneButton(PhoneCommand.ChooseCamera, "Choose camera…", Enabled: state.CanTurnCameraOn),
             ChooseMicrophone = new PhoneButton(PhoneCommand.ChooseMicrophone, "Choose mic…"),
             DeviceNotice = state.DeviceProblem,
+            Ringing = PhoneRinging.For(state),
         };
     }
 

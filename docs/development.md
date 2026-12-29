@@ -158,8 +158,10 @@ cancelling, hold both ways, tones, mute, a second call waiting and a third busy,
 sent (the camera's live encoder, a screen instead, Camera off), and a camera switched on for a
 call when none is on (`FakePhoneCamera`, on a `ManualClock`: off again only after the moment, left
 alone when on already, and why when it cannot be). `CaptureSessionTests` has which camera the
-session switches on for the phone, and that it switches off only its own. `PhoneViewTests` has what the
-window says and offers for each state; `PhoneWindowTests` works the window, hidden, through its
+session switches on for the phone, and that it switches off only its own. `PhoneTonesTests` measures
+the tones: the ring's notes and loudness, and that it has none of the ringback's. `PhoneViewTests` has
+what the window says and offers for each state, and `CallCardTests` where the card for a call goes;
+`PhoneWindowTests` works the window and the card, hidden, through its
 own buttons. `TrayViewTests` has the tray's phone items, and who is one watcher in several windows.
 
 Congestion control is tested in layers, on clocks the tests move themselves. The estimate
@@ -358,7 +360,8 @@ src/Capture/              the capture client
                           who is watching, by name, for the person at the PC (Watchers.cs)
   Phone/                  the SIP account as a phone (PhoneLine.cs, a PhoneCall.cs each): ringing, dialing
                           (DialString.cs), hold, tones (PhoneTones.cs), the microphone (PhoneMicrophone.cs),
-                          the window (PhoneWindow.cs, drawing PhoneView.cs, with PhonePreview.cs) and
+                          the window (PhoneWindow.cs, drawing PhoneView.cs, with PhonePreview.cs), the
+                          card for a call that rings (CallCard.cs) and
                           where calls are heard and seen (PhoneOutput.cs)
     Storage/              where --copy-to puts the files: IRecordingStore and a store for each kind
                           (FileSystemStore, S3Store, AzureBlobStore, GcsStore), the --copy-to address

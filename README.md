@@ -1242,9 +1242,17 @@ hanging up go there.
 ### The phone
 
 With a SIP account (`--sip`), the capture client is a video phone too, on the same number: a call
-to it rings at the PC, and the person there calls out from it. Its window opens from the tray
-icon's **Phone…** item, and comes up by itself, without taking the focus, when a call rings. It
-has:
+to it rings at the PC, and the person there calls out from it.
+
+A call that comes in rings aloud, on Windows' default output, with a warble of its own: what you
+hear when you call someone and wait for them to answer is lower and much softer. A card comes up at
+the bottom right of the screen you are working on, over every other window, with who calls and
+**Answer** and **Decline**. It does not take the keyboard from what you are typing, and is left out of
+recordings and what viewers see. It goes when the call is answered or the caller gives up.
+**Answer** on it brings up the phone's window to talk in.
+
+The window opens from the tray icon's **Phone…** item, and comes up by itself too, without taking the
+focus, when a call rings. It has:
 
 - **Call for help**, at the top, which calls the help line of the capture PC's group: it dials 0,
   which the SIP server sends there (it holds the call with music until a helper answers). It is an
@@ -1253,7 +1261,8 @@ has:
 - the number to call, typed or keyed in on its dial pad, and **Call** (or Enter). In a call, the
   dial pad (and the keyboard's digits, * and #) sends tones instead (RFC 4733 telephone events),
   for a help line's menus;
-- **Hang up**; **Answer** and **Decline** while a call rings (and a ring plays);
+- **Hang up**; and, while a call rings, a band across the top of the video that says who calls, with
+  **Answer** and **Decline**;
 - the other side's video, with a small picture of what is sent to them in its corner;
 - **Mute**, which sends silence, and **Camera off**;
 - **Send a screen…**, which sends one of the screens instead of the camera, and **Send the camera**,

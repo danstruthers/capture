@@ -9,9 +9,11 @@ namespace Capture.Phone;
 
 /// <summary>
 /// The phone window (R37): opened from the tray icon's Phone… item, and brought up, without taking
-/// the focus, when a call rings. On the left, the number and a dial pad, and the buttons
+/// the focus, when a call rings, with a card over everything that says so (<see cref="CallCard"/>).
+/// On the left, the number and a dial pad, and the buttons
 /// (<see cref="PhoneView"/>); on the right, the other side's video, with a small picture of what is
-/// sent to them in its corner, and under it a line for each call. Closing it hides it: the phone
+/// sent to them in its corner, and under it a line for each call. While a call rings, a band across
+/// the top of the video says who calls, with Answer and Decline. Closing it hides it: the phone
 /// goes on ringing and calls go on.
 /// <para>
 /// It is left out of every screen capture (WDA_EXCLUDEFROMCAPTURE), as callers' windows are
@@ -41,7 +43,8 @@ internal sealed unsafe class PhoneWindow : IDisposable
 
     // Logical pixels, at 96 DPI: see Layout.
     private const int Margin = 12, PanelWidth = 232, Gap = 8, KeyHeight = 40, ButtonHeight = 34, HelpHeight = 44, LineHeight = 20, MaxLines = 4;
-    private const int ClientWidth = 748, ClientHeight = 554;
+    private const int BandHeight = 64, BandButtonWidth = 88;
+    private const int ClientWidth = 748, ClientHeight = 512;
 
     private static int s_instances;
 
@@ -64,9 +67,11 @@ internal sealed unsafe class PhoneWindow : IDisposable
     private readonly Dictionary<int, HWND> _controls = [];
     private PhoneState? _state;
     private long _lastRung;
+    private long _cardOf; // the call the card was last opened for
     private uint _dpi = 96;
     private HFONT _font;
-    private HFONT _boldFont; // Call for help's, larger, so that it stands out
+    private HFONT _boldFont; // Call for help's and a caller's name, larger, so that they stand out
+    private CallCard? _card;
     private bool _clockRunning;
 
     /// <param name="line">The phone it shows and works.</param>
@@ -106,6 +111,12 @@ internal sealed unsafe class PhoneWindow : IDisposable
 
     /// <summary>How many calls brought the window up as they rang: for tests.</summary>
     internal int RaisedForRinging { get; private set; }
+
+    /// <summary>How many calls brought the window up as they were answered from the card: for tests.</summary>
+    internal int RaisedToTalk { get; private set; }
+
+    /// <summary>The card for the call that rings (<see cref="CallCard"/>), or none: for tests.</summary>
+    internal HWND Card => _card?.Handle ?? HWND.NULL;
 
     /// <summary>For tests: picks one of the devices offered, or none (null), in place of the menu.</summary>
     internal Func<IReadOnlyList<PhoneDevice>, PhoneDevice?>? Pick { get; set; }
@@ -265,10 +276,14 @@ internal sealed unsafe class PhoneWindow : IDisposable
             AddControl(FirstKeyId + i, "BUTTON", Keys[i].ToString(), (uint)BS.BS_PUSHBUTTON);
         }
 
-        foreach ((int id, string label) in new[] { (CallId, "Call"), (HangUpId, "Hang up"), (HoldId, "Hold"), (MuteId, "Mute"), (CameraId, "Camera off"), (ScreenId, "Send a screen…"), (CameraListId, "Choose camera…"), (MicrophoneListId, "Choose mic…"), (AnswerId, "Answer"), (DeclineId, "Decline") })
+        foreach ((int id, string label) in new[] { (CallId, "Call"), (HangUpId, "Hang up"), (HoldId, "Hold"), (MuteId, "Mute"), (CameraId, "Camera off"), (ScreenId, "Send a screen…"), (CameraListId, "Choose camera…"), (MicrophoneListId, "Choose mic…") })
         {
             AddControl(id, "BUTTON", label, (uint)(BS.BS_PUSHBUTTON | WS.WS_TABSTOP));
         }
+
+        // Green and red, as on the card.
+        AddControl(AnswerId, "BUTTON", "Answer", (uint)(BS.BS_OWNERDRAW | WS.WS_TABSTOP));
+        AddControl(DeclineId, "BUTTON", "Decline", (uint)(BS.BS_OWNERDRAW | WS.WS_TABSTOP));
 
         SetFonts();
         Layout();
@@ -334,8 +349,9 @@ internal sealed unsafe class PhoneWindow : IDisposable
     /// <summary>
     /// Call for help at the top left, across the panel and taller than the rest; the number under
     /// it, then the dial pad in three columns, then the buttons in pairs: Call and Hang up, Hold and
-    /// Mute, Camera and Screen, Choose camera and Choose mic, and Answer and Decline, shown only while a call rings. The rest is
-    /// the video and the lines under it (<see cref="VideoArea"/>).
+    /// Mute, Camera and Screen, and Choose camera and Choose mic. The rest is the video and the lines
+    /// under it (<see cref="VideoArea"/>), with Answer and Decline, shown only while a call rings, in
+    /// the band across the top of the video.
     /// </summary>
     private void Layout()
     {
@@ -355,12 +371,20 @@ internal sealed unsafe class PhoneWindow : IDisposable
 
         top += (4 * (Scale(KeyHeight) + gap)) + gap;
         int half = (width - gap) / 2;
-        foreach ((int first, int second) in new[] { (CallId, HangUpId), (HoldId, MuteId), (CameraId, ScreenId), (CameraListId, MicrophoneListId), (AnswerId, DeclineId) })
+        foreach ((int first, int second) in new[] { (CallId, HangUpId), (HoldId, MuteId), (CameraId, ScreenId), (CameraListId, MicrophoneListId) })
         {
             Move(first, left, top, half, Scale(ButtonHeight));
             Move(second, left + half + gap, top, half, Scale(ButtonHeight));
             top += Scale(ButtonHeight) + gap;
         }
+
+        RECT client;
+        GetClientRect(_window, &client);
+        RECT band = Band(client);
+        int inBand = Scale(BandHeight - ButtonHeight) / 2;
+        int buttonWidth = Scale(BandButtonWidth);
+        Move(DeclineId, band.right - inBand - buttonWidth, band.top + inBand, buttonWidth, Scale(ButtonHeight));
+        Move(AnswerId, band.right - inBand - (2 * buttonWidth) - gap, band.top + inBand, buttonWidth, Scale(ButtonHeight));
 
         InvalidateRect(_window, null, FALSE);
     }
@@ -375,6 +399,13 @@ internal sealed unsafe class PhoneWindow : IDisposable
         right = Math.Max(Scale(Margin + PanelWidth + Margin) + 1, client.right - Scale(Margin)),
         bottom = Math.Max(Scale(37), client.bottom - Scale(Margin) - Scale(Gap) - Scale(MaxLines * LineHeight) - (warning ? Scale(28) : 0)),
     };
+
+    /// <summary>Where a call that rings is said: across the top of the video.</summary>
+    private RECT Band(RECT client)
+    {
+        RECT video = VideoArea(client, warning: false);
+        return video with { bottom = video.top + Scale(BandHeight) };
+    }
 
     private LRESULT WindowProcedure(HWND window, uint message, WPARAM wParam, LPARAM lParam)
     {
@@ -419,6 +450,11 @@ internal sealed unsafe class PhoneWindow : IDisposable
                 OnCommand(LOWORD((uint)(nuint)wParam), HIWORD((uint)(nuint)wParam));
                 return 0;
 
+            case WM.WM_DRAWITEM:
+                var item = (DRAWITEMSTRUCT*)(nint)lParam;
+                CallCard.DrawButton(item, item->CtlID == AnswerId ? CallCard.AnswerColor : CallCard.DeclineColor, _font);
+                return 1;
+
             case WM.WM_SIZE:
                 Layout();
                 return 0;
@@ -449,6 +485,7 @@ internal sealed unsafe class PhoneWindow : IDisposable
                 return 0;
 
             case WM.WM_DESTROY:
+                ShowCard(null);
                 foreach (HFONT font in new[] { _font, _boldFont })
                 {
                     if (font != HFONT.NULL)
@@ -465,7 +502,33 @@ internal sealed unsafe class PhoneWindow : IDisposable
         }
     }
 
-    /// <summary>Brings the window in line with the phone: its title, its buttons, and, for a call that has just begun to ring, the window itself.</summary>
+    /// <summary>Shows the card for the call that rings, or closes it.</summary>
+    private void ShowCard(PhoneRinging? ringing)
+    {
+        if (_card is not null && ringing?.Id == _cardOf)
+        {
+            _card.Update(ringing);
+            return;
+        }
+
+        _card?.Dispose();
+        _card = null;
+        if (ringing is not null && ringing.Id != _cardOf)
+        {
+            _cardOf = ringing.Id; // once for each call, even if it cannot be shown
+            _card = CallCard.Open(ringing, AnswerFromCard, () => Work(_line.Decline), _visible);
+        }
+    }
+
+    /// <summary>Answers the call from the card, and brings the window up to talk in.</summary>
+    private void AnswerFromCard()
+    {
+        Work(_line.Answer);
+        RaisedToTalk++;
+        PostMessageW(_window, Raise, 0, 0);
+    }
+
+    /// <summary>Brings the window in line with the phone: its title, its buttons, and, for a call that has just begun to ring, the window itself and the card.</summary>
     private void Update()
     {
         PhoneState state = _line.State;
@@ -493,6 +556,7 @@ internal sealed unsafe class PhoneWindow : IDisposable
             _sent = null;
         }
 
+        ShowCard(view.Ringing);
         SetText(_window, view.Title);
         Set(CallId, view.Call);
         Set(HelpId, view.Help);
@@ -835,6 +899,20 @@ internal sealed unsafe class PhoneWindow : IDisposable
         {
             SetTextColor(dc, RGB(160, 160, 160));
             DrawLine(dc, "No video from them", video, DT.DT_CENTER | DT.DT_VCENTER);
+            SetTextColor(dc, GetSysColor(COLOR.COLOR_BTNTEXT));
+        }
+
+        if (view.Ringing is { } ringing)
+        {
+            RECT band = Band(client);
+            CallCard.Fill(dc, band, CallCard.Background);
+            var words = new RECT { left = band.left + Scale(Margin), top = band.top + Scale(8), right = band.right - (2 * Scale(BandButtonWidth)) - Scale(4 * Gap), bottom = band.top + Scale(34) };
+            HGDIOBJ previous = SelectObject(dc, _boldFont);
+            SetTextColor(dc, CallCard.Rgb(CallCard.Words));
+            DrawLine(dc, ringing.Name, words, DT.DT_VCENTER);
+            SelectObject(dc, previous);
+            SetTextColor(dc, CallCard.Rgb(CallCard.QuietWords));
+            DrawLine(dc, ringing.Notice is null ? ringing.Line : $"{ringing.Line}. {ringing.Notice}", words with { top = band.top + Scale(34), bottom = band.bottom - Scale(8) }, DT.DT_VCENTER);
             SetTextColor(dc, GetSysColor(COLOR.COLOR_BTNTEXT));
         }
 

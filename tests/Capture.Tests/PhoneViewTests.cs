@@ -64,6 +64,29 @@ public sealed class PhoneViewTests
     }
 
     [Fact]
+    public void A_call_that_rings_says_who_calls_apart_from_the_rest_and_what_answering_does_to_another()
+    {
+        Assert.Null(PhoneView.For(Idle, now: 0).Ringing);
+        Assert.Null(PhoneView.For(Idle with { Calls = [Talking] }, now: 0).Ringing);
+
+        PhoneRinging alone = PhoneView.For(Idle with { Calls = [FrontDesk] }, now: 0).Ringing!;
+        Assert.Equal(new PhoneRinging(-2, "Front desk", "400003", null), alone);
+        Assert.Equal("400003 is calling", alone.Line);
+        Assert.Equal("Front desk (400003) is calling", alone.Title);
+
+        // Someone with no name but their number is not named twice.
+        PhoneCallInfo unnamed = FrontDesk with { Name = "400003" };
+        PhoneRinging number = PhoneView.For(Idle with { Calls = [unnamed] }, now: 0).Ringing!;
+        Assert.Equal(new PhoneRinging(-2, "400003", null, null), number);
+        Assert.Equal("is calling", number.Line);
+        Assert.Equal("400003 is calling", number.Title);
+
+        // Over another call, answering puts that one on hold, unless it is already.
+        Assert.Equal("Answering puts 400002 on hold.", PhoneView.For(Idle with { Calls = [Talking, FrontDesk] }, now: 0).Ringing!.Notice);
+        Assert.Null(PhoneView.For(Idle with { Calls = [Talking with { OnHold = true }, FrontDesk] }, now: 0).Ringing!.Notice);
+    }
+
+    [Fact]
     public void A_call_that_rings_can_be_answered_or_declined_and_no_other_placed()
     {
         PhoneView view = PhoneView.For(Idle with { Calls = [FrontDesk] }, now: 0);
