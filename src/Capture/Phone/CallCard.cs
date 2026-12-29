@@ -1,4 +1,6 @@
+using System.Drawing;
 using System.Runtime.InteropServices;
+using Capture.Appearance;
 using Capture.Video;
 using TerraFX.Interop.Windows;
 using static TerraFX.Interop.Windows.Windows;
@@ -9,7 +11,8 @@ namespace Capture.Phone;
 /// The card that says a call rings (R37), at the bottom right of the screen the person is working
 /// on, over every other window: who calls, large, with Answer and Decline. It never takes the focus,
 /// so what they are typing goes on where it was; its border pulses, unless Windows' animations are
-/// off; and screen readers are told of it as an alert.
+/// off; and screen readers are told of it as an alert. It looks as the browser phone's card does
+/// (<see cref="Look"/>).
 /// <para>
 /// It is left out of every screen capture, as the phone window is (<see cref="PhoneWindow"/>). It
 /// belongs to that window's thread, which makes it, calls it and closes it.
@@ -18,32 +21,31 @@ namespace Capture.Phone;
 internal sealed unsafe class CallCard : IDisposable
 {
     // Logical pixels, at 96 DPI.
-    private const int Width = 380, Height = 180, FromEdge = 16, Padding = 18, Border = 3, ButtonHeight = 46, Gap = 10;
+    private const int Width = 380, Height = 176, FromEdge = 16, Padding = 16, Border = 2, FaceSize = 56, ButtonHeight = 44, Gap = 8;
     private const nuint PulseTimer = 1;
     private const uint PulseMilliseconds = 500;
-
-    // 0xRRGGBB. White on the buttons' colours is at least 4.5 to 1.
-    private const uint Edge = 0x2FBF83, EdgeDim = 0x1C5C43;
-    internal const uint Background = 0x15181F, Words = 0xFFFFFF, QuietWords = 0xC3CBD8, AnswerColor = 0x147A4F, DeclineColor = 0xC0262D;
 
     private static int s_instances;
 
     private readonly Action _answer;
     private readonly Action _decline;
+    private readonly Look _look;
+    private readonly HotButton _hot;
     private readonly string _className;
     private readonly WindowProcedureHandler _procedure; // kept referenced: the window calls it
     private HWND _window;
-    private HFONT _nameFont;
-    private HFONT _font;
-    private uint _dpi = 96;
+    private Fonts _fonts;
     private PhoneRinging _ringing;
     private bool _dim;
 
-    private CallCard(PhoneRinging ringing, Action answer, Action decline)
+    private CallCard(PhoneRinging ringing, Action answer, Action decline, Look look, HotButton hot)
     {
         _ringing = ringing;
         _answer = answer;
         _decline = decline;
+        _look = look;
+        _hot = hot;
+        _fonts = new Fonts(look, 96);
         _className = $"Capture.CallCard.{Environment.ProcessId}.{Interlocked.Increment(ref s_instances)}";
         _procedure = WindowProcedure;
     }
@@ -57,10 +59,12 @@ internal sealed unsafe class CallCard : IDisposable
     /// <param name="ringing">Who calls.</param>
     /// <param name="answer">Answers them: told on this thread, and must not wait.</param>
     /// <param name="decline">Turns them away: likewise.</param>
+    /// <param name="look">How it looks.</param>
+    /// <param name="hot">Which button is pointed at, as this thread's message loop finds out.</param>
     /// <param name="visible">Whether it is really shown: false for tests.</param>
-    public static CallCard? Open(PhoneRinging ringing, Action answer, Action decline, bool visible)
+    public static CallCard? Open(PhoneRinging ringing, Action answer, Action decline, Look look, HotButton hot, bool visible)
     {
-        var card = new CallCard(ringing, answer, decline);
+        var card = new CallCard(ringing, answer, decline, look, hot);
         if (card.Create(visible))
         {
             return card;
@@ -95,48 +99,16 @@ internal sealed unsafe class CallCard : IDisposable
             UnregisterClassW(className, (HINSTANCE)GetModuleHandleW(null));
         }
 
-        DeleteFonts();
+        _fonts.Dispose();
     }
 
     /// <summary>The card's top left corner: at the bottom right of a screen's work area, or its top left if the card is larger than that.</summary>
     internal static (int X, int Y) Place(RECT work, int width, int height, int margin) =>
         (Math.Max(work.left, work.right - margin - width), Math.Max(work.top, work.bottom - margin - height));
 
-    /// <summary>Draws a button that owns its look (BS_OWNERDRAW): its words in white on a colour, darker while it is pressed, with the dotted line the keyboard's focus has.</summary>
-    internal static void DrawButton(DRAWITEMSTRUCT* item, uint color, HFONT font)
-    {
-        bool pressed = (item->itemState & ODS.ODS_SELECTED) != 0;
-        Fill(item->hDC, item->rcItem, pressed ? Darker(color) : color);
-        char* label = stackalloc char[64];
-        int length = GetWindowTextW(item->hwndItem, label, 64);
-        HGDIOBJ previous = SelectObject(item->hDC, font);
-        SetBkMode(item->hDC, TRANSPARENT);
-        SetTextColor(item->hDC, Rgb(Words));
-        RECT place = item->rcItem;
-        DrawTextW(item->hDC, label, length, &place, DT.DT_SINGLELINE | DT.DT_CENTER | DT.DT_VCENTER);
-        SelectObject(item->hDC, previous);
-        if ((item->itemState & ODS.ODS_FOCUS) != 0 && (item->itemState & ODS.ODS_NOFOCUSRECT) == 0)
-        {
-            InflateRect(&place, -4, -4);
-            DrawFocusRect(item->hDC, &place);
-        }
-    }
-
-    /// <summary>Fills a rectangle with a colour (0xRRGGBB).</summary>
-    internal static void Fill(HDC dc, RECT place, uint color)
-    {
-        HBRUSH brush = CreateSolidBrush(Rgb(color));
-        FillRect(dc, &place, brush);
-        DeleteObject(brush);
-    }
-
-    internal static COLORREF Rgb(uint color) => RGB(unchecked((byte)(color >> 16)), unchecked((byte)(color >> 8)), unchecked((byte)color));
-
-    private static uint Darker(uint color) => ((color >> 16 & 0xFF) * 3 / 4 << 16) | ((color >> 8 & 0xFF) * 3 / 4 << 8) | ((color & 0xFF) * 3 / 4);
-
     private static uint DpiOf(HWND window) => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 14393) ? GetDpiForWindow(window) : 96;
 
-    private int Scale(int logical) => MulDiv(logical, (int)_dpi, 96);
+    private int Scale(int logical) => _fonts.Scale(logical);
 
     private bool Create(bool visible)
     {
@@ -170,8 +142,8 @@ internal sealed unsafe class CallCard : IDisposable
             return false;
         }
 
-        _dpi = DpiOf(_window);
-        MakeFonts();
+        _fonts.Dispose();
+        _fonts = new Fonts(_look, DpiOf(_window));
         AddButton(PhoneWindow.AnswerId, "Answer");
         AddButton(PhoneWindow.DeclineId, "Decline");
         SetTitle();
@@ -211,29 +183,6 @@ internal sealed unsafe class CallCard : IDisposable
         }
     }
 
-    private void MakeFonts()
-    {
-        DeleteFonts();
-        fixed (char* face = "Segoe UI")
-        {
-            _nameFont = CreateFontW(-MulDiv(18, (int)_dpi, 72), 0, 0, 0, FW.FW_BOLD, 0, 0, 0, DEFAULT.DEFAULT_CHARSET, OUT.OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT.DEFAULT_PITCH | FF_SWISS, face);
-            _font = CreateFontW(-MulDiv(11, (int)_dpi, 72), 0, 0, 0, FW.FW_SEMIBOLD, 0, 0, 0, DEFAULT.DEFAULT_CHARSET, OUT.OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT.DEFAULT_PITCH | FF_SWISS, face);
-        }
-    }
-
-    private void DeleteFonts()
-    {
-        foreach (HFONT font in new[] { _nameFont, _font })
-        {
-            if (font != HFONT.NULL)
-            {
-                DeleteObject(font);
-            }
-        }
-
-        _nameFont = _font = HFONT.NULL;
-    }
-
     /// <summary>Answer and Decline, side by side along the bottom.</summary>
     private void Layout()
     {
@@ -268,7 +217,8 @@ internal sealed unsafe class CallCard : IDisposable
 
             case WM.WM_DRAWITEM:
                 var item = (DRAWITEMSTRUCT*)(nint)lParam;
-                DrawButton(item, item->CtlID == PhoneWindow.AnswerId ? AnswerColor : DeclineColor, _font);
+                bool answers = item->CtlID == PhoneWindow.AnswerId;
+                Paint.Button(item, _look, _fonts, answers ? ButtonKind.Answer : ButtonKind.End, _look.Dialog, answers ? "Answer" : "Decline", answers ? Glyph.Handset : Glyph.HangUp, _hot.Is(item->hwndItem));
                 return 1;
 
             case WM.WM_TIMER when wParam == PulseTimer:
@@ -288,6 +238,12 @@ internal sealed unsafe class CallCard : IDisposable
                 EndPaint(window, &paint);
                 return 0;
 
+            case WM.WM_PRINTCLIENT:
+                RECT printed;
+                GetClientRect(window, &printed);
+                Draw((HDC)(nint)(nuint)wParam, printed);
+                return 0;
+
             case WM.WM_CLOSE:
                 return 0; // it goes when the call stops ringing
 
@@ -298,29 +254,20 @@ internal sealed unsafe class CallCard : IDisposable
 
     private void Draw(HDC dc, RECT client)
     {
-        int border = Scale(Border), left = Scale(Padding);
-        Fill(dc, client, _dim ? EdgeDim : Edge);
-        Fill(dc, new RECT { left = border, top = border, right = client.right - border, bottom = client.bottom - border }, Background);
-        HGDIOBJ previous = SelectObject(dc, _nameFont);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, Rgb(Words));
-        DrawLine(dc, _ringing.Name, new RECT { left = left, top = Scale(14), right = client.right - left, bottom = Scale(50) });
-        SelectObject(dc, _font);
-        SetTextColor(dc, Rgb(QuietWords));
-        DrawLine(dc, _ringing.Line, new RECT { left = left, top = Scale(52), right = client.right - left, bottom = Scale(76) });
+        // Its edge comes and goes with the ringing: the accent, then most of the way to the card's own colour.
+        Color edge = _dim ? Look.Over(Color.FromArgb(90, _look.Accent), _look.Dialog) : _look.Accent;
+        Paint.Box(dc, client, _look.Dialog, edge, Scale(Border));
+        int left = Scale(Padding), size = Scale(FaceSize);
+        Paint.Face(dc, new RECT { left = left, top = left, right = left + size, bottom = left + size }, PhoneOther.InitialsOf(_ringing.Name), _look, _fonts.Caller);
+
+        // Beside it, as tall as it is: the name, that they call, and what answering does.
+        var words = new RECT { left = left + size + Scale(12), right = client.right - left };
+        int top = left + (_ringing.Notice is null ? Scale(4) : -Scale(2));
+        Paint.Words(dc, _ringing.Name, words with { top = top, bottom = top + Scale(28) }, _fonts.Caller, _look.Text);
+        Paint.Words(dc, _ringing.Line, words with { top = top + Scale(28), bottom = top + Scale(48) }, _fonts.Body, _look.Quiet);
         if (_ringing.Notice is { } notice)
         {
-            DrawLine(dc, notice, new RECT { left = left, top = Scale(78), right = client.right - left, bottom = Scale(102) });
-        }
-
-        SelectObject(dc, previous);
-    }
-
-    private static void DrawLine(HDC dc, string text, RECT place)
-    {
-        fixed (char* value = text)
-        {
-            DrawTextW(dc, value, text.Length, &place, DT.DT_SINGLELINE | DT.DT_NOPREFIX | DT.DT_END_ELLIPSIS | DT.DT_VCENTER);
+            Paint.Words(dc, notice, words with { top = top + Scale(48), bottom = top + Scale(68) }, _fonts.Body, _look.Quiet);
         }
     }
 }

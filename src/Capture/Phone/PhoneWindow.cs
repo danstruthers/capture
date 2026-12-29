@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+using System.Drawing;
 using System.Runtime.InteropServices;
+using Capture.Appearance;
 using Capture.TalkBack;
 using Capture.Video;
 using TerraFX.Interop.Windows;
@@ -10,11 +12,15 @@ namespace Capture.Phone;
 /// <summary>
 /// The phone window (R37): opened from the tray icon's Phone… item, and brought up, without taking
 /// the focus, when a call rings, with a card over everything that says so (<see cref="CallCard"/>).
-/// On the left, the number and a dial pad, and the buttons
-/// (<see cref="PhoneView"/>); on the right, the other side's video, with a small picture of what is
-/// sent to them in its corner, and under it a line for each call. While a call rings, a band across
-/// the top of the video says who calls, with Answer and Decline. Closing it hides it: the phone
-/// goes on ringing and calls go on.
+/// On the left, a panel with Call for help, the number, a dial pad and the devices; on the right, the
+/// other side's video, or their initials, with a small picture of what is sent to them in its corner,
+/// a row of round buttons for the call under it (<see cref="PhoneView"/>), and a line for each call.
+/// While a call rings, a band across the top of the video says who calls, with Answer and Decline.
+/// Closing it hides it: the phone goes on ringing and calls go on.
+/// <para>
+/// It looks as the admin UI and its browser phone do (<see cref="Look"/>), and draws all of itself:
+/// its buttons are Windows' own (BS_OWNERDRAW), so that the keyboard and screen readers work them.
+/// </para>
 /// <para>
 /// It is left out of every screen capture (WDA_EXCLUDEFROMCAPTURE), as callers' windows are
 /// (<see cref="CallerWindows"/>), so that the other side's picture is never recorded or sent on.
@@ -39,18 +45,23 @@ internal sealed unsafe class PhoneWindow : IDisposable
     private const uint Raise = WM.WM_APP + 3;    // show it, and take the focus (asked from the tray)
     private const uint Repaint = WM.WM_APP + 4;  // a picture came
     private const uint Offer = WM.WM_APP + 5;    // the devices to choose from are listed (_offered)
+    private const uint ButtonClick = 0xF5;       // BM_CLICK
     private const nuint ClockTimer = 1;           // once a second while there are calls: how long they have lasted
 
     // Logical pixels, at 96 DPI: see Layout.
-    private const int Margin = 12, PanelWidth = 232, Gap = 8, KeyHeight = 40, ButtonHeight = 34, HelpHeight = 44, LineHeight = 20, MaxLines = 4;
-    private const int BandHeight = 64, BandButtonWidth = 88;
-    private const int ClientWidth = 748, ClientHeight = 512;
+    private const int Margin = 12, PanelWidth = 256, Padding = 14, Gap = 6, KeyHeight = 36, ButtonHeight = 30, LineHeight = 20, MaxLines = 4;
+    private const int HelpTop = 80, HelpHeight = 38, NumberTop = 128, FieldHeight = 32, CallWidth = 40;
+    private const int CallsHeight = 82, RoundWidth = 84, RoundHeight = 70;                // the row of round buttons
+    private const int BandHeight = 72, BandButtonWidth = 108, BandButtonHeight = 36;      // while a call rings
+    private const int WarningHeight = 28;
+    private const int ClientWidth = 780, ClientHeight = 512, FirstWidth = 900, FirstHeight = 580; // the least it can be made, and as it opens first
 
     private static int s_instances;
 
     private readonly PhoneLine _line;
     private readonly Func<string?> _callersRecorded;
     private readonly bool _visible;
+    private readonly Func<Look> _lookNow;
     private readonly string _className;
     private readonly WindowProcedureHandler _procedure; // kept referenced: the window calls it
     private readonly Thread _thread;
@@ -65,20 +76,28 @@ internal sealed unsafe class PhoneWindow : IDisposable
 
     // The window's thread's.
     private readonly Dictionary<int, HWND> _controls = [];
+    private readonly HotButton _hot = new();
+    private Look _look;
+    private Fonts _fonts;
+    private HBRUSH _fieldBrush; // behind the number typed
+    private HICON _mark;
     private PhoneState? _state;
+    private PhoneView? _shown; // what is drawn
     private long _lastRung;
     private long _cardOf; // the call the card was last opened for
     private uint _dpi = 96;
-    private HFONT _font;
-    private HFONT _boldFont; // Call for help's and a caller's name, larger, so that they stand out
     private CallCard? _card;
     private bool _clockRunning;
 
     /// <param name="line">The phone it shows and works.</param>
     /// <param name="callersRecorded">That the other side is recorded (<see cref="CallerPlayback.Warning"/>), or null while it is not: said while a call is answered.</param>
     /// <param name="visible">Whether the window is ever shown: false for tests.</param>
-    public PhoneWindow(PhoneLine line, Func<string?> callersRecorded, bool visible = true)
+    /// <param name="look">How it looks now (<see cref="Look.Current"/>), asked again when Windows' settings change; as Windows is set if left out.</param>
+    public PhoneWindow(PhoneLine line, Func<string?> callersRecorded, bool visible = true, Func<Look>? look = null)
     {
+        _lookNow = look ?? (static () => Look.Current(ThemeChoice.Windows));
+        _look = _lookNow();
+        _fonts = new Fonts(_look, _dpi);
         _line = line;
         _callersRecorded = callersRecorded;
         _visible = visible;
@@ -95,7 +114,13 @@ internal sealed unsafe class PhoneWindow : IDisposable
         _ready.Wait();
         _line.Changed += OnChanged;
         _line.VideoSent += _preview.Add;
-        OnChanged();
+
+        // Sent, not posted: a press of a button overtakes what is posted, and would find the window with
+        // no state yet, and be lost.
+        if (_window != HWND.NULL)
+        {
+            SendMessageW(_window, Refresh, 0, 0);
+        }
     }
 
     /// <summary>Devices to choose from, under the button that asked for them, and what choosing one does.</summary>
@@ -185,7 +210,6 @@ internal sealed unsafe class PhoneWindow : IDisposable
     private void Run()
     {
         HINSTANCE instance = (HINSTANCE)GetModuleHandleW(null);
-        HANDLE styles = VisualStyles.Activate(out nuint cookie);
         fixed (char* className = _className)
         {
             try
@@ -218,11 +242,20 @@ internal sealed unsafe class PhoneWindow : IDisposable
             MSG message = default;
             while (GetMessageW(&message, HWND.NULL, 0, 0) > 0)
             {
-                // In a call, the keyboard's digits go as tones, as the dial pad's do; and Tab,
-                // Enter (Call) and Escape (hide) work as in a dialog box.
+                _hot.See(message);
+
+                // In a call, the keyboard's digits go as tones, as the dial pad's do; and Tab, Enter
+                // (the button that has the keyboard, or else Call) and Escape (hide) work as in a
+                // dialog box, which presses only buttons that Windows draws with Enter.
                 if (message.message == WM.WM_CHAR && message.hwnd == _controls[NumberId] && _view?.KeysSendTones == true && Keys.Contains((char)(nuint)message.wParam, StringComparison.Ordinal))
                 {
                     PressKey((char)(nuint)message.wParam);
+                    continue;
+                }
+
+                if (message.message == WM.WM_KEYDOWN && message.wParam == VK.VK_RETURN && message.hwnd != _controls[NumberId] && _controls.ContainsValue(message.hwnd))
+                {
+                    SendMessageW(message.hwnd, ButtonClick, 0, 0);
                     continue;
                 }
 
@@ -237,8 +270,6 @@ internal sealed unsafe class PhoneWindow : IDisposable
 
             UnregisterClassW(className, instance);
         }
-
-        VisualStyles.Deactivate(styles, cookie);
     }
 
     /// <summary>Makes the window, hidden, with its controls; false if it could not be made.</summary>
@@ -246,7 +277,7 @@ internal sealed unsafe class PhoneWindow : IDisposable
     {
         const uint Style = WS.WS_OVERLAPPEDWINDOW | WS.WS_CLIPCHILDREN;
         _dpi = SystemDpi();
-        var frame = new RECT { right = Scale(ClientWidth), bottom = Scale(ClientHeight) };
+        var frame = new RECT { right = MulDiv(FirstWidth, (int)_dpi, 96), bottom = MulDiv(FirstHeight, (int)_dpi, 96) };
         AdjustForDpi(&frame, Style, _dpi);
         fixed (char* title = "Phone")
         {
@@ -269,65 +300,56 @@ internal sealed unsafe class PhoneWindow : IDisposable
         }
 
         _dpi = DpiOf(_window);
-        AddControl(HelpId, "BUTTON", "Call for help", (uint)(BS.BS_PUSHBUTTON | WS.WS_TABSTOP));
-        AddControl(NumberId, "EDIT", string.Empty, (uint)(ES.ES_AUTOHSCROLL | WS.WS_TABSTOP), WS.WS_EX_CLIENTEDGE);
+
+        // In the order Tab goes through them.
+        AddControl(HelpId, "BUTTON", "Call for help", (uint)(BS.BS_OWNERDRAW | WS.WS_TABSTOP));
+        AddControl(NumberId, "EDIT", string.Empty, (uint)(ES.ES_AUTOHSCROLL | WS.WS_TABSTOP));
+        AddControl(CallId, "BUTTON", "Call", (uint)(BS.BS_OWNERDRAW | WS.WS_TABSTOP));
         for (int i = 0; i < Keys.Length; i++)
         {
-            AddControl(FirstKeyId + i, "BUTTON", Keys[i].ToString(), (uint)BS.BS_PUSHBUTTON);
+            AddControl(FirstKeyId + i, "BUTTON", Keys[i].ToString(), (uint)BS.BS_OWNERDRAW);
         }
 
-        foreach ((int id, string label) in new[] { (CallId, "Call"), (HangUpId, "Hang up"), (HoldId, "Hold"), (MuteId, "Mute"), (CameraId, "Camera off"), (ScreenId, "Send a screen…"), (CameraListId, "Choose camera…"), (MicrophoneListId, "Choose mic…") })
+        foreach ((int id, string label) in new[] { (CameraListId, "Choose camera…"), (MicrophoneListId, "Choose mic…"), (AnswerId, "Answer"), (DeclineId, "Decline"), (MuteId, "Mute"), (CameraId, "Camera off"), (ScreenId, "Send a screen…"), (HoldId, "Hold"), (HangUpId, "Hang up") })
         {
-            AddControl(id, "BUTTON", label, (uint)(BS.BS_PUSHBUTTON | WS.WS_TABSTOP));
+            AddControl(id, "BUTTON", label, (uint)(BS.BS_OWNERDRAW | WS.WS_TABSTOP));
         }
 
-        // Green and red, as on the card.
-        AddControl(AnswerId, "BUTTON", "Answer", (uint)(BS.BS_OWNERDRAW | WS.WS_TABSTOP));
-        AddControl(DeclineId, "BUTTON", "Decline", (uint)(BS.BS_OWNERDRAW | WS.WS_TABSTOP));
-
-        SetFonts();
-        Layout();
+        Dress(_look);
         return true;
     }
 
-    private void AddControl(int id, string kind, string text, uint style, uint extendedStyle = 0)
+    private void AddControl(int id, string kind, string text, uint style)
     {
         HWND control;
         fixed (char* className = kind)
         fixed (char* label = text)
         {
-            control = CreateWindowExW(extendedStyle, className, label, WS.WS_CHILD | WS.WS_VISIBLE | style, 0, 0, 0, 0, _window, (HMENU)(nint)id, (HINSTANCE)GetModuleHandleW(null), null);
+            control = CreateWindowExW(0, className, label, WS.WS_CHILD | WS.WS_VISIBLE | style, 0, 0, 0, 0, _window, (HMENU)(nint)id, (HINSTANCE)GetModuleHandleW(null), null);
         }
 
         _controls[id] = control;
     }
 
-    /// <summary>9 points of Segoe UI at the window's DPI, for every control; 11 points, bold, for Call for help.</summary>
-    private void SetFonts()
+    /// <summary>Puts the window in a look, at its DPI: fonts, the number's colours, the frame and the icon; and lays it out.</summary>
+    private void Dress(Look look)
     {
-        HFONT old = _font;
-        HFONT oldBold = _boldFont;
-        fixed (char* face = "Segoe UI")
+        _look = look;
+        _fonts.Dispose();
+        _fonts = new Fonts(look, _dpi);
+        SendMessageW(_controls[NumberId], WM.WM_SETFONT, (WPARAM)(nuint)(nint)_fonts.Body, 1);
+        if (_fieldBrush != HBRUSH.NULL)
         {
-            _font = CreateFontW(-MulDiv(9, (int)_dpi, 72), 0, 0, 0, FW.FW_NORMAL, 0, 0, 0, DEFAULT.DEFAULT_CHARSET, OUT.OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT.DEFAULT_PITCH | FF_SWISS, face);
-            _boldFont = CreateFontW(-MulDiv(11, (int)_dpi, 72), 0, 0, 0, FW.FW_BOLD, 0, 0, 0, DEFAULT.DEFAULT_CHARSET, OUT.OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT.DEFAULT_PITCH | FF_SWISS, face);
+            DeleteObject(_fieldBrush);
         }
 
-        foreach ((int id, HWND control) in _controls)
-        {
-            SendMessageW(control, WM.WM_SETFONT, (WPARAM)(nuint)(nint)(id == HelpId ? _boldFont : _font), 1);
-        }
-
-        foreach (HFONT font in new[] { old, oldBold })
-        {
-            if (font != HFONT.NULL)
-            {
-                DeleteObject(font);
-            }
-        }
+        _fieldBrush = CreateSolidBrush(Paint.Rgb(look.Field));
+        Paint.Frame(_window, look, ref _mark);
+        Layout();
+        RedrawWindow(_window, null, HRGN.NULL, RDW.RDW_INVALIDATE | RDW.RDW_ALLCHILDREN);
     }
 
-    private int Scale(int logical) => MulDiv(logical, (int)_dpi, 96);
+    private int Scale(float logical) => _fonts.Scale(logical);
 
     // The DPI of each monitor (per-monitor awareness, Win32.EnableDpiAwareness) is Windows 10 1607's: before it, 96.
     private static uint SystemDpi() => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 14393) ? GetDpiForSystem() : 96;
@@ -347,65 +369,143 @@ internal sealed unsafe class PhoneWindow : IDisposable
     }
 
     /// <summary>
-    /// Call for help at the top left, across the panel and taller than the rest; the number under
-    /// it, then the dial pad in three columns, then the buttons in pairs: Call and Hang up, Hold and
-    /// Mute, Camera and Screen, and Choose camera and Choose mic. The rest is the video and the lines
-    /// under it (<see cref="VideoArea"/>), with Answer and Decline, shown only while a call rings, in
-    /// the band across the top of the video.
+    /// In the panel on the left, under the phone's own number and whether it can be called: Call for
+    /// help, across it and taller than the rest; the number, with Call beside it; the dial pad in three
+    /// columns; and Choose camera and Choose mic. On the right, the round buttons in a row along the
+    /// foot of the picture's place (<see cref="StageArea"/>), and Answer and Decline, shown only while a
+    /// call rings, in the band across its top.
     /// </summary>
     private void Layout()
     {
-        int left = Scale(Margin);
-        int width = Scale(PanelWidth);
+        int left = Scale(Margin + Padding);
+        int width = Scale(PanelWidth - (2 * Padding));
         int gap = Scale(Gap);
-        Move(HelpId, left, Scale(36), width, Scale(HelpHeight));
-        int top = Scale(36 + HelpHeight + Gap);
-        Move(NumberId, left, top, width, Scale(28));
+        Move(HelpId, left, Scale(HelpTop), width, Scale(HelpHeight));
+
+        RECT field = FieldBox();
+        TEXTMETRICW words;
+        HDC dc = GetDC(_window);
+        HGDIOBJ previous = SelectObject(dc, _fonts.Body);
+        GetTextMetricsW(dc, &words);
+        SelectObject(dc, previous);
+        ReleaseDC(_window, dc);
+        Move(NumberId, field.left + Scale(8), field.top + ((field.bottom - field.top - words.tmHeight) / 2), field.right - field.left - Scale(16), words.tmHeight);
+        Move(CallId, field.right + gap, field.top, Scale(CallWidth), Scale(FieldHeight));
 
         int keyWidth = (width - (2 * gap)) / 3;
-        top += Scale(28) + gap;
+        int top = field.bottom + Scale(10);
         for (int i = 0; i < Keys.Length; i++)
         {
             Move(FirstKeyId + i, left + (i % 3 * (keyWidth + gap)), top + (i / 3 * (Scale(KeyHeight) + gap)), keyWidth, Scale(KeyHeight));
         }
 
-        top += (4 * (Scale(KeyHeight) + gap)) + gap;
-        int half = (width - gap) / 2;
-        foreach ((int first, int second) in new[] { (CallId, HangUpId), (HoldId, MuteId), (CameraId, ScreenId), (CameraListId, MicrophoneListId) })
-        {
-            Move(first, left, top, half, Scale(ButtonHeight));
-            Move(second, left + half + gap, top, half, Scale(ButtonHeight));
-            top += Scale(ButtonHeight) + gap;
-        }
+        top += (4 * (Scale(KeyHeight) + gap)) + Scale(4);
+        Move(CameraListId, left, top, width, Scale(ButtonHeight));
+        Move(MicrophoneListId, left, top + Scale(ButtonHeight) + gap, width, Scale(ButtonHeight));
 
         RECT client;
         GetClientRect(_window, &client);
+        RECT stage = StageArea(client);
+        int[] calls = [MuteId, CameraId, ScreenId, HoldId, HangUpId];
+        int roundWidth = Math.Min(Scale(RoundWidth), (stage.right - stage.left) / calls.Length);
+        int first = (stage.left + stage.right - (calls.Length * roundWidth)) / 2;
+        for (int i = 0; i < calls.Length; i++)
+        {
+            Move(calls[i], first + (i * roundWidth), stage.bottom - Scale(CallsHeight) + (Scale(CallsHeight - RoundHeight) / 2), roundWidth, Scale(RoundHeight));
+        }
+
         RECT band = Band(client);
-        int inBand = Scale(BandHeight - ButtonHeight) / 2;
+        int inBand = Scale(BandHeight - BandButtonHeight) / 2;
         int buttonWidth = Scale(BandButtonWidth);
-        Move(DeclineId, band.right - inBand - buttonWidth, band.top + inBand, buttonWidth, Scale(ButtonHeight));
-        Move(AnswerId, band.right - inBand - (2 * buttonWidth) - gap, band.top + inBand, buttonWidth, Scale(ButtonHeight));
+        Move(DeclineId, band.right - inBand - buttonWidth, band.top + inBand, buttonWidth, Scale(BandButtonHeight));
+        Move(AnswerId, band.right - inBand - (2 * buttonWidth) - gap, band.top + inBand, buttonWidth, Scale(BandButtonHeight));
 
         InvalidateRect(_window, null, FALSE);
     }
 
     private void Move(int id, int x, int y, int width, int height) => SetWindowPos(_controls[id], HWND.NULL, x, y, width, height, SWP.SWP_NOZORDER | SWP.SWP_NOACTIVATE);
 
-    /// <summary>Where the video is drawn: right of the controls, above the lines.</summary>
-    private RECT VideoArea(RECT client, bool warning) => new()
+    /// <summary>The panel on the left, as tall as the window.</summary>
+    private RECT PanelArea(RECT client) => new() { left = Scale(Margin), top = Scale(Margin), right = Scale(Margin + PanelWidth), bottom = Math.Max(Scale(Margin) + 1, client.bottom - Scale(Margin)) };
+
+    /// <summary>The number's place: the edit box is within it, as an edit box cannot put its words in the middle of its own height.</summary>
+    private RECT FieldBox() => new()
     {
-        left = Scale(Margin + PanelWidth + Margin),
-        top = Scale(36),
-        right = Math.Max(Scale(Margin + PanelWidth + Margin) + 1, client.right - Scale(Margin)),
-        bottom = Math.Max(Scale(37), client.bottom - Scale(Margin) - Scale(Gap) - Scale(MaxLines * LineHeight) - (warning ? Scale(28) : 0)),
+        left = Scale(Margin + Padding),
+        top = Scale(NumberTop + 16),
+        right = Scale(Margin + PanelWidth - Padding - CallWidth - Gap),
+        bottom = Scale(NumberTop + 16 + FieldHeight),
     };
+
+    /// <summary>The picture's place and the row of buttons at its foot: right of the panel, above the lines and the warning.</summary>
+    private RECT StageArea(RECT client)
+    {
+        int left = Scale(Margin + PanelWidth + Margin);
+        return new RECT
+        {
+            left = left,
+            top = Scale(Margin),
+            right = Math.Max(left + 1, client.right - Scale(Margin)),
+            bottom = Math.Max(Scale(Margin + CallsHeight) + 1, client.bottom - Scale(Margin + Gap + (MaxLines * LineHeight)) - (_shown?.Warning is null ? 0 : Scale(WarningHeight))),
+        };
+    }
+
+    /// <summary>Where the video is drawn: all of the stage above the buttons, within its edge.</summary>
+    private RECT VideoArea(RECT client)
+    {
+        RECT stage = StageArea(client);
+        InflateRect(&stage, -Scale(1), -Scale(1));
+        stage.bottom = Math.Max(stage.top + 1, stage.bottom - Scale(CallsHeight));
+        return stage;
+    }
 
     /// <summary>Where a call that rings is said: across the top of the video.</summary>
     private RECT Band(RECT client)
     {
-        RECT video = VideoArea(client, warning: false);
-        return video with { bottom = video.top + Scale(BandHeight) };
+        RECT stage = StageArea(client);
+        return stage with { bottom = stage.top + Scale(BandHeight) };
     }
+
+    /// <summary>Draws one of the buttons, as its place in the window has them.</summary>
+    private void DrawButton(DRAWITEMSTRUCT* item)
+    {
+        int id = (int)item->CtlID;
+        PhoneButton? round = id switch
+        {
+            MuteId => _shown?.Mute,
+            CameraId => _shown?.Camera,
+            ScreenId => _shown?.Screen,
+            HoldId => _shown?.Hold,
+            HangUpId => _shown?.HangUp,
+            _ => null,
+        };
+        (ButtonKind kind, Color behind, Glyph? icon) = id switch
+        {
+            HelpId => (ButtonKind.Main, _look.Card, (Glyph?)null),
+            CallId => (ButtonKind.Main, _look.Card, Glyph.Handset),
+            CameraListId => (ButtonKind.Plain, _look.Card, Glyph.Camera),
+            MicrophoneListId => (ButtonKind.Plain, _look.Card, Glyph.Mic),
+            AnswerId => (ButtonKind.Answer, _look.Dialog, Glyph.Handset),
+            DeclineId => (ButtonKind.End, _look.Dialog, Glyph.HangUp),
+            HangUpId => (ButtonKind.RoundEnd, _look.Video, Glyph.HangUp),
+            MuteId or CameraId or ScreenId or HoldId => (round is { Lit: true } ? ButtonKind.RoundLit : ButtonKind.Round, _look.Video, round is { } button ? IconOf(button) : null),
+            _ => (ButtonKind.Key, _look.Card, null),
+        };
+        string label = id == CallId ? string.Empty : round?.Short ?? TextOf(item->hwndItem);
+        Paint.Button(item, _look, _fonts, kind, behind, label, icon, _hot.Is(item->hwndItem));
+    }
+
+    private static Glyph? IconOf(PhoneButton button) => button.Command switch
+    {
+        PhoneCommand.Mute => Glyph.Mic,
+        PhoneCommand.Unmute => Glyph.MicOff,
+        PhoneCommand.CameraOff => button.Enabled ? Glyph.Camera : Glyph.CameraOff,
+        PhoneCommand.CameraOn => Glyph.CameraOff,
+        PhoneCommand.ChooseScreen or PhoneCommand.SendCamera => Glyph.Screen,
+        PhoneCommand.Hold => Glyph.Pause,
+        PhoneCommand.Resume => Glyph.Play,
+        _ => null,
+    };
 
     private LRESULT WindowProcedure(HWND window, uint message, WPARAM wParam, LPARAM lParam)
     {
@@ -451,9 +551,21 @@ internal sealed unsafe class PhoneWindow : IDisposable
                 return 0;
 
             case WM.WM_DRAWITEM:
-                var item = (DRAWITEMSTRUCT*)(nint)lParam;
-                CallCard.DrawButton(item, item->CtlID == AnswerId ? CallCard.AnswerColor : CallCard.DeclineColor, _font);
+                DrawButton((DRAWITEMSTRUCT*)(nint)lParam);
                 return 1;
+
+            case WM.WM_CTLCOLOREDIT:
+                SetTextColor((HDC)(nint)(nuint)wParam, Paint.Rgb(_look.Text));
+                SetBkColor((HDC)(nint)(nuint)wParam, Paint.Rgb(_look.Field));
+                return (LRESULT)(nint)_fieldBrush;
+
+            case WM.WM_SETTINGCHANGE or WM.WM_SYSCOLORCHANGE:
+                if (_lookNow() is var look && look != _look)
+                {
+                    Dress(look);
+                }
+
+                return 0;
 
             case WM.WM_SIZE:
                 Layout();
@@ -463,8 +575,7 @@ internal sealed unsafe class PhoneWindow : IDisposable
                 _dpi = HIWORD((uint)(nuint)wParam);
                 RECT* suggested = (RECT*)(nint)lParam;
                 SetWindowPos(window, HWND.NULL, suggested->left, suggested->top, suggested->right - suggested->left, suggested->bottom - suggested->top, SWP.SWP_NOZORDER | SWP.SWP_NOACTIVATE);
-                SetFonts();
-                Layout();
+                Dress(_look);
                 return 0;
 
             case WM.WM_GETMINMAXINFO:
@@ -477,7 +588,13 @@ internal sealed unsafe class PhoneWindow : IDisposable
                 return 1; // painted whole by WM_PAINT
 
             case WM.WM_PAINT:
-                Paint(window);
+                PaintWindow(window);
+                return 0;
+
+            case WM.WM_PRINTCLIENT:
+                RECT printed;
+                GetClientRect(window, &printed);
+                Draw((HDC)(nint)(nuint)wParam, printed);
                 return 0;
 
             case WM.WM_CLOSE:
@@ -486,14 +603,9 @@ internal sealed unsafe class PhoneWindow : IDisposable
 
             case WM.WM_DESTROY:
                 ShowCard(null);
-                foreach (HFONT font in new[] { _font, _boldFont })
-                {
-                    if (font != HFONT.NULL)
-                    {
-                        DeleteObject(font);
-                    }
-                }
-
+                _fonts.Dispose();
+                DeleteObject(_fieldBrush);
+                DestroyIcon(_mark);
                 PostQuitMessage(0);
                 return 0;
 
@@ -516,7 +628,7 @@ internal sealed unsafe class PhoneWindow : IDisposable
         if (ringing is not null && ringing.Id != _cardOf)
         {
             _cardOf = ringing.Id; // once for each call, even if it cannot be shown
-            _card = CallCard.Open(ringing, AnswerFromCard, () => Work(_line.Decline), _visible);
+            _card = CallCard.Open(ringing, AnswerFromCard, () => Work(_line.Decline), _look, _hot, _visible);
         }
     }
 
@@ -534,6 +646,8 @@ internal sealed unsafe class PhoneWindow : IDisposable
         PhoneState state = _line.State;
         PhoneView view = PhoneView.For(state, Environment.TickCount64, _callersRecorded());
         _state = state;
+        bool warned = _shown?.Warning is not null;
+        _shown = view;
 
         if (state.Ringing is { } ringing && ringing.Id != _lastRung)
         {
@@ -585,6 +699,11 @@ internal sealed unsafe class PhoneWindow : IDisposable
             }
         }
 
+        if (warned != view.Warning is not null)
+        {
+            Layout(); // the warning takes its room from the picture
+        }
+
         _view = view;
         InvalidateRect(_window, null, FALSE);
     }
@@ -630,7 +749,14 @@ internal sealed unsafe class PhoneWindow : IDisposable
     /// <summary>A button was pressed (or Enter, or Escape): its work is done off the window's thread.</summary>
     private void OnCommand(int id, int notification)
     {
-        if (notification != BN.BN_CLICKED)
+        if (id == NumberId && notification is EN.EN_SETFOCUS or EN.EN_KILLFOCUS)
+        {
+            InvalidateRect(_window, null, FALSE); // its edge shows where the keyboard is
+            return;
+        }
+
+        // The second of two quick presses comes as a double click from a button that owns its look.
+        if (notification is not (BN.BN_CLICKED or BN.BN_DOUBLECLICKED))
         {
             return;
         }
@@ -840,7 +966,7 @@ internal sealed unsafe class PhoneWindow : IDisposable
     }
 
     /// <summary>Paints everything but the controls, into a bitmap first so that the video does not flicker.</summary>
-    private void Paint(HWND window)
+    private void PaintWindow(HWND window)
     {
         PAINTSTRUCT paint;
         HDC screen = BeginPaint(window, &paint);
@@ -856,7 +982,6 @@ internal sealed unsafe class PhoneWindow : IDisposable
             HDC dc = CreateCompatibleDC(screen);
             HBITMAP bitmap = CreateCompatibleBitmap(screen, client.right, client.bottom);
             HGDIOBJ previousBitmap = SelectObject(dc, bitmap);
-            HGDIOBJ previousFont = SelectObject(dc, _font);
             try
             {
                 Draw(dc, client);
@@ -864,7 +989,6 @@ internal sealed unsafe class PhoneWindow : IDisposable
             }
             finally
             {
-                SelectObject(dc, previousFont);
                 SelectObject(dc, previousBitmap);
                 DeleteObject(bitmap);
                 DeleteDC(dc);
@@ -876,69 +1000,49 @@ internal sealed unsafe class PhoneWindow : IDisposable
         }
     }
 
-    /// <summary>The status line, the other side's video with what is sent in its corner, the warning, and the lines.</summary>
+    /// <summary>The panel, with the phone's number and whether it can be called; the other side's video, with what is written over it and what is sent in its corner; the warning, and the lines.</summary>
     private void Draw(HDC dc, RECT client)
     {
-        PhoneView? view = _view;
-        FillRect(dc, &client, GetSysColorBrush(COLOR.COLOR_BTNFACE));
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, GetSysColor(COLOR.COLOR_BTNTEXT));
+        PhoneView? view = _shown;
+        Paint.Page(dc, client, _look, _fonts);
+        DrawPanel(dc, client, view);
+
+        RECT stage = StageArea(client);
+        Paint.Box(dc, stage, _look.Video, _look.CardLine, Scale(1));
         if (view is null)
         {
             return;
         }
 
-        var status = new RECT { left = Scale(Margin), top = Scale(10), right = client.right - Scale(Margin), bottom = Scale(30) };
-        DrawLine(dc, view.Status, status);
-
-        RECT video = VideoArea(client, view.Warning is not null);
+        RECT video = VideoArea(client);
         PhoneCallInfo? current = _state?.Current;
         DecodedPicture? theirs = current is not null && _pictures.TryGetValue(current.Id, out DecodedPicture? picture) ? picture : null;
-        DrawPicture(dc, video, theirs);
-        if (theirs is null && current is { State: PhoneCallState.Connected })
+        if (theirs is not null)
         {
-            SetTextColor(dc, RGB(160, 160, 160));
-            DrawLine(dc, "No video from them", video, DT.DT_CENTER | DT.DT_VCENTER);
-            SetTextColor(dc, GetSysColor(COLOR.COLOR_BTNTEXT));
+            DrawPicture(dc, video, theirs);
+        }
+        else
+        {
+            DrawNoPicture(dc, video, view.Other, answered: current is { State: PhoneCallState.Connected });
         }
 
+        DrawSent(dc, video);
         if (view.Ringing is { } ringing)
         {
-            RECT band = Band(client);
-            CallCard.Fill(dc, band, CallCard.Background);
-            var words = new RECT { left = band.left + Scale(Margin), top = band.top + Scale(8), right = band.right - (2 * Scale(BandButtonWidth)) - Scale(4 * Gap), bottom = band.top + Scale(34) };
-            HGDIOBJ previous = SelectObject(dc, _boldFont);
-            SetTextColor(dc, CallCard.Rgb(CallCard.Words));
-            DrawLine(dc, ringing.Name, words, DT.DT_VCENTER);
-            SelectObject(dc, previous);
-            SetTextColor(dc, CallCard.Rgb(CallCard.QuietWords));
-            DrawLine(dc, ringing.Notice is null ? ringing.Line : $"{ringing.Line}. {ringing.Notice}", words with { top = band.top + Scale(34), bottom = band.bottom - Scale(8) }, DT.DT_VCENTER);
-            SetTextColor(dc, GetSysColor(COLOR.COLOR_BTNTEXT));
+            DrawRinging(dc, Band(client), ringing);
         }
-
-        // What is sent, in the bottom right corner, a quarter as wide.
-        if (_sent is { Width: > 0, Height: > 0 } sent)
+        else if (view.Other is { } other)
         {
-            int width = Math.Max(Scale(80), (video.right - video.left) / 4);
-            int height = width * sent.Height / sent.Width;
-            var corner = new RECT { left = video.right - Scale(Gap) - width, top = video.bottom - Scale(Gap) - height, right = video.right - Scale(Gap), bottom = video.bottom - Scale(Gap) };
-            var border = new RECT { left = corner.left - 1, top = corner.top - 1, right = corner.right + 1, bottom = corner.bottom + 1 };
-            FillRect(dc, &border, (HBRUSH)GetStockObject(WHITE_BRUSH));
-            DrawPicture(dc, corner, sent);
+            DrawOther(dc, video, other);
         }
 
-        int top = video.bottom + Scale(Gap);
+        int top = stage.bottom + Scale(Gap);
         if (view.Warning is { } warning)
         {
-            var band = new RECT { left = video.left, top = top, right = video.right, bottom = top + Scale(24) };
-            HBRUSH red = CreateSolidBrush(RGB(unchecked((byte)(CallerWindows.NoticeRgb >> 16)), unchecked((byte)(CallerWindows.NoticeRgb >> 8)), unchecked((byte)CallerWindows.NoticeRgb)));
-            FillRect(dc, &band, red);
-            DeleteObject(red);
-            SetTextColor(dc, RGB(255, 255, 255));
-            var words = new RECT { left = band.left + Scale(6), top = band.top, right = band.right - Scale(6), bottom = band.bottom };
-            DrawLine(dc, warning, words, DT.DT_VCENTER);
-            SetTextColor(dc, GetSysColor(COLOR.COLOR_BTNTEXT));
-            top = band.bottom + Scale(4);
+            var band = new RECT { left = stage.left, top = top, right = stage.right, bottom = top + Scale(WarningHeight - 4) };
+            Paint.Fill(dc, band, _look.End);
+            Paint.Words(dc, warning, new RECT { left = band.left + Scale(8), top = band.top, right = band.right - Scale(8), bottom = band.bottom }, _fonts.Bold, _look.OnEnd);
+            top += Scale(WarningHeight);
         }
 
         // The calls, then what the camera is doing for them: switched on by the phone (so recorded),
@@ -946,88 +1050,99 @@ internal sealed unsafe class PhoneWindow : IDisposable
         string[] notices = [.. new[] { view.CameraNotice, view.DeviceNotice }.OfType<string>()];
         foreach (string line in view.Calls.Take(MaxLines - notices.Length).Concat(notices))
         {
-            var place = new RECT { left = video.left, top = top, right = video.right, bottom = top + Scale(LineHeight) };
-            DrawLine(dc, line, place, DT.DT_VCENTER);
+            Paint.Words(dc, line, new RECT { left = stage.left, top = top, right = stage.right, bottom = top + Scale(LineHeight) }, _fonts.Body, _look.Text);
             top += Scale(LineHeight);
         }
     }
 
-    private static void DrawLine(HDC dc, string text, RECT place, uint format = 0)
+    private void DrawPanel(HDC dc, RECT client, PhoneView? view)
     {
-        fixed (char* value = text)
+        RECT panel = PanelArea(client);
+        Paint.Card(dc, panel, _look, _fonts);
+        var inside = new RECT { left = panel.left + Scale(Padding), right = panel.right - Scale(Padding) };
+        if (view is not null)
         {
-            DrawTextW(dc, value, text.Length, &place, format | DT.DT_SINGLELINE | DT.DT_NOPREFIX | DT.DT_END_ELLIPSIS);
+            // "400001 · registered": the number, and how it stands under it, on two lines if it needs them.
+            string[] status = view.Status.Split(" · ", 2);
+            Paint.Words(dc, status[0], inside with { top = Scale(Margin + 8), bottom = Scale(Margin + 28) }, _fonts.Bold, _look.Text);
+            Color standing = view.Ready ? _look.Ready : _state is { Registered: false } ? _look.Danger : _look.Quiet;
+            Paint.Paragraph(dc, status[^1], inside with { top = Scale(Margin + 30), bottom = Scale(Margin + 62) }, _fonts.Label, standing);
+        }
+
+        Paint.Label(dc, "Number", inside with { top = Scale(NumberTop - 2), bottom = Scale(NumberTop + 14) }, _fonts, _look.Quiet);
+        bool typing = GetFocus() == _controls[NumberId];
+        Paint.Box(dc, FieldBox(), _look.Field, typing ? _look.Focus : _look.FieldLine, Scale(typing ? 2 : 1));
+    }
+
+    /// <summary>In place of a picture there is not: who the call is with, by their initials; or that there is none.</summary>
+    private void DrawNoPicture(HDC dc, RECT video, PhoneOther? other, bool answered)
+    {
+        Color quiet = Look.Over(Color.FromArgb(170, _look.OnVideo), _look.Video);
+        if (other is null)
+        {
+            Paint.Words(dc, "No call", video, _fonts.Body, quiet, DT.DT_CENTER);
+            return;
+        }
+
+        int size = Scale(_look.FaceSize), left = (video.left + video.right - size) / 2, top = (video.top + video.bottom - size) / 2;
+        Paint.Face(dc, new RECT { left = left, top = top, right = left + size, bottom = top + size }, PhoneOther.InitialsOf(other.Name), _look, _fonts.Face, Scale(2));
+        if (answered)
+        {
+            Paint.Words(dc, "No video from them", video with { top = top + size + Scale(8), bottom = top + size + Scale(28) }, _fonts.Body, quiet, DT.DT_CENTER);
         }
     }
 
-    /// <summary>A picture as large as <paramref name="area"/> allows, black bars and all (<see cref="CallerWindows.Draw"/>).</summary>
-    private static void DrawPicture(HDC dc, RECT area, DecodedPicture? picture)
+    /// <summary>What is sent, in the bottom right corner, a quarter as wide.</summary>
+    private void DrawSent(HDC dc, RECT video)
+    {
+        if (_sent is not { Width: > 0, Height: > 0 } sent)
+        {
+            return;
+        }
+
+        int width = Math.Max(Scale(80), (video.right - video.left) / 4);
+        int height = width * sent.Height / sent.Width;
+        var corner = new RECT { left = video.right - Scale(8) - width, top = video.bottom - Scale(8) - height, right = video.right - Scale(8), bottom = video.bottom - Scale(8) };
+        RECT edge = corner;
+        InflateRect(&edge, Scale(1), Scale(1));
+        Paint.Fill(dc, edge, _look.SelfLine);
+        DrawPicture(dc, corner, sent);
+    }
+
+    /// <summary>Who the call is with, at the top left of the picture, on a veil that lets it through.</summary>
+    private void DrawOther(HDC dc, RECT video, PhoneOther other)
+    {
+        int side = Scale(8), widest = Math.Max(1, video.right - video.left - (4 * side));
+        int width = Math.Min(widest, Math.Max(Paint.WidthOf(dc, other.Name, _fonts.Bold), Paint.WidthOf(dc, other.Detail, _fonts.Time)) + 2);
+        var veil = new RECT { left = video.left + side, top = video.top + side, right = video.left + (3 * side) + width, bottom = video.top + side + Scale(46) };
+        Paint.Veil(dc, veil, _look.OverVideo);
+        var words = new RECT { left = veil.left + side, right = veil.right - side };
+        Paint.Words(dc, other.Name, words with { top = veil.top + Scale(4), bottom = veil.top + Scale(24) }, _fonts.Bold, _look.OnVideo);
+        Paint.Words(dc, other.Detail, words with { top = veil.top + Scale(24), bottom = veil.top + Scale(42) }, _fonts.Time, _look.OnVideo);
+    }
+
+    private void DrawRinging(HDC dc, RECT band, PhoneRinging ringing)
+    {
+        Paint.Box(dc, band, _look.Dialog, _look.Accent, Scale(2));
+        int side = Scale(12), size = band.bottom - band.top - (2 * side);
+        Paint.Face(dc, new RECT { left = band.left + side, top = band.top + side, right = band.left + side + size, bottom = band.bottom - side }, PhoneOther.InitialsOf(ringing.Name), _look, _fonts.Bold);
+        var words = new RECT { left = band.left + size + (2 * side), right = band.right - (2 * Scale(BandButtonWidth)) - Scale(BandHeight - BandButtonHeight) };
+        Paint.Words(dc, ringing.Name, words with { top = band.top + Scale(10), bottom = band.top + Scale(38) }, _fonts.Caller, _look.Text);
+        Paint.Words(dc, ringing.OneLine, words with { top = band.top + Scale(38), bottom = band.bottom - Scale(10) }, _fonts.Body, _look.Quiet);
+    }
+
+    /// <summary>A picture as large as <paramref name="area"/> allows, bars and all (<see cref="CallerWindows.Draw"/>).</summary>
+    private void DrawPicture(HDC dc, RECT area, DecodedPicture? picture)
     {
         POINT previous;
         SetViewportOrgEx(dc, area.left, area.top, &previous);
         try
         {
-            CallerWindows.Draw(dc, new RECT { right = area.right - area.left, bottom = area.bottom - area.top }, picture, notice: null);
+            CallerWindows.Draw(dc, new RECT { right = area.right - area.left, bottom = area.bottom - area.top }, picture, notice: null, _look);
         }
         finally
         {
             SetViewportOrgEx(dc, previous.x, previous.y, null);
-        }
-    }
-
-    /// <summary>
-    /// Windows' current look for the buttons (common controls 6), which a program asks for in its
-    /// manifest: this one has none of its own, so the window's thread borrows the one Windows'
-    /// shell32.dll carries, as an activation context. Without it, the buttons look as they did in
-    /// Windows 95, and work the same.
-    /// </summary>
-    private static class VisualStyles
-    {
-        private const uint ResourceNameValid = 0x8;   // ACTCTX_FLAG_RESOURCE_NAME_VALID
-        private const int Shell32Manifest = 124;      // shell32.dll's manifest that asks for common controls 6
-        private const uint StandardClasses = 0x4000;  // ICC_STANDARD_CLASSES
-
-        public static HANDLE Activate(out nuint cookie)
-        {
-            cookie = 0;
-            HANDLE handle;
-            string shell32 = Path.Combine(Environment.SystemDirectory, "shell32.dll");
-            fixed (char* source = shell32)
-            {
-                var context = new ACTCTXW { cbSize = (uint)sizeof(ACTCTXW), dwFlags = ResourceNameValid, lpSource = source, lpResourceName = (char*)Shell32Manifest };
-                handle = CreateActCtxW(&context);
-            }
-
-            if (handle == INVALID_HANDLE_VALUE)
-            {
-                Log.Debug($"Phone: the window's buttons have the old look ({LastError()}).");
-                return HANDLE.NULL;
-            }
-
-            nuint activated;
-            if (!ActivateActCtx(handle, &activated))
-            {
-                ReleaseActCtx(handle);
-                return HANDLE.NULL;
-            }
-
-            cookie = activated;
-            var controls = new INITCOMMONCONTROLSEX { dwSize = (uint)sizeof(INITCOMMONCONTROLSEX), dwICC = StandardClasses };
-            InitCommonControlsEx(&controls);
-            return handle;
-        }
-
-        public static void Deactivate(HANDLE context, nuint cookie)
-        {
-            if (cookie != 0)
-            {
-                DeactivateActCtx(0, cookie);
-            }
-
-            if (context != HANDLE.NULL)
-            {
-                ReleaseActCtx(context);
-            }
         }
     }
 }

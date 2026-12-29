@@ -1,4 +1,5 @@
 using System.Security.Cryptography.X509Certificates;
+using Capture.Appearance;
 using Capture.Audio;
 using Capture.Output;
 using Capture.Output.Storage;
@@ -170,7 +171,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
                 var settings = new StreamSettings(
                     options.Bind, options.Port, options.AllowedOrigins, options.Stun, options.Profile, options.RemoteControl, _viewerToken, options.ViewToken, certificate, people, options.ToCongestionSettings(), options.SipAccountWithPassword);
                 StreamingState initial = options.Stream ? StreamingState.Streaming : StreamingState.Stopped;
-                _callerOutput = new CallerOutput();
+                _callerOutput = new CallerOutput(() => Look.Current(options.Theme));
                 var talkBack = new TalkBackCallers(_callerOutput);
                 _callerOutput.Callers = talkBack;
                 talkBack.Changed += OnStateChanged;
@@ -308,7 +309,7 @@ internal sealed class CaptureSession : IRemoteControl, IDisposable
         _server?.Start();
         if (_server?.PhoneLine is { } phone && _phoneOutput is not null)
         {
-            _phoneWindow = new PhoneWindow(phone, () => _callerOutput?.Playback.Warning);
+            _phoneWindow = new PhoneWindow(phone, () => _callerOutput?.Playback.Warning, look: () => Look.Current(_options.Theme));
             _phoneOutput.Window = _phoneWindow;
         }
 

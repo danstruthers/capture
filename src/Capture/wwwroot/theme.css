@@ -1,0 +1,256 @@
+/*
+ * The admin UI's look (D38). Every colour, font and size styles.css uses is set here, so the look
+ * changes here and nowhere else: styles.css writes no colours or type sizes of its own (look.test.tsx
+ * checks, and that each mode's words and edges stand out from what they're drawn on).
+ *
+ * The first block holds what both modes share: type, spacing (how compact the pages are), the
+ * menu's widths and the shapes. Then one block a mode: dark, like Mission control, and light,
+ * like the Spacecraft panel. theme.ts picks one by setting data-theme on <html>. Each mode sets
+ * every value the other does; a value added to one goes in the other too (look.test.tsx checks).
+ *
+ * The capture client has the same look (D41): its viewer pages and its windows (the phone, the card
+ * for a call) use a copy of this file. It's changed here, in the admin UI's repository, and copied
+ * with: node dev/tools/copy-look.mjs <capture client repository>
+ */
+
+:root {
+  /* Type. The first font in each list is used if this computer has it, else the next. */
+  --font-body: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+  --text-base: 14px;
+  --text-small: 12px;
+  --text-label: 10.5px;
+  --text-tiny: 10px;
+  --text-menu: 13px;
+  --text-h1: 28px;
+  --text-h2: 13px;
+  --text-h3: 14px;
+  --text-panel-title: 20px;
+  --line-height: 1.45;
+
+  /* Spacing: smaller numbers make the pages more compact */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --pad-panel: 12px 14px;
+  --pad-cell: 6px 10px;
+  --pad-control: 4px 8px;
+  --control-height: 30px;
+  /* In a table's row or a list, and the menu's */
+  --row-control-height: 24px;
+  --menu-item-height: 28px;
+  /* What's typed in a field, and a box to tick */
+  --text-field: var(--text-base);
+  --check-size: 14px;
+  --page-max-width: 76rem;
+
+  /* The menu down the left: its width with names, and with icons only */
+  --menu-width: 216px;
+  --menu-width-icons: 52px;
+  /* A page's own list beside the chosen item's details, such as Groups */
+  --list-width: 15rem;
+  /* The panel that slides out from the right, such as a phone's speed dials, and how fast */
+  --side-panel-width: 38rem;
+  /* A wide one, for a table of several columns, such as a group's calls from outside */
+  --side-panel-wide-width: 56rem;
+  /* A dialog for a form of many fields, such as Add a trunk */
+  --wide-dialog-width: 38rem;
+  /* The browser phone in the page's corner (D40), its round buttons, and the letters that stand for someone */
+  --phone-width: 21rem;
+  --phone-round: 34px;
+  --phone-round-large: 46px;
+  --phone-face: 32px;
+  --phone-face-large: 72px;
+  --text-caller: 20px;
+  --text-face-large: 26px;
+  --motion: 160ms;
+
+  /* Shapes */
+  --radius: 0;
+  --line-width: 1px;
+  --rule-width: 2px;
+  /* What shows where the keyboard is */
+  --focus-width: 2px;
+  /* The marks on two corners of each panel, and the cut corner of main buttons */
+  --bracket-size: 10px;
+  --bracket-width: 2px;
+  --cut: 7px;
+  /* The faint squares behind every page; set the mode's --bg-grid to transparent to remove them */
+  --grid-size: 24px;
+}
+
+/* A finger needs more room than a mouse */
+@media (pointer: coarse) {
+  :root {
+    --control-height: 40px;
+    --row-control-height: 36px;
+    --menu-item-height: 40px;
+    --check-size: 22px;
+    /* Under 16px, an iPhone zooms in on a field being typed in */
+    --text-field: 16px;
+  }
+}
+
+/* Dark: navy, cyan, thin lines */
+:root,
+:root[data-theme="dark"] {
+  --color-scheme: dark;
+
+  /* Page and panels */
+  --bg: #060a12;
+  --bg-grid: rgba(63, 224, 255, 0.045);
+  --surface: rgba(10, 18, 32, 0.9);
+  --surface-line: #1a2944;
+  --hairline: #16233b;
+  --rule: #1e2d4a;
+  --control-line: #4b679b;
+
+  /* Text */
+  --text: #dce6f5;
+  --text-muted: #9fb0cc;
+  --text-faint: #7d90b0;
+  --link: #3fe0ff;
+
+  /* The accent, and text on it */
+  --accent: #3fe0ff;
+  --accent-hover: #8cecff;
+  --on-accent: #04111a;
+  --focus: #3fe0ff;
+
+  /* The menu */
+  --menu-bg: rgba(7, 12, 22, 0.94);
+  --nav-text: #9fb0cc;
+  --nav-number: #7184a6;
+  --nav-hover-bg: rgba(63, 224, 255, 0.05);
+  --nav-here-bg: rgba(63, 224, 255, 0.1);
+  --nav-here-text: #3fe0ff;
+  --nav-here-number: #3fe0ff;
+  --nav-here-bar: #3fe0ff;
+  --tip-bg: #dce6f5;
+  --tip-text: #060a12;
+  /* A hover name's edge, so it stands apart from what it's over, such as a table's header */
+  --tip-line: #3fe0ff;
+  --logo-a: #3fe0ff;
+  --logo-b: #060a12;
+
+  /* Tables, fields and buttons */
+  --head-bg: rgba(63, 224, 255, 0.06);
+  --head-text: #7d90b0;
+  --field-bg: #050911;
+  --field-line: #4b679b;
+  --button-bg: transparent;
+
+  /* Labels such as Default line */
+  --badge-bg: transparent;
+  --badge-text: #3fe0ff;
+  --badge-line: #3fe0ff;
+  --badge-muted-bg: transparent;
+  --badge-muted-text: #9fb0cc;
+  --badge-muted-line: #2a3b5c;
+
+  /* Warnings and danger: Delete and Disable, errors, the 911 banner */
+  --danger: #ff8a8a;
+  --danger-line: #a8434f;
+  --danger-bg: #c0262d;
+  --on-danger: #ffffff;
+  --warning: #ffb547;
+
+  /* Video, and the phone's words and buttons over it (D40) */
+  --video-bg: #0b1220;
+  --video-self-line: #dce6f5;
+  --on-video: #ffffff;
+  --over-video: rgba(4, 8, 16, 0.72);
+  --face-bg: #16305a;
+  --on-face: #9defff;
+
+  /* Answer, and Ready */
+  --answer-bg: #1d9e75;
+  --on-answer: #04110c;
+  --ready: #4fd6a8;
+
+  /* Dialogs, and the page dimmed behind them */
+  --dialog-bg: #0a1220;
+  --backdrop: rgba(2, 5, 10, 0.72);
+}
+
+/* Light: off-white, safety orange, heavy black lines */
+:root[data-theme="light"] {
+  --color-scheme: light;
+
+  /* Page and panels */
+  --bg: #e8e5dd;
+  --bg-grid: rgba(21, 22, 26, 0.05);
+  --surface: #f2f0ea;
+  --surface-line: #15161a;
+  --hairline: #b9b5aa;
+  --rule: #15161a;
+  --control-line: #15161a;
+
+  /* Text */
+  --text: #15161a;
+  --text-muted: #3d3b36;
+  --text-faint: #4d4b45;
+  --link: #15161a;
+
+  /* The accent, and text on it */
+  --accent: #ff5b1f;
+  --accent-hover: #ff8455;
+  --on-accent: #15161a;
+  --focus: #15161a;
+
+  /* The menu */
+  --menu-bg: #e8e5dd;
+  --nav-text: #15161a;
+  --nav-number: #5f5c55;
+  --nav-hover-bg: rgba(21, 22, 26, 0.06);
+  --nav-here-bg: #15161a;
+  --nav-here-text: #f2f0ea;
+  --nav-here-number: #ff5b1f;
+  --nav-here-bar: #ff5b1f;
+  --tip-bg: #15161a;
+  --tip-text: #f2f0ea;
+  --tip-line: #ff5b1f;
+  --logo-a: #ff5b1f;
+  --logo-b: #15161a;
+
+  /* Tables, fields and buttons */
+  --head-bg: #15161a;
+  --head-text: #f2f0ea;
+  --field-bg: #ffffff;
+  --field-line: #15161a;
+  --button-bg: #ffffff;
+
+  /* Labels such as Default line */
+  --badge-bg: #ff5b1f;
+  --badge-text: #15161a;
+  --badge-line: #ff5b1f;
+  --badge-muted-bg: transparent;
+  --badge-muted-text: #3d3b36;
+  --badge-muted-line: #b9b5aa;
+
+  /* Warnings and danger: Delete and Disable, errors, the 911 banner */
+  --danger: #a3200f;
+  --danger-line: #a3200f;
+  --danger-bg: #b42318;
+  --on-danger: #ffffff;
+  --warning: #b8860b;
+
+  /* Video, and the phone's words and buttons over it (D40) */
+  --video-bg: #15161a;
+  --video-self-line: #f2f0ea;
+  --on-video: #ffffff;
+  --over-video: rgba(21, 22, 26, 0.72);
+  --face-bg: #15161a;
+  --on-face: #ff8455;
+
+  /* Answer, and Ready */
+  --answer-bg: #14704f;
+  --on-answer: #ffffff;
+  --ready: #14704f;
+
+  /* Dialogs, and the page dimmed behind them */
+  --dialog-bg: #f2f0ea;
+  --backdrop: rgba(21, 22, 26, 0.45);
+}

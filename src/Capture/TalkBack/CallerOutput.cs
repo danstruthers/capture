@@ -1,3 +1,4 @@
+using Capture.Appearance;
 using Capture.Video;
 
 namespace Capture.TalkBack;
@@ -16,13 +17,15 @@ internal sealed class CallerOutput : ITalkBackOutput, IDisposable
     private readonly Lazy<CallerWindows> _windows;
     private volatile CallerPlayback _playback = CallerPlayback.WindowsDefault;
 
-    public CallerOutput()
+    /// <param name="look">How the callers' windows look (<see cref="CallerWindows"/>); as Windows is set if left out.</param>
+    public CallerOutput(Func<Look>? look = null)
     {
         _speakers = new CallerSpeakers(() => SpeakerStream.Open(_playback.Device?.Id));
         _windows = new Lazy<CallerWindows>(() => new CallerWindows(
             caller => Callers?.HideVideo(caller),
             (caller, muted) => Callers?.Mute(caller, muted),
-            caller => Callers?.StateOf(caller)?.Muted == true)
+            caller => Callers?.StateOf(caller)?.Muted == true,
+            look: look)
         {
             Notice = _playback.Warning,
         });

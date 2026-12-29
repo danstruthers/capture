@@ -784,8 +784,9 @@ camera that cannot be switched on is `PhoneState.CameraProblem`, which the windo
 (`PhoneView.CameraNotice`), as it does a camera on for the call (`CameraForCalls`).
 
 `PhoneWindow` is Win32 on a thread of its own, like `CallerWindows`, left out of screen capture
-(WDA_EXCLUDEFROMCAPTURE), with standard controls in Windows' current look (an activation context
-from shell32's common controls 6 manifest, as the program has no manifest of its own). It draws
+(WDA_EXCLUDEFROMCAPTURE). Its buttons are Windows' own, so that the keyboard and screen readers work
+them, but it draws them (BS_OWNERDRAW, `Paint.Button`), as it does the rest: see
+[How it looks](#how-it-looks). It draws
 `PhoneView`, which is pure (labels, which buttons can be pressed, a line per call), and does the
 buttons' work on the thread pool. The cameras and microphones are listed there too, as that can take
 a while, and then offered in a menu by the window's thread (`Offer`). It comes up for a call that rings, with a `CallCard`: a
@@ -793,9 +794,29 @@ window of the same thread's, over every other one (WS_EX_TOPMOST), which never t
 (WS_EX_NOACTIVATE) and is left out of screen capture too. It opens on the screen of the window in the
 foreground, goes when the call stops ringing, and is announced to screen readers
 (EVENT_SYSTEM_ALERT). The tray's **Phone…** shows the window; **Do not disturb** is `PresenceState.Phone`, a checked menu item. **Call for help**, in
-the window (larger, bold, at the top) and in the tray's menu (`CaptureSession.CallForHelp`, which
+the window (across the panel, at the top) and in the tray's menu (`CaptureSession.CallForHelp`, which
 shows the window first), is `PhoneLine.CallForHelp`: `Dial(PhoneLine.HelpLine)`, "0", which the
 server sends to the group's help line. It holds a call that is up, as dialing would.
+
+## How it looks
+
+One file, `wwwroot/theme.css`, has every colour, font and size of type, for a dark mode and a light
+one. It is a copy of the look of the phone system's admin UI, made by a tool in that project, so that
+the two look alike: change it there and copy it again, not here. The viewer pages use it as a
+stylesheet; `viewer.css` and `overview.css` have shapes and places only, and take every value from it
+(`tests/web/theme.test.mjs`). `theme.js` runs before a page is drawn and sets its mode (`data-theme`).
+Where the admin UI shows the viewer page in a frame, on its own site, both remember the mode under one
+name, so the page follows the admin UI's switch and hides its own.
+
+The program's own windows read the same file, as built into `capture.exe` (`Appearance/ThemeFile.cs`):
+`Look` is one mode's values by what they are for (`Card`, `Accent`, `OnVideo`), `Look.Current` picks
+the mode (`--theme`, or Windows' setting for programs), and with Windows' high contrast on the colours
+are the system's. A value the file no longer has stops `LookTests`, not a call: they read them all.
+`Fonts` makes a window's fonts at its DPI, the first installed of each list in the file; `Paint` draws
+the parts (page, card, buttons, faces) with GDI, and GDI+ where edges are round or slanted; `Glyph` and
+`Icons` have the pictures on buttons, as SVG paths. The windows ask for their look again when Windows
+says its settings changed (WM_SETTINGCHANGE). `HotButton` follows the mouse, as a button that a program
+draws is not told of it. Menus stay Windows' own.
 
 ## Who may connect
 
