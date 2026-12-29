@@ -173,6 +173,10 @@
   // quits. On unless set to false.
   // "tray": true,
 
+  // How the program's own windows look (the phone, the card for a call, callers' video): "windows"
+  // (as Windows is set for its programs), "dark" or "light". The viewer page has a button of its own.
+  // "theme": "windows",
+
   // The priority capture runs at: "above" (above normal, so that other programs keeping every
   // processor busy cannot starve the recording) or "normal". "above" unless set.
   // "priority": "above",

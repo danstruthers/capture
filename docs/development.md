@@ -158,9 +158,13 @@ cancelling, hold both ways, tones, mute, a second call waiting and a third busy,
 sent (the camera's live encoder, a screen instead, Camera off), and a camera switched on for a
 call when none is on (`FakePhoneCamera`, on a `ManualClock`: off again only after the moment, left
 alone when on already, and why when it cannot be). `CaptureSessionTests` has which camera the
-session switches on for the phone, and that it switches off only its own. `PhoneViewTests` has what the
-window says and offers for each state; `PhoneWindowTests` works the window, hidden, through its
-own buttons. `TrayViewTests` has the tray's phone items, and who is one watcher in several windows.
+session switches on for the phone, and that it switches off only its own. `PhoneTonesTests` measures
+the tones: the ring's notes and loudness, and that it has none of the ringback's. `PhoneViewTests` has
+what the window says and offers for each state, and `CallCardTests` where the card for a call goes;
+`PhoneWindowTests` works the window and the card, hidden, through its
+own buttons, and has it draw itself in each look. `LookTests` reads the look from `theme.css` (every
+value the windows use, dark, light and high contrast, and that words can be read on what is behind
+them), and `PaintTests` draws the parts and looks at the pixels. `TrayViewTests` has the tray's phone items, and who is one watcher in several windows.
 
 Congestion control is tested in layers, on clocks the tests move themselves. The estimate
 (`CongestionControllerTests`): loss and round trips give the expected cuts and growth, the floor
@@ -358,8 +362,11 @@ src/Capture/              the capture client
                           who is watching, by name, for the person at the PC (Watchers.cs)
   Phone/                  the SIP account as a phone (PhoneLine.cs, a PhoneCall.cs each): ringing, dialing
                           (DialString.cs), hold, tones (PhoneTones.cs), the microphone (PhoneMicrophone.cs),
-                          the window (PhoneWindow.cs, drawing PhoneView.cs, with PhonePreview.cs) and
+                          the window (PhoneWindow.cs, drawing PhoneView.cs, with PhonePreview.cs), the
+                          card for a call that rings (CallCard.cs) and
                           where calls are heard and seen (PhoneOutput.cs)
+  Appearance/             how the program's own windows look, read from wwwroot/theme.css (ThemeFile.cs,
+                          Look.cs), and drawn: Fonts.cs, Icons.cs, Paint.cs, HotButton.cs
     Storage/              where --copy-to puts the files: IRecordingStore and a store for each kind
                           (FileSystemStore, S3Store, AzureBlobStore, GcsStore), the --copy-to address
                           (StoreAddress.cs), RecordingStores.cs, which makes the store
@@ -372,7 +379,8 @@ src/Capture/              the capture client
                           display configuration, Win32, HRESULTs
   wwwroot/                the viewer page (index.html, viewer.js and its modules, protocol.js, cameras.js,
                           talk-back.js and its panel) and the overview of several PCs (overview.html,
-                          overview.js), built into capture.exe
+                          overview.js); its look (theme.css, a copy: see architecture.md, "How it looks"; theme.js,
+                          dark or light; viewer.css, overview.css), built into capture.exe
 tests/Capture.Tests/      unit and round-trip tests, with their stand-ins (Fake*.cs) and helpers
 tests/web/                tests of the page's modules that need no page (node --test)
 tests/EndToEnd.ps1        the capture client and the viewer in headless Edge, driven through every control
@@ -395,6 +403,8 @@ Some changes touch several files. These tests check that some of them agree:
   what `capture.exe` serves.
 - `GpuPathRulesTests`: what `StreamPrivacy` paints (`PrivacyPaint`), and what `GpuPathRules.PaintedOnGpu`
   decides the GPU paints: a new kind of paint, or a new part of `StreamPrivacy`, has to be decided there.
+- `LookTests` and `tests/web/theme.test.mjs`: the values in `theme.css` and those the windows and the
+  stylesheets use.
 - In `tests/web/protocol.test.mjs`, "the page offers every value of each list it fills": the page's
   lists of choices and the values in `protocol.js`.
 

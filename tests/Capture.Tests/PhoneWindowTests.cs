@@ -1,3 +1,5 @@
+using System.Drawing;
+using Capture.Appearance;
 using Capture.Output;
 using Capture.Phone;
 using TerraFX.Interop.Windows;
@@ -62,6 +64,65 @@ public sealed class PhoneWindowTests : IDisposable
         WaitUntil(() => caller.HungUp, "the caller to be hung up on");
         WaitUntil(() => window.View?.Calls is ["Call from Front desk (400001): hung up"], "the window to say how the call ended");
         Assert.Equal("Phone", Title(handle));
+    }
+
+    [Fact]
+    public async Task A_card_over_everything_says_who_calls_and_answers_them()
+    {
+        using SipEndpoint endpoint = Start(Server());
+        using var window = new PhoneWindow(endpoint.Line, () => null, visible: false);
+        Assert.Equal(HWND.NULL, window.Card);
+
+        using var caller = new StandInPhone(_registrar, video: false, from: "400001");
+        Task<bool> answered = caller.CallAsync(token: null, displayName: "Front desk");
+        WaitUntil(() => window.Card != HWND.NULL && Title(window.Card) == "Front desk (400001) is calling", "the card to say who calls");
+        HWND card = window.Card;
+
+        // Over every window, in no taskbar, and it never takes the keyboard from what the person is typing.
+        uint style = (uint)GetWindowLongW(card, GWL.GWL_EXSTYLE);
+        Assert.Equal((uint)(WS.WS_EX_TOPMOST | WS.WS_EX_NOACTIVATE | WS.WS_EX_TOOLWINDOW), style & (WS.WS_EX_TOPMOST | WS.WS_EX_NOACTIVATE | WS.WS_EX_TOOLWINDOW));
+        Assert.Equal(MA.MA_NOACTIVATE, (int)(nint)SendMessageW(card, WM.WM_MOUSEACTIVATE, 0, 0));
+
+        // Who calls is their own business: never in a screen capture.
+        Assert.Equal((uint)WDA_EXCLUDEFROMCAPTURE, Affinity(card));
+
+        Assert.Equal("Answer", Title(GetDlgItem(card, PhoneWindow.AnswerId)));
+        Press(card, PhoneWindow.AnswerId);
+        Assert.True(await answered, caller.Failure);
+        WaitUntil(() => window.Card == HWND.NULL && !IsWindow(card), "the card to go");
+        WaitUntil(() => window.RaisedToTalk == 1, "the phone window to be brought up for the call");
+        Click(window, PhoneWindow.HangUpId);
+        WaitUntil(() => caller.HungUp, "the caller to be hung up on");
+    }
+
+    [Fact]
+    public async Task The_card_declines_a_call_and_goes()
+    {
+        using SipEndpoint endpoint = Start(Server());
+        using var window = new PhoneWindow(endpoint.Line, () => null, visible: false);
+        using var caller = new StandInPhone(_registrar, video: false, from: "400001");
+        Task<bool> answered = caller.CallAsync(token: null, displayName: "Front desk");
+        WaitUntil(() => window.Card != HWND.NULL, "the card to come");
+
+        Assert.Equal("Decline", Title(GetDlgItem(window.Card, PhoneWindow.DeclineId)));
+        Press(window.Card, PhoneWindow.DeclineId);
+        Assert.False(await answered);
+        WaitUntil(() => window.Card == HWND.NULL, "the card to go");
+        Assert.Equal(0, window.RaisedToTalk);
+    }
+
+    [Fact]
+    public async Task The_card_goes_when_the_call_is_answered_in_the_phone_window()
+    {
+        using SipEndpoint endpoint = Start(Server());
+        using var window = new PhoneWindow(endpoint.Line, () => null, visible: false);
+        using var caller = new StandInPhone(_registrar, video: false, from: "400001");
+        Task<bool> answered = caller.CallAsync(token: null, displayName: "Front desk");
+        WaitUntil(() => window.Card != HWND.NULL && Shown(window, PhoneWindow.AnswerId), "the card to come");
+
+        Click(window, PhoneWindow.AnswerId);
+        Assert.True(await answered, caller.Failure);
+        WaitUntil(() => window.Card == HWND.NULL, "the card to go");
     }
 
     [Fact]
@@ -142,6 +203,69 @@ public sealed class PhoneWindowTests : IDisposable
         Assert.True(endpoint.Line.Microphones()[1].Chosen);
     }
 
+    [Fact]
+    public void It_has_the_phones_state_from_the_start_so_that_no_press_is_lost()
+    {
+        using SipEndpoint endpoint = Start(Server());
+        for (int i = 0; i < 10; i++)
+        {
+            using var window = new PhoneWindow(endpoint.Line, () => null, visible: false);
+            Assert.NotNull(window.View);
+        }
+    }
+
+    [Fact]
+    public void Enter_presses_the_button_that_has_the_keyboard_and_two_quick_presses_of_a_key_are_two()
+    {
+        using SipEndpoint endpoint = Start(Server());
+        using var window = new PhoneWindow(endpoint.Line, () => null, visible: false);
+        int offered = 0;
+        window.Pick = _ =>
+        {
+            Interlocked.Increment(ref offered);
+            return null;
+        };
+        PostMessageW(Control(window, PhoneWindow.MicrophoneListId), WM.WM_KEYDOWN, VK.VK_RETURN, 0);
+        WaitUntil(() => Volatile.Read(ref offered) == 1, "Enter to press Choose mic");
+
+        // The second of two quick presses comes as a double click.
+        Click(window, PhoneWindow.KeyId('9'));
+        SendMessageW(window.Handle, WM.WM_COMMAND, (WPARAM)(nuint)(uint)(PhoneWindow.KeyId('9') | (BN.BN_DOUBLECLICKED << 16)), (LPARAM)(nint)Control(window, PhoneWindow.KeyId('9')));
+        Assert.Equal("99", Text(window, PhoneWindow.NumberId));
+    }
+
+    [Fact]
+    public void It_has_the_admin_UIs_look_and_changes_with_Windows_between_dark_and_light()
+    {
+        using SipEndpoint endpoint = Start(Server());
+        Look look = Look.Dark;
+        using var window = new PhoneWindow(endpoint.Line, () => null, visible: false, look: () => look);
+        WaitUntil(() => Title(window.Handle) == "Phone", "the window to be named");
+        Assert.Equal((Look.Dark.Page, Look.Dark.Video, Look.Dark.Field), Colors(window));
+
+        look = Look.Light;
+        SendMessageW(window.Handle, WM.WM_SETTINGCHANGE, 0, 0);
+        Assert.Equal((Look.Light.Page, Look.Light.Video, Look.Light.Field), Colors(window));
+    }
+
+    /// <summary>The colours drawn at the window's corner, in the middle of the picture, and behind the number typed.</summary>
+    private static (Color Page, Color Video, Color Field) Colors(PhoneWindow window)
+    {
+        int width, height;
+        POINT number = default;
+        unsafe
+        {
+            RECT client;
+            GetClientRect(window.Handle, &client);
+            (width, height) = (client.right, client.bottom);
+            MapWindowPoints(Control(window, PhoneWindow.NumberId), window.Handle, &number, 1);
+        }
+
+        uint[] pixels = PaintTests.Picture(width, height, dc => SendMessageW(window.Handle, WM.WM_PRINTCLIENT, (WPARAM)(nuint)(nint)dc, 0));
+        Color At(int x, int y) => Color.FromArgb(255, Color.FromArgb((int)pixels[(y * width) + x]));
+        return (At(2, 2), At(width - 40, height / 2), At(number.x - 3, number.y));
+    }
+
     private static HWND Control(PhoneWindow window, int id) => GetDlgItem(window.Handle, id);
 
     private static bool Shown(PhoneWindow window, int id) => (GetWindowLongW(Control(window, id), GWL.GWL_STYLE) & WS.WS_VISIBLE) != 0;
@@ -150,6 +274,9 @@ public sealed class PhoneWindowTests : IDisposable
 
     /// <summary>Presses a button as a click does: BN_CLICKED from it to the window, on the window's thread.</summary>
     private static void Click(PhoneWindow window, int id) => SendMessageW(window.Handle, WM.WM_COMMAND, (WPARAM)(nuint)(uint)id, (LPARAM)(nint)Control(window, id));
+
+    /// <summary>Presses one of the card's buttons, as a click does.</summary>
+    private static void Press(HWND card, int id) => SendMessageW(card, WM.WM_COMMAND, (WPARAM)(nuint)(uint)id, (LPARAM)(nint)GetDlgItem(card, id));
 
     private static unsafe uint Affinity(HWND window)
     {

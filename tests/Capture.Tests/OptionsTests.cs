@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
+using Capture.Appearance;
 using Capture.Audio;
 using Capture.Output;
 using Capture.Output.Storage;
@@ -576,6 +577,11 @@ public sealed class OptionsTests : IDisposable
     public void Capture_runs_above_normal_priority_unless_told_normal()
     {
         Assert.Equal(ProcessPriority.Above, Load().Priority);
+        Assert.Equal(ThemeChoice.Windows, Load().Theme);
+        Assert.Equal(ThemeChoice.Dark, Load("--theme", "dark").Theme);
+        Assert.Equal(ThemeChoice.Light, Options.Load(["--config", Config("""{ "theme": "light" }""")]).Theme);
+        Assert.Contains("--theme must be windows, dark or light", Assert.Throws<ArgumentException>(() => Load("--theme", "blue")).Message);
+
         Assert.Equal(ProcessPriority.Normal, Load("--priority", "normal").Priority);
         Assert.Equal(ProcessPriority.Normal, Options.Load(["--config", Config("""{ "priority": "normal" }""")]).Priority);
         Assert.Equal(ProcessPriority.Above, Options.Load(["--config", Config("""{ "priority": "normal" }"""), "--priority", "above"]).Priority);

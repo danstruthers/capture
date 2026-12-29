@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Capture.Appearance;
 using Capture.TalkBack;
 using Capture.Video;
 using TerraFX.Interop.Windows;
@@ -95,6 +96,7 @@ public sealed unsafe class CallerWindowsTests : IDisposable
     public void A_notice_that_callers_are_recorded_is_drawn_across_the_bottom_of_their_picture()
     {
         const int width = 320, height = 240;
+        uint band = (uint)Look.Light.End.ToArgb() & 0xFFFFFF; // as Decline's: a warning
         DecodedPicture green = Picture(width, height, blue: 0, green: 0xC0, red: 0);
 
         uint[] plain = Draw(width, height, green, notice: null);
@@ -105,10 +107,10 @@ public sealed unsafe class CallerWindowsTests : IDisposable
         // The picture above it is as it was; the band along the bottom is the notice's colour,
         // edged with it, and has the words in white.
         Assert.True(IsGreen(noticed[(10 * width) + 10]));
-        Assert.All(noticed[((height - 2) * width)..((height - 1) * width)], pixel => Assert.Equal(CallerWindows.NoticeRgb, pixel & 0xFFFFFF));
-        int band = Enumerable.Range(0, height).Reverse().TakeWhile(row => noticed[(row * width) + 1] == (CallerWindows.NoticeRgb | (noticed[(row * width) + 1] & 0xFF000000))).Count();
-        Assert.InRange(band, 12, height / 2);
-        int light = noticed[((height - band) * width)..].Count(pixel => (pixel & 0xFF) > 0xC0 && ((pixel >> 8) & 0xFF) > 0xC0 && ((pixel >> 16) & 0xFF) > 0xC0);
+        Assert.All(noticed[((height - 2) * width)..((height - 1) * width)], pixel => Assert.Equal(band, pixel & 0xFFFFFF));
+        int rows = Enumerable.Range(0, height).Reverse().TakeWhile(row => (noticed[(row * width) + 1] & 0xFFFFFF) == band).Count();
+        Assert.InRange(rows, 12, height / 2);
+        int light = noticed[((height - rows) * width)..].Count(pixel => (pixel & 0xFF) > 0xC0 && ((pixel >> 8) & 0xFF) > 0xC0 && ((pixel >> 16) & 0xFF) > 0xC0);
         Assert.True(light > 50, $"no words in the band ({light} light pixels)");
     }
 
@@ -128,7 +130,7 @@ public sealed unsafe class CallerWindowsTests : IDisposable
         HGDIOBJ previous = SelectObject(dc, bitmap);
         try
         {
-            CallerWindows.Draw(dc, new RECT { right = width, bottom = height }, picture, notice);
+            CallerWindows.Draw(dc, new RECT { right = width, bottom = height }, picture, notice, Look.Light);
             GdiFlush();
             return new ReadOnlySpan<uint>(bits, width * height).ToArray();
         }

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
+using Capture.Appearance;
 using Capture.Video;
 using TerraFX.Interop.Windows;
 using static TerraFX.Interop.Windows.Windows;
@@ -25,9 +26,6 @@ internal sealed unsafe class CallerWindows : IDisposable
     /// <summary>The window menu's item that mutes or unmutes the caller: below the system's own commands (0xF000 on), with the low four bits clear as they must be.</summary>
     public const uint MuteCommand = 0x0010;
 
-    /// <summary>The colour of the band that says callers are recorded, as 0xRRGGBB.</summary>
-    internal const uint NoticeRgb = 0xB00020;
-
     private const uint Work = WM.WM_APP + 1; // to the control window: something is queued
     private const uint Quit = WM.WM_APP + 2; // to the control window: close every window and stop
     private const uint Repaint = WM.WM_APP + 3; // to the control window: the notice changed
@@ -41,6 +39,7 @@ internal sealed unsafe class CallerWindows : IDisposable
     private readonly Action<long, bool> _mute;
     private readonly Func<long, bool> _isMuted;
     private readonly bool _visible;
+    private readonly Func<Look> _look;
     private readonly string _className;
     private readonly string _controlClassName;
     private readonly WindowProcedureHandler _procedure;        // kept referenced: the windows call it
@@ -56,13 +55,17 @@ internal sealed unsafe class CallerWindows : IDisposable
     // The windows' thread's.
     private readonly Dictionary<HWND, Caller> _callers = [];
     private HWND _control;
+    private Look _shown; // the look the windows have now
 
     /// <param name="closed">Told, on the windows' thread, that the person at this PC closed a caller's window.</param>
     /// <param name="mute">Mutes (true) or unmutes a caller, as the window menu asks; on the windows' thread.</param>
     /// <param name="isMuted">Whether a caller is muted, for the window menu's item.</param>
     /// <param name="visible">Whether the windows are shown: false for tests.</param>
-    public CallerWindows(Action<long> closed, Action<long, bool> mute, Func<long, bool> isMuted, bool visible = true)
+    /// <param name="look">How the windows look now (<see cref="Look.Current"/>), asked again when Windows' settings change; as Windows is set if left out.</param>
+    public CallerWindows(Action<long> closed, Action<long, bool> mute, Func<long, bool> isMuted, bool visible = true, Func<Look>? look = null)
     {
+        _look = look ?? (static () => Look.Current(ThemeChoice.Windows));
+        _shown = _look();
         _closed = closed;
         _mute = mute;
         _isMuted = isMuted;
@@ -351,6 +354,7 @@ internal sealed unsafe class CallerWindows : IDisposable
             ShowWindow(window, SW.SW_SHOWNOACTIVATE);
         }
 
+        Paint.Frame(window, _shown, ref _callers[window].Mark);
         Log.Debug($"Talk back: a window shows the video of {name}.");
         return window;
     }
@@ -364,6 +368,10 @@ internal sealed unsafe class CallerWindows : IDisposable
         }
 
         DestroyWindow(window);
+        if (caller is not null && caller.Mark != HICON.NULL)
+        {
+            DestroyIcon(caller.Mark);
+        }
     }
 
     private LRESULT WindowProcedure(HWND window, uint message, WPARAM wParam, LPARAM lParam)
@@ -376,7 +384,13 @@ internal sealed unsafe class CallerWindows : IDisposable
         switch (message)
         {
             case WM.WM_PAINT:
-                Paint(window, caller.Picture, _notice);
+                PaintWindow(window, caller.Picture, _notice, _shown);
+                return 0;
+
+            case WM.WM_SETTINGCHANGE:
+                _shown = _look();
+                Paint.Frame(window, _shown, ref caller.Mark);
+                InvalidateRect(window, null, FALSE);
                 return 0;
 
             case WM.WM_ERASEBKGND:
@@ -405,7 +419,7 @@ internal sealed unsafe class CallerWindows : IDisposable
     }
 
     /// <summary>Paints a caller's window: their picture, and the notice if there is one (<see cref="Draw"/>).</summary>
-    private static void Paint(HWND window, DecodedPicture? picture, string? notice)
+    private static void PaintWindow(HWND window, DecodedPicture? picture, string? notice, Look look)
     {
         PAINTSTRUCT paint;
         HDC dc = BeginPaint(window, &paint);
@@ -413,7 +427,7 @@ internal sealed unsafe class CallerWindows : IDisposable
         {
             RECT client;
             GetClientRect(window, &client);
-            Draw(dc, client, picture, notice);
+            Draw(dc, client, picture, notice, look);
         }
         finally
         {
@@ -422,26 +436,25 @@ internal sealed unsafe class CallerWindows : IDisposable
     }
 
     /// <summary>
-    /// Draws the picture as large as <paramref name="client"/> allows, keeping its shape, with black
-    /// bars on the sides it does not fill; then, if there is a notice, a band across the bottom in
-    /// <see cref="NoticeRgb"/> with its words in white, on as many lines as they need, over the
-    /// picture, so that it cannot be missed however the window is sized.
+    /// Draws the picture as large as <paramref name="client"/> allows, keeping its shape, with dark
+    /// bars (<see cref="Look.Video"/>) on the sides it does not fill; then, if there is a notice, a
+    /// band across the bottom in a warning's colour (<see cref="Look.End"/>) with its words, on as many
+    /// lines as they need, over the picture, so that it cannot be missed however the window is sized.
     /// </summary>
-    internal static void Draw(HDC dc, RECT client, DecodedPicture? picture, string? notice)
+    internal static void Draw(HDC dc, RECT client, DecodedPicture? picture, string? notice, Look look)
     {
-        DrawPicture(dc, client, picture);
+        DrawPicture(dc, client, picture, look);
         if (!string.IsNullOrEmpty(notice) && client.right > 0 && client.bottom > 0)
         {
-            DrawNotice(dc, client, notice);
+            DrawNotice(dc, client, notice, look);
         }
     }
 
-    private static void DrawPicture(HDC dc, RECT client, DecodedPicture? picture)
+    private static void DrawPicture(HDC dc, RECT client, DecodedPicture? picture, Look look)
     {
-        var black = (HBRUSH)GetStockObject(BLACK_BRUSH);
         if (picture is null || picture.Width <= 0 || picture.Height <= 0 || client.right <= 0 || client.bottom <= 0)
         {
-            FillRect(dc, &client, black);
+            Paint.Fill(dc, client, look.Video);
             return;
         }
 
@@ -463,8 +476,7 @@ internal sealed unsafe class CallerWindows : IDisposable
         {
             if (bar.right > bar.left && bar.bottom > bar.top)
             {
-                RECT area = bar;
-                FillRect(dc, &area, black);
+                Paint.Fill(dc, bar, look.Video);
             }
         }
 
@@ -483,18 +495,17 @@ internal sealed unsafe class CallerWindows : IDisposable
         }
     }
 
-    private static void DrawNotice(HDC dc, RECT client, string notice)
+    private static void DrawNotice(HDC dc, RECT client, string notice, Look look)
     {
-        // 11 points, semibold, in the PC's UI font.
+        // 11 points, semibold.
         int pixels = -MulDiv(11, GetDeviceCaps(dc, LOGPIXELSY), 72);
         HFONT font;
-        fixed (char* face = "Segoe UI")
+        fixed (char* face = look.BodyFont)
         {
             font = CreateFontW(pixels, 0, 0, 0, FW.FW_SEMIBOLD, 0, 0, 0, DEFAULT.DEFAULT_CHARSET, OUT.OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT.DEFAULT_PITCH | FF_SWISS, face);
         }
 
         HGDIOBJ previousFont = SelectObject(dc, font);
-        HBRUSH band = CreateSolidBrush(RGB(unchecked((byte)(NoticeRgb >> 16)), unchecked((byte)(NoticeRgb >> 8)), unchecked((byte)NoticeRgb)));
         try
         {
             const uint format = DT.DT_CENTER | DT.DT_WORDBREAK | DT.DT_NOPREFIX;
@@ -505,10 +516,10 @@ internal sealed unsafe class CallerWindows : IDisposable
                 DrawTextW(dc, text, notice.Length, &words, format | DT.DT_CALCRECT);
                 int height = Math.Min(client.bottom, words.bottom - words.top + (2 * NoticePadding));
                 var area = new RECT { left = 0, top = client.bottom - height, right = client.right, bottom = client.bottom };
-                FillRect(dc, &area, band);
+                Paint.Fill(dc, area, look.End);
 
                 SetBkMode(dc, TRANSPARENT);
-                SetTextColor(dc, RGB(255, 255, 255));
+                SetTextColor(dc, Paint.Rgb(look.OnEnd));
                 words = new RECT { left = NoticePadding, top = area.top + NoticePadding, right = Math.Max(NoticePadding + 1, client.right - NoticePadding), bottom = area.bottom - NoticePadding };
                 DrawTextW(dc, text, notice.Length, &words, format);
             }
@@ -517,7 +528,6 @@ internal sealed unsafe class CallerWindows : IDisposable
         {
             SelectObject(dc, previousFont);
             DeleteObject(font);
-            DeleteObject(band);
         }
     }
 
@@ -532,5 +542,8 @@ internal sealed unsafe class CallerWindows : IDisposable
         public string Name { get; set; } = string.Empty;
 
         public DecodedPicture? Picture { get; set; }
+
+        /// <summary>The window's icon, destroyed with it.</summary>
+        public HICON Mark;
     }
 }

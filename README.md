@@ -135,6 +135,7 @@ change one; `capture --help` lists every option, those that only make sense on t
   "redact": ["1:0,1040,1920,40/gray"], // areas always hidden (black, white, gray or blur); see Privacy
   "privacyRule": ["redact:pci/blur; window=*Payment*"], // windows kept out by themselves; see Privacy
   "tray": true,                  // the notification-area icon that shows the recording; false for none
+  "theme": "windows",            // the program's own windows: "windows" (as Windows is set), "dark" or "light"
   "token": "choose-a-long-secret", // viewers open http://host:8081/?token=…; see Security
   "viewToken": "another-long-secret", // a second token, with which viewers may only watch
   "people": "C:\\Capture\\people.json", // each person's own token and role; see People with tokens of their own
@@ -772,6 +773,11 @@ when it was served over `https://`. The page is built into `capture.exe`, so tha
 matches the program, and nothing needs installing in the browser. (How the page is made:
 [docs/architecture.md](docs/architecture.md#the-viewer-page).)
 
+It is dark or light as Windows (or the browser) is set for programs, until the sun or moon at the top
+right picks one, which that browser remembers. The program's own windows (the phone, the card for a
+call, callers' video) look the same way and follow Windows' setting; `--theme dark` or `--theme light`
+(`"theme"`) keeps them in one. With Windows' high contrast on, they use its colours instead.
+
 - **Screens**: one tile per stream, side by side in a grid in the order the screens run from left
   to right on the desktop, the cameras' last, in order. Each tile shows its size, frame rate and
   bit rate.
@@ -1242,9 +1248,18 @@ hanging up go there.
 ### The phone
 
 With a SIP account (`--sip`), the capture client is a video phone too, on the same number: a call
-to it rings at the PC, and the person there calls out from it. Its window opens from the tray
-icon's **Phone…** item, and comes up by itself, without taking the focus, when a call rings. It
-has:
+to it rings at the PC, and the person there calls out from it.
+
+A call that comes in rings aloud, on Windows' default output, with a warble of its own: what you
+hear when you call someone and wait for them to answer is lower and much softer. A card comes up at
+the bottom right of the screen you are working on, over every other window, with who calls and
+**Answer** and **Decline**. It does not take the keyboard from what you are typing, and is left out of
+recordings and what viewers see. It goes when the call is answered or the caller gives up.
+**Answer** on it brings up the phone's window to talk in.
+
+The window opens from the tray icon's **Phone…** item, and comes up by itself too, without taking the
+focus, when a call rings. On its left are the number, the dial pad and the devices; on its right, the
+video, with the call's own buttons in a row under it. It has:
 
 - **Call for help**, at the top, which calls the help line of the capture PC's group: it dials 0,
   which the SIP server sends there (it holds the call with music until a helper answers). It is an
@@ -1253,11 +1268,13 @@ has:
 - the number to call, typed or keyed in on its dial pad, and **Call** (or Enter). In a call, the
   dial pad (and the keyboard's digits, * and #) sends tones instead (RFC 4733 telephone events),
   for a help line's menus;
-- **Hang up**; **Answer** and **Decline** while a call rings (and a ring plays);
-- the other side's video, with a small picture of what is sent to them in its corner;
+- **Hang up**; and, while a call rings, a band across the top of the video that says who calls, with
+  **Answer** and **Decline**;
+- the other side's video, with their name and how long the call has been on it, and a small picture of
+  what is sent to them in its corner; without video from them, their initials;
 - **Mute**, which sends silence, and **Camera off**;
-- **Send a screen…**, which sends one of the screens instead of the camera, and **Send the camera**,
-  which goes back;
+- **Screen**, which sends one of the screens instead of the camera, and **Stop screen**, which goes
+  back to the camera;
 - **Choose camera…** and **Choose mic…**, which offer the cameras and the microphones connected,
   the ones calls use ticked, before or during a call;
 - **Hold** and **Resume**;

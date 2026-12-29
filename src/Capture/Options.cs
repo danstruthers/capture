@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Capture.Appearance;
 using Capture.Audio;
 using Capture.Output;
 using Capture.Output.Storage;
@@ -200,6 +201,8 @@ internal sealed class Options
                 (o, name, value) => o.LogFile = ParseFile(name, value)),
             Switch("--tray", "No icon in the notification area. The icon shows whether this PC is being recorded and whether anyone is watching; its menu pauses, resumes, starts and stops the recording, opens the viewer and quits.",
                 (o, on) => o.Tray = on, shownOff: true),
+            Value("--theme", "<theme>", $"How the capture client's own windows look (the phone, the card for a call, callers' video): {EnumNames.List<ThemeChoice>()}. windows (default): as Windows is set for its programs, as it changes. Windows' high contrast comes before all of them. The viewer page has a button of its own.",
+                (o, name, value) => o.Theme = ParseEnum<ThemeChoice>(name, value)),
             Value("--priority", "<priority>", $"The priority capture runs at: {EnumNames.List<ProcessPriority>()}. above (default): above normal, so that other programs keeping every processor busy cannot starve the recording. normal: as other programs, which can then slow a recording to a frame or two a second. Started at another priority (start /low, /high), capture keeps that.",
                 (o, name, value) => o.Priority = ParseEnum<ProcessPriority>(name, value)),
             Switch("--install-logon-task", "Start capture each time you sign in to Windows, with the other options on this command line, through a Task Scheduler task of your own (not elevated, no time limit), then end. Run it again to change the options.",
@@ -537,6 +540,9 @@ internal sealed class Options
 
     /// <summary>--tray: whether a notification-area icon shows the recording's state, with a menu (<see cref="TrayIcon"/>). On unless --no-tray.</summary>
     public bool Tray { get; private set; } = true;
+
+    /// <summary>--theme: whether the program's own windows are dark, light, or as Windows is set (<see cref="Look.Current"/>).</summary>
+    public ThemeChoice Theme { get; private set; }
 
     /// <summary>--priority: the priority capture runs at while it records and streams (<see cref="ProcessPriorities.Apply"/>).</summary>
     public ProcessPriority Priority { get; private set; } = ProcessPriority.Above;
